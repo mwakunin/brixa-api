@@ -4,6 +4,9 @@ import { serve } from "@hono/node-server";
 import app from "./app";
 import { assertConnectionsAreRestricted, PrivilegedRoleError } from "./db";
 import env from "./env";
+import { startOutboxSweep } from "./jobs/outbox-sweep";
+import { errorLine } from "./lib/error-summary";
+import { logger } from "./lib/logger";
 import { startingUpResponse } from "./lib/starting-up";
 import { createStartupGate } from "./lib/startup-gate";
 
@@ -28,6 +31,15 @@ const gate = createStartupGate({
 });
 
 await gate.start();
+
+// On a server of its own, this process sweeps the outbox, as Cloud Scheduler does on Google (docs/deployment.md §6).
+if (env.JOBS_DRIVER === "local") {
+  const { drainOutbox } = await import("./jobs/outbox-worker");
+  startOutboxSweep({
+    drain: () => drainOutbox(),
+    onError: err => logger.warn({ error: errorLine(err) }, "outbox sweep failed; the next one will try again"),
+  });
+}
 
 const port = env.PORT;
 console.log(`Server is running on http://localhost:${port}`);

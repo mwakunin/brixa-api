@@ -152,7 +152,16 @@ export const EnvSchema = z.object({
    */
   DEV_MAIL_DIR: unsetIfBlank(z.string().default(".dev-mail")),
 
-  // --- Background jobs (Cloud Tasks and Cloud Scheduler, CLAUDE.md §7) ---
+  // --- Background jobs (CLAUDE.md §7) ---
+  /**
+   * Who runs the outbox and the scheduled jobs. `google`: Cloud Tasks
+   * nudges and Cloud Scheduler calls the internal routes, each with a
+   * Google-signed token. `local`, on a server of its own (docs/deployment.md
+   * §6): this process drains the outbox after each commit and sweeps it every
+   * minute, the internal routes are not served at all, and the host's timers
+   * run each scheduled job with `run-job <name>` (cli/run-job.ts).
+   */
+  JOBS_DRIVER: z.enum(["google", "local"]).default("google"),
   /**
    * `projects/P/locations/L/queues/Q`. When set, every commit that queues an
    * outbox job also creates a Cloud Task to drain it at once.
@@ -243,10 +252,12 @@ export const EnvSchema = z.object({
         ctx.addIssue({ code: "custom", path: ["STORAGE_DRIVER"], message: "Must be 'gcs' in production" });
       }
 
-      // Without these the outbox is never drained in production.
-      for (const key of ["TASKS_QUEUE", "TASKS_INVOKER_EMAIL"] as const) {
-        if (!input[key])
-          ctx.addIssue({ code: "custom", path: [key], message: "Must be set when NODE_ENV is 'production'" });
+      // Without these the outbox is never drained in production, unless this process drains it.
+      if (input.JOBS_DRIVER === "google") {
+        for (const key of ["TASKS_QUEUE", "TASKS_INVOKER_EMAIL"] as const) {
+          if (!input[key])
+            ctx.addIssue({ code: "custom", path: [key], message: "Must be set when NODE_ENV is 'production' and JOBS_DRIVER is 'google'" });
+        }
       }
     }
 

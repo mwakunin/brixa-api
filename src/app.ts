@@ -65,7 +65,8 @@ configureOpenAPI(app);
  * reached from a printed document's QR code, the same way: the code names the
  * document. `webhooks` is Safaricom calling back: the token in the path names
  * the facility. `internal` is for Cloud Tasks and Cloud Scheduler alone, each
- * call carrying a Google-signed identity token.
+ * call carrying a Google-signed identity token, and is served only with
+ * `JOBS_DRIVER=google`: on a server of its own, nothing calls it.
  *
  * These must stay ahead of the tenant routers, which register `withFacility`
  * at `/*` (app.test.ts checks it).
@@ -78,7 +79,7 @@ const unscopedRoutes = [
   invitations,
   verify,
   webhooks,
-  internal,
+  ...(env.JOBS_DRIVER === "google" ? [internal] : []),
 ] as const;
 
 /**

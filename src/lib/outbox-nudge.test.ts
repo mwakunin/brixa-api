@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import db from "@/db";
 import { makeFacility, resetDb } from "@/test/helpers";
@@ -93,5 +93,25 @@ describe("a drain task", () => {
     const client = failingWith("denied", { response: { status: 403 } });
 
     await expect(createDrainTask("job", { queue: QUEUE, invokerEmail: INVOKER, client })).rejects.toThrow("denied");
+  });
+});
+
+describe("a nudge on a server of its own (JOBS_DRIVER=local)", () => {
+  afterEach(() => {
+    vi.doUnmock("@/jobs/outbox-worker");
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  it("drains in this process, as nothing else would until the sweep", async () => {
+    vi.stubEnv("JOBS_DRIVER", "local");
+    vi.resetModules();
+    const drainOutbox = vi.fn(async () => ({}));
+    vi.doMock("@/jobs/outbox-worker", () => ({ drainOutbox }));
+    const { nudgeOutbox } = await import("./outbox-nudge");
+
+    nudgeOutbox(["00000000-0000-4000-8000-000000000001"]);
+
+    await vi.waitFor(() => expect(drainOutbox).toHaveBeenCalledTimes(1));
   });
 });

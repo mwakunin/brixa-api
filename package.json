@@ -22,6 +22,7 @@
     "db:migrate:deploy": "node ./dist/src/db/migrate.js",
     "superadmin:create": "tsx src/cli/create-superadmin.ts",
     "outbox:drain": "tsx src/cli/drain-outbox.ts",
+    "job:run": "tsx src/cli/run-job.ts",
     "icd11:load": "tsx src/cli/load-icd11.ts",
     "icd11:load:deploy": "node ./dist/src/cli/load-icd11.js",
     "drugs:load": "tsx src/cli/load-drug-catalogue.ts",
@@ -29,6 +30,8 @@
     "drugs:load:deploy": "node ./dist/src/cli/load-drug-catalogue.js"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1176.0",
+    "@aws-sdk/s3-request-presigner": "^3.1176.0",
     "@google-cloud/storage": "^8.4.0",
     "@hono/node-server": "^2.1.1",
     "@hono/zod-openapi": "^1.6.2",

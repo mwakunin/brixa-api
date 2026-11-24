@@ -92,3 +92,42 @@ describe("production database URLs", () => {
     expect(result.success).toBe(true);
   });
 });
+
+/** A complete production environment that starts, its three process-read settings stubbed as `accept…` does. */
+function startable(over: Record<string, unknown> = {}) {
+  const input = {
+    ...production(
+      "postgresql://hospital_app:from-secret-manager-1@db.example.test/hms",
+      "postgresql://hospital_auth:from-secret-manager-2@db.example.test/hms",
+    ),
+    ...over,
+  };
+  vi.stubEnv("MPESA_ENV", String(input.MPESA_ENV));
+  vi.stubEnv("TRUST_PROXY_HOPS", String(input.TRUST_PROXY_HOPS));
+  vi.stubEnv("APP_URL", String(input.APP_URL));
+  return input;
+}
+
+function withoutTasks(input: Record<string, unknown>) {
+  const { TASKS_QUEUE: _queue, TASKS_INVOKER_EMAIL: _invoker, ...rest } = input;
+  return rest;
+}
+
+describe("production background jobs", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("need Cloud Tasks with the Google driver, which is the default", () => {
+    const input = withoutTasks(startable());
+
+    expect(issuesAt(input, "TASKS_QUEUE")).toEqual(["Must be set when NODE_ENV is 'production' and JOBS_DRIVER is 'google'"]);
+    expect(issuesAt(input, "TASKS_INVOKER_EMAIL")).toEqual(["Must be set when NODE_ENV is 'production' and JOBS_DRIVER is 'google'"]);
+  });
+
+  it("need no Cloud Tasks when this process runs them, on a server of its own", () => {
+    const result = EnvSchema.safeParse(withoutTasks(startable({ JOBS_DRIVER: "local" })));
+
+    expect(result.error?.issues ?? []).toEqual([]);
+  });
+});

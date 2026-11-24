@@ -6,11 +6,8 @@ import type { InvokerVerifier } from "@/lib/invoker-auth";
 import type { AppBindings, AppOpenAPI } from "@/lib/types";
 
 import env from "@/env";
-import { accrueAllBedDays } from "@/jobs/bed-days";
-import { forgetOldKeys } from "@/jobs/idempotency";
 import { drainOutbox } from "@/jobs/outbox-worker";
-import { reconcileAll } from "@/jobs/reconciliation";
-import { closeFinishedVisits, closeStaleVisits } from "@/jobs/visits";
+import { SCHEDULED_JOBS } from "@/jobs/scheduled";
 import { DRAIN_PATH, INVOKER_AUDIENCE } from "@/lib/cloud-tasks";
 import { createRouter } from "@/lib/create-app";
 import { googleInvokerVerifier } from "@/lib/invoker-auth";
@@ -39,6 +36,9 @@ import { googleInvokerVerifier } from "@/lib/invoker-auth";
  * Delivery is at least once and both are idempotent, so a duplicate
  * call does nothing harmful. A 500 makes Cloud Tasks retry; a job that
  * failed is already recorded for backoff, so the drain still answers 200.
+ *
+ * Served only with `JOBS_DRIVER=google` (app.ts). On a server of its own the
+ * same jobs run from the host's timers, as `run-job <name>` (cli/run-job.ts).
  */
 /** The nightly bed-day run. */
 export const BED_DAYS_PATH = "/internal/jobs/bed-days";
@@ -60,15 +60,11 @@ export function createInternalRouter(verifier: InvokerVerifier): AppOpenAPI {
   }));
 
   router.post(DRAIN_PATH, async c => c.json(await drainOutbox(), HttpStatusCodes.OK));
-  router.post(BED_DAYS_PATH, async c => c.json(await accrueAllBedDays(), HttpStatusCodes.OK));
-  router.post(RECONCILIATION_PATH, async c => c.json(await reconcileAll(), HttpStatusCodes.OK));
-  router.post(CLOSE_VISITS_PATH, async (c) => {
-    const tally = await closeStaleVisits();
-    // The same nightly run forgets day-old Idempotency-Keys.
-    await forgetOldKeys();
-    return c.json(tally, HttpStatusCodes.OK);
-  });
-  router.post(FINISH_VISITS_PATH, async c => c.json(await closeFinishedVisits(), HttpStatusCodes.OK));
+  router.post(BED_DAYS_PATH, async c => c.json(await SCHEDULED_JOBS["bed-days"].run(), HttpStatusCodes.OK));
+  router.post(RECONCILIATION_PATH, async c => c.json(await SCHEDULED_JOBS.reconciliation.run(), HttpStatusCodes.OK));
+  // The same nightly run forgets day-old Idempotency-Keys.
+  router.post(CLOSE_VISITS_PATH, async c => c.json(await SCHEDULED_JOBS["close-visits"].run(), HttpStatusCodes.OK));
+  router.post(FINISH_VISITS_PATH, async c => c.json(await SCHEDULED_JOBS["finish-visits"].run(), HttpStatusCodes.OK));
 
   return router;
 }
