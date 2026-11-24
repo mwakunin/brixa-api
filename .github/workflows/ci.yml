@@ -78,6 +78,12 @@ jobs:
       - name: Create the unprivileged runtime roles
         run: PGPASSWORD=hospital psql -h localhost -p 5439 -U hospital -d hospital_test -f db/roles.sql
 
+      # The S3 storage driver runs against a real Garage, the store a server of
+      # its own uses (docs/deployment.md §6): storage-s3.store.test.ts reads
+      # the TEST_S3_* settings this writes.
+      - name: Start an S3-compatible store
+        run: scripts/garage-test.sh >> "$GITHUB_ENV"
+
       - name: Lint
         run: pnpm lint
 

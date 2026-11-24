@@ -131,3 +131,57 @@ describe("production background jobs", () => {
     expect(result.error?.issues ?? []).toEqual([]);
   });
 });
+
+describe("production storage on a server of its own (STORAGE_DRIVER=s3)", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  const s3 = {
+    STORAGE_DRIVER: "s3",
+    STORAGE_BUCKET: "brixa-files",
+    STORAGE_S3_ENDPOINT: "http://127.0.0.1:3900",
+    STORAGE_S3_ACCESS_KEY_ID: "GK0123456789abcdef01234567",
+    STORAGE_S3_SECRET_ACCESS_KEY: "a-secret-from-the-env-file",
+  };
+
+  it("starts with a store on this machine, reached over plain HTTP", () => {
+    const result = EnvSchema.safeParse(startable(s3));
+
+    expect(result.error?.issues ?? []).toEqual([]);
+  });
+
+  it("needs the endpoint and the store's keys", () => {
+    const { STORAGE_S3_ENDPOINT: _endpoint, STORAGE_S3_ACCESS_KEY_ID: _id, STORAGE_S3_SECRET_ACCESS_KEY: _secret, ...bare } = s3;
+    const input = startable(bare);
+
+    for (const key of ["STORAGE_S3_ENDPOINT", "STORAGE_S3_ACCESS_KEY_ID", "STORAGE_S3_SECRET_ACCESS_KEY"])
+      expect(issuesAt(input, key)).toEqual(["Must be set when STORAGE_DRIVER is 's3'"]);
+  });
+
+  it("refuses a store on another machine reached without TLS", () => {
+    expect(issuesAt(startable({ ...s3, STORAGE_S3_ENDPOINT: "http://files.example.test:3900" }), "STORAGE_S3_ENDPOINT"))
+      .toEqual(["Must use HTTPS in production, unless the store is on this machine"]);
+  });
+
+  it("still refuses local files, which would be lost with the container", () => {
+    expect(issuesAt(startable({ STORAGE_DRIVER: "local" }), "STORAGE_DRIVER")).toEqual(["Must be 'gcs' or 's3' in production"]);
+  });
+});
+
+describe("production Redis", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("may be plain on this machine, where nothing crosses a network", () => {
+    const result = EnvSchema.safeParse(startable({ REDIS_URL: "redis://127.0.0.1:6379" }));
+
+    expect(result.error?.issues ?? []).toEqual([]);
+  });
+
+  it("must use TLS anywhere else", () => {
+    expect(issuesAt(startable({ REDIS_URL: "redis://cache.example.test:6379" }), "REDIS_URL"))
+      .toEqual(["Must use TLS (rediss://) in production, unless Redis is on this machine"]);
+  });
+});
