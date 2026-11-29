@@ -12,6 +12,11 @@
 {
 	email {$ACME_EMAIL}
 
+	# No admin API: on the host's network, any process on the VM could use it
+	# to change where traffic goes. A changed Caddyfile takes effect when the
+	# container is made again (docs/deployment.md §6, "Updating").
+	admin off
+
 	log default {
 		exclude http.log.error
 	}

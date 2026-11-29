@@ -207,10 +207,10 @@ alias dc='docker compose --env-file /etc/brixa/compose.env -f /opt/brixa/compose
 ### Updating
 
 1. Build and bring over the new images, and set their tags in `compose.env`.
-2. Migrate with the new image: `dc run --rm api node ./dist/src/db/migrate.js`.
-3. `dc up -d`. The API and the app restart in seconds. On one VM, that is a short outage, so release outside clinic hours.
-
-When a release changes `deploy/vm/`, copy its files again, then run `systemctl daemon-reload`.
+2. If the release changes `deploy/vm/`, copy its files again, as in step 2 of the installation. Then run `systemctl daemon-reload` if a unit changed.
+3. Migrate with the new image: `dc run --rm api node ./dist/src/db/migrate.js`.
+4. `dc up -d`. It restarts every service whose image or settings changed. The API and the app restart in seconds. On one VM, that is a short outage, so release outside clinic hours.
+5. If the `Caddyfile` changed: `dc up -d --force-recreate caddy`. Caddy reads its file only when it starts, and step 4 does not restart it for a changed file. It has no admin API to reload through, because on the host's network any process on the VM could use one to change where traffic goes. The same goes for `garage.toml`: `dc up -d --force-recreate garage`.
 
 ### Backups
 
