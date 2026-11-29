@@ -1,4 +1,4 @@
-import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
+import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 
@@ -25,12 +25,22 @@ function storeWith(send: (command: unknown) => Promise<unknown>) {
 }
 
 describe("s3 storage", () => {
+  /** A store where nothing is under the key yet: the check answers 404, the write succeeds. */
+  async function emptyStore(command: unknown) {
+    if (command instanceof HeadObjectCommand)
+      throw sdkError("NotFound", 404);
+    return {};
+  }
+
   it("writes only where nothing exists yet, and keeps the object out of caches", async () => {
-    const { s3, client } = storeWith(async () => ({}));
+    const { s3, client } = storeWith(emptyStore);
 
     await s3.put(KEY, new Uint8Array([1, 2]), { contentType: "application/pdf" });
 
-    const [command] = client.send.mock.calls[0];
+    const [check] = client.send.mock.calls[0];
+    expect(check).toBeInstanceOf(HeadObjectCommand);
+    expect((check as HeadObjectCommand).input).toEqual({ Bucket: BUCKET, Key: KEY });
+    const [command] = client.send.mock.calls[1];
     expect(command).toBeInstanceOf(PutObjectCommand);
     expect((command as PutObjectCommand).input).toMatchObject({
       Bucket: BUCKET,
@@ -41,12 +51,30 @@ describe("s3 storage", () => {
     });
   });
 
-  it("reports an existing object as such, where the store checks", async () => {
-    const { s3 } = storeWith(async () => {
+  it("refuses a key already taken without writing, for a store that ignores If-None-Match", async () => {
+    const { s3, client } = storeWith(async () => ({}));
+
+    await expect(s3.put(KEY, new Uint8Array([1]), { contentType: "application/pdf" })).rejects.toBeInstanceOf(ObjectExistsError);
+    expect(client.send).toHaveBeenCalledTimes(1);
+    expect(client.send.mock.calls[0][0]).toBeInstanceOf(HeadObjectCommand);
+  });
+
+  it("reports an object written meanwhile as existing, where the store checks", async () => {
+    const { s3 } = storeWith(async (command) => {
+      await emptyStore(command);
       throw sdkError("PreconditionFailed", 412);
     });
 
     await expect(s3.put(KEY, new Uint8Array([1]), { contentType: "application/pdf" })).rejects.toBeInstanceOf(ObjectExistsError);
+  });
+
+  it("passes on a failed check, and writes nothing", async () => {
+    const { s3, client } = storeWith(async () => {
+      throw sdkError("AccessDenied", 403);
+    });
+
+    await expect(s3.put(KEY, new Uint8Array([1]), { contentType: "application/pdf" })).rejects.toMatchObject({ name: "AccessDenied" });
+    expect(client.send).toHaveBeenCalledTimes(1);
   });
 
   it("answers the bytes stored, null for a missing object, and passes on any other failure", async () => {

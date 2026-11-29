@@ -136,7 +136,7 @@ Every container shares the host's network and publishes no port, so the host's f
 **What changes from Cloud Run:**
 - **`JOBS_DRIVER=local`.** The API drains the outbox right after each commit that queues a job, and sweeps it every minute in its own process. The internal routes are not served at all, and `TASKS_QUEUE` and `TASKS_INVOKER_EMAIL` are not needed.
 - **The scheduled jobs are systemd timers.** Each `brixa-job@<name>.timer` runs `run-job <name>` in the running API container, at the times in §2, on Nairobi time. `run-job` retries a nightly job after 5 and 15 minutes. A night missed while the VM was down runs when it is back (`Persistent=true`).
-- **`STORAGE_DRIVER=s3`, with Garage.** Garage keeps no versions of an object and ignores "don't overwrite" (`If-None-Match`). Nothing is overwritten all the same, because every key ends in a fresh UUID. The history §4 asks of versioning comes from the off-site copy ("Backups").
+- **`STORAGE_DRIVER=s3`, with Garage.** Garage keeps no versions of an object and ignores "don't overwrite" (`If-None-Match`). Nothing is overwritten all the same: the API asks whether a key is taken before it writes, and every key ends in a fresh UUID. The history §4 asks of versioning comes from the off-site copy ("Backups").
 - **Plain connections on this machine.** PostgreSQL and Redis are reached on 127.0.0.1 without TLS, which production allows only on this machine. Anything on another machine must still use TLS.
 - **`HOST=127.0.0.1`, `TRUST_PROXY_HOPS=1`, `TRUSTED_PROXY_IPS=127.0.0.1`.** Caddy replaces any `X-Forwarded-For` a caller sends with the caller's own address, so the rate limits count the real caller.
 - **Secrets** live in `/etc/brixa`, readable by root alone, in place of Secret Manager ("Secrets").
@@ -227,7 +227,15 @@ rclone needs two remotes, named in the script:
 **A restore drill,** before go-live and every quarter after, on a spare VM:
 1. Install steps 1 to 6.
 2. Restore a dump: `dc exec -T postgres pg_restore -U hospital -d hospital --exit-on-error < hospital-<stamp>.dump`. The roles must exist first, because the dump grants to them.
-3. Copy the files back: `rclone copy offsite:brixa-backups/files garage:brixa-files`.
+3. Copy the files back. The `brixa-backup` key may only read, so make a key for the restore alone, add it to rclone as a remote named `restore` (as `garage` is), and delete it once the copy is done:
+
+   ```sh
+   dc exec garage /garage key create brixa-restore
+   dc exec garage /garage bucket allow --read --write brixa-files --key brixa-restore
+   rclone copy offsite:brixa-backups/files restore:brixa-files
+   dc exec garage /garage key delete --yes brixa-restore
+   ```
+
 4. Steps 10 and 11, then open a patient's document.
 
 ### Logs and alerts
@@ -236,12 +244,12 @@ Every container, every job and the backup log to journald, which rotates them. F
 
 The alerts are §2's messages, and these:
 - **A scheduled job that failed as a whole:** `scheduled job failed as a whole`, from `run-job`. Its `brixa-job@<name>.service` is then left failed, and `systemctl --failed` lists it. It takes the place of §2's Cloud Scheduler alert, and says the same: run it again by hand with `systemctl start brixa-job@<name>.service`, which repeats nothing.
-- **The sweep failing:** `outbox sweep failed; the next one will try again`, if it persists. Here, `outbox nudge failed; the scheduled sweep will deliver` means a drain after a commit failed, and the minute's sweep delivers instead.
+- **The sweep failing:** `outbox sweep failed; the next one will try again`, if it persists. The sweep waits, as requests do, until the roles are verified (§1). Here, `outbox nudge failed; the scheduled sweep will deliver` means a drain after a commit failed, and the minute's sweep delivers instead.
 - **The backup failing:** `brixa-backup.service` failed.
 - **The service down:** an uptime check from outside the VM on `https://api.<domain>/health` and `https://app.<domain>`.
 - **The disk filling:** less than 20% free.
 
-**The M-Pesa callback secret.** Caddy writes no access log, and the API leaves the token out of its own. If an access log is ever turned on in the `Caddyfile`, filter `/webhooks/mpesa/` out of it first (§1).
+**The M-Pesa callback secret.** Caddy writes no access log, and the API leaves the token out of its own. Caddy's error log does record the request when the API cannot be reached, so the `Caddyfile` replaces the token there with `REDACTED`. If an access log is ever turned on in the `Caddyfile`, filter `request>uri` the same way first (§1).
 
 ### Secrets
 

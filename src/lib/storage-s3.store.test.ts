@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import env from "@/env";
 
 import { s3Client } from "./object-storage";
-import { newObjectKey } from "./storage";
+import { newObjectKey, ObjectExistsError } from "./storage";
 import { s3Storage } from "./storage-s3";
 
 /**
@@ -34,6 +34,17 @@ describe.runIf(env.TEST_S3_ENDPOINT)("s3 storage, against a real store", () => {
 
     await store.delete(stored);
     expect(await store.get(stored)).toBeNull();
+  });
+
+  it("refuses a second write to the same key, and keeps the first", async () => {
+    const stored = key();
+    const first = new Uint8Array([1, 2, 3]);
+
+    await store.put(stored, first, { contentType: "application/pdf" });
+    await expect(store.put(stored, new Uint8Array([9]), { contentType: "application/pdf" })).rejects.toBeInstanceOf(ObjectExistsError);
+    expect(await store.get(stored)).toEqual(first);
+
+    await store.delete(stored);
   });
 
   it("answers null for a missing object, and deleting one is not an error", async () => {

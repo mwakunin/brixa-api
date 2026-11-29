@@ -33,10 +33,12 @@ const gate = createStartupGate({
 await gate.start();
 
 // On a server of its own, this process sweeps the outbox, as Cloud Scheduler does on Google (docs/deployment.md §6).
+// Not until the roles are verified: a job's handler runs as the app role, as a request does.
+// A tick before then is skipped, and the jobs wait for a later one.
 if (env.JOBS_DRIVER === "local") {
   const { drainOutbox } = await import("./jobs/outbox-worker");
   startOutboxSweep({
-    drain: () => drainOutbox(),
+    drain: async () => gate.isReady() ? drainOutbox() : undefined,
     onError: err => logger.warn({ error: errorLine(err) }, "outbox sweep failed; the next one will try again"),
   });
 }

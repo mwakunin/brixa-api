@@ -1,5 +1,6 @@
 import { parseArgs } from "node:util";
 
+import { assertConnectionsAreRestricted } from "@/db";
 import { runWithRetries } from "@/jobs/run-with-retries";
 import { isScheduledJob, SCHEDULED_JOBS } from "@/jobs/scheduled";
 import { errorLine } from "@/lib/error-summary";
@@ -17,6 +18,10 @@ import { logger } from "@/lib/logger";
  * "scheduled job failed as a whole", which should alert: whether it finished
  * is unknown, and as every job is idempotent, running it again by hand
  * completes it without repeating anything.
+ *
+ * Each attempt first checks that the app and auth roles cannot bypass
+ * row-level security, as the server's startup gate does before it serves
+ * (lib/startup-gate.ts): the jobs run as the app role.
  */
 const { positionals } = parseArgs({ allowPositionals: true });
 const [name] = positionals;
@@ -27,7 +32,11 @@ if (!isScheduledJob(name)) {
 }
 
 const job: { run: () => Promise<unknown>; retryWaitsMs: readonly number[] } = SCHEDULED_JOBS[name];
-runWithRetries(job.run, job.retryWaitsMs, undefined, (attempt, err) => {
+async function verifiedRun(): Promise<unknown> {
+  await assertConnectionsAreRestricted();
+  return job.run();
+}
+runWithRetries(verifiedRun, job.retryWaitsMs, undefined, (attempt, err) => {
   // A database error's message carries its SQL parameters (CLAUDE.md rule 10).
   logger.warn({ job: name, attempt, error: errorLine(err) }, "scheduled job failed; trying again");
 }).then((tally) => {

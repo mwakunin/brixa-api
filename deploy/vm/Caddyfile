@@ -2,12 +2,25 @@
 # docs/deployment.md §1), with certificates from Let's Encrypt. DOMAIN and
 # ACME_EMAIL come from /etc/brixa/compose.env.
 #
-# No access log: the API logs every request itself, without the secret
-# token M-Pesa callback paths carry (`loggedPath` in
-# src/middlewares/pino-logger.ts). If one is ever turned on here, filter
-# `request>uri` for /webhooks/mpesa/ first.
+# M-Pesa callback paths carry a secret token (docs/deployment.md §1):
+# - No access log. The API logs every request itself, without the token
+#   (`loggedPath` in src/middlewares/pino-logger.ts). If one is ever turned
+#   on here, filter `request>uri` the same way first.
+# - The error log, which records the request when the API cannot be reached
+#   (while it restarts, say), has the token replaced. Cookies and
+#   Authorization are already redacted there by Caddy.
 {
 	email {$ACME_EMAIL}
+
+	log default {
+		exclude http.log.error
+	}
+	log errors {
+		include http.log.error
+		format filter {
+			request>uri regexp ^/webhooks/mpesa/[^/]+ /webhooks/mpesa/REDACTED
+		}
+	}
 }
 
 app.{$DOMAIN} {
