@@ -289,6 +289,8 @@ async function pricedItems(staff: Staff): Promise<Record<string, string>> {
     ["CONS-DEN", "Consultation, Dental clinic", "consultation", 80_000],
     ["MRDT", "Malaria rapid test", "lab", 30_000],
     ["FBC", "Full blood count", "lab", 80_000],
+    ["PROC-DRESS", "Wound dressing", "procedure", 30_000],
+    ["PROC-SUTURE", "Suturing, minor wound", "procedure", 50_000],
     ["AL-24", "Artemether/lumefantrine 20/120 mg tablets", "drug", 2_500],
     ["PCM-500", "Paracetamol 500 mg tablets", "drug", 250],
   ] as const;
