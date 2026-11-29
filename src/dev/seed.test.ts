@@ -40,6 +40,10 @@ describe("the development seed", () => {
     expect(clinic.entries.map((e: { patient: { name: string }; returnedWithResults: boolean }) => [e.patient.name, e.returnedWithResults]))
       .toEqual(expect.arrayContaining([["Amina Njeri", false], ["Mary Chebet", true]]));
     expect((await doctor("/results-to-review")).results).toHaveLength(2);
+    // The procedures a clinician does in the room, found by name with the tests (brixa-web's consultation desk).
+    const items = (await doctor("/billable-items")).items as { name: string; category: string; cashPriceCents: number | null }[];
+    expect(items.filter(i => i.category === "procedure").map(i => [i.name, i.cashPriceCents]))
+      .toEqual(expect.arrayContaining([["Wound dressing", 30_000], ["Suturing, minor wound", 50_000]]));
 
     const lab = await (await as(SEED_STAFF.labTech.email))("/lab/worklist");
     expect([lab.toCollect.length, lab.toVerify.length]).toEqual([1, 1]);
