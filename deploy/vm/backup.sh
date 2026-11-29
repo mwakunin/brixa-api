@@ -16,7 +16,9 @@ KEEP_DAYS=14
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 
 install -d -m 700 "$DIR"
-# A dump cut short is never kept, nor copied off.
+# A dump cut short is never kept, nor copied off: this run's goes when it
+# ends, and one a power cut left goes now (systemd runs one backup at a time).
+find "$DIR" -name 'hospital-*.dump.part' -delete
 trap 'rm -f "$DIR/hospital-$STAMP.dump.part"' EXIT
 
 # The whole database, in pg_dump's custom format: restored with pg_restore.
@@ -26,7 +28,7 @@ find "$DIR" -name 'hospital-*.dump' -mtime +"$KEEP_DAYS" -delete
 
 # Off this VM: the dumps, and the files as they are now. The bucket keeps no
 # versions here, so the off-site copy's own versioning is what keeps history.
-rclone sync "$DIR" offsite:brixa-backups/database
+rclone sync "$DIR" offsite:brixa-backups/database --include 'hospital-*.dump'
 rclone sync garage:brixa-files offsite:brixa-backups/files
 
 echo "Backup $STAMP done."

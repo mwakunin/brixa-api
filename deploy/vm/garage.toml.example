@@ -6,6 +6,11 @@ metadata_dir = "/var/lib/garage/meta"
 data_dir = "/var/lib/garage/data"
 db_engine = "sqlite"
 replication_factor = 1
+# One node, so nothing can repair what a power cut breaks: write the object
+# index and each file to disk before answering. Uploads are few here, so the
+# cost in speed does not matter. Both are off by default.
+metadata_fsync = true
+data_fsync = true
 
 rpc_bind_addr = "127.0.0.1:3901"
 rpc_public_addr = "127.0.0.1:3901"
