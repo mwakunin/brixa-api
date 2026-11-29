@@ -53,11 +53,15 @@ export function resultJson(r: results.ShownResult): z.infer<typeof ResultSchema>
   };
 }
 
-/** Runs a change to a result, answering with it as the worklist shows it. */
-async function answerResult(c: Context<TenantBindings>, act: () => Promise<{ id: string }>, status: 200 | 201 = HttpStatusCodes.OK) {
+/**
+ * Runs a change to a result, answering with it as the worklist shows it;
+ * a release or a verification with its order's report too, once issued.
+ */
+async function answerResult(c: Context<TenantBindings>, act: () => Promise<{ id: string }>, status: 200 | 201 = HttpStatusCodes.OK, withReport = false) {
   try {
     const changed = await act();
-    return c.json(resultJson(await results.resultShown(c.var.db, changed.id)), status);
+    const shown = resultJson(await results.resultShown(c.var.db, changed.id));
+    return c.json(withReport ? { ...shown, report: await results.currentReport(c.var.db, shown.orderId) } : shown, status);
   }
   catch (err) {
     const refused = refusal(c, err);
@@ -105,13 +109,13 @@ export const enterResult: TenantRouteHandler<EnterResultRoute> = async (c) => {
 export const releaseResult: TenantRouteHandler<ReleaseResultRoute> = async (c) => {
   const { id } = c.req.valid("param");
   const { reason, told } = c.req.valid("json");
-  return answerResult(c, () => results.releaseResult(c.var.db, c.var.facility.id, id, { reason, told: toldOf(told) }, actorOf(c))) as never;
+  return answerResult(c, () => results.releaseResult(c.var.db, c.var.facility.id, id, { reason, told: toldOf(told) }, actorOf(c)), HttpStatusCodes.OK, true) as never;
 };
 
 export const verifyResult: TenantRouteHandler<VerifyResultRoute> = async (c) => {
   const { id } = c.req.valid("param");
   const { told } = c.req.valid("json");
-  return answerResult(c, () => results.verifyResult(c.var.db, c.var.facility.id, id, { told: toldOf(told) }, actorOf(c))) as never;
+  return answerResult(c, () => results.verifyResult(c.var.db, c.var.facility.id, id, { told: toldOf(told) }, actorOf(c)), HttpStatusCodes.OK, true) as never;
 };
 
 export const listResults: TenantRouteHandler<ListResultsRoute> = async (c) => {

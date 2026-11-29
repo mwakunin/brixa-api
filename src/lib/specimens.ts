@@ -25,17 +25,17 @@ import {
   user,
 } from "@/db/schema";
 
-import type { ShownResult } from "./lab-results";
+import type { JudgedFor, ShownResult, TestToResult } from "./lab-results";
 import type { OrderActor } from "./orders";
 import type { PatientActor } from "./patients";
-import type { WorklistPatient } from "./worklist-patient";
+import type { RequestedBy, WorklistPatient } from "./worklist-patient";
 
 import { recordAudit } from "./audit";
 import { isUniqueViolation } from "./db-errors";
 import { balancesCents } from "./invoice-balance";
-import { hasResults, pendingResults } from "./lab-results";
+import { hasResults, judgedFor, pendingResults, testsToResult } from "./lab-results";
 import { issueNumber } from "./number-series";
-import { patientColumns, patientOf } from "./worklist-patient";
+import { orderer, orderingMembership, patientColumns, patientOf, requestedByOf, requesterColumns } from "./worklist-patient";
 
 /**
  * Specimens (SCHEMA.md §8, P3 slice 5a), decided 2026-11-11: a specimen is
@@ -352,9 +352,13 @@ export interface CollectionDue {
   /** When its visit ended, for tests still waiting after it; null while the visit is open. */
   visitEndedAt: Date | null;
   patient: WorklistPatient;
+  requestedBy: RequestedBy | null;
   specimenType: SpecimenType;
   tests: WorklistTest[];
 }
+
+/** A test on a specimen: as on the worklist, with what its result may and must give, and its current result. */
+export type SpecimenTest = WorklistTest & TestToResult;
 
 export interface ShownSpecimen {
   id: string;
@@ -372,7 +376,8 @@ export interface ShownSpecimen {
   rejectionNote: string | null;
   recollectionOf: string | null;
   patient: WorklistPatient;
-  tests: WorklistTest[];
+  requestedBy: RequestedBy | null;
+  tests: SpecimenTest[];
 }
 
 export interface Worklist {
@@ -414,12 +419,14 @@ async function testsOf(tx: AppDb, itemIds: string[]): Promise<Map<string, Workli
 /** Specimens as the lab sees them, most urgent first, then oldest. */
 export async function specimensWhere(tx: AppDb, where: SQL | undefined, today?: string): Promise<ShownSpecimen[]> {
   const rows = await tx
-    .select({ specimen: specimens, urgency: orders.urgency, encounterId: orders.encounterId, collectedByName: user.name, ...patientColumns })
+    .select({ specimen: specimens, urgency: orders.urgency, encounterId: orders.encounterId, collectedByName: user.name, ...patientColumns, ...requesterColumns })
     .from(specimens)
     .innerJoin(orders, eq(orders.id, specimens.orderId))
     .innerJoin(encounters, eq(encounters.id, orders.encounterId))
     .innerJoin(patients, eq(patients.id, encounters.patientId))
     .leftJoin(patientNumbers, and(eq(patientNumbers.patientId, patients.id), eq(patientNumbers.kind, "outpatient")))
+    .leftJoin(orderingMembership, eq(orderingMembership.id, orders.orderedBy))
+    .leftJoin(orderer, eq(orderer.id, orderingMembership.userId))
     .innerJoin(memberships, eq(memberships.id, specimens.collectedBy))
     .innerJoin(user, eq(user.id, memberships.userId))
     .where(where)
@@ -429,10 +436,13 @@ export async function specimensWhere(tx: AppDb, where: SQL | undefined, today?: 
     return [];
 
   const links = await tx
-    .select({ specimenId: specimenTests.specimenId, orderItemId: specimenTests.orderItemId })
+    .select({ specimenId: specimenTests.specimenId, orderItemId: specimenTests.orderItemId, labTestId: orderItems.labTestId, panel: specimenTests.analyteIds })
     .from(specimenTests)
+    .innerJoin(orderItems, eq(orderItems.id, specimenTests.orderItemId))
     .where(inArray(specimenTests.specimenId, rows.map(r => r.specimen.id)));
   const tests = await testsOf(tx, [...new Set(links.map(l => l.orderItemId))]);
+  const judged = new Map<string, JudgedFor>(rows.map(r => [r.specimen.id, judgedFor(r, r.specimen.collectedAt)]));
+  const toResult = await testsToResult(tx, links, judged);
 
   return rows.map((r) => {
     const s = r.specimen;
@@ -452,7 +462,11 @@ export async function specimensWhere(tx: AppDb, where: SQL | undefined, today?: 
       rejectionNote: s.rejectionNote,
       recollectionOf: s.recollectionOf,
       patient: patientOf(r, today),
-      tests: links.filter(l => l.specimenId === s.id).map(l => tests.get(l.orderItemId)!).sort((a, b) => a.code.localeCompare(b.code)),
+      requestedBy: requestedByOf(r),
+      tests: links
+        .filter(l => l.specimenId === s.id)
+        .map(l => ({ ...tests.get(l.orderItemId)!, ...toResult.get(`${s.id}|${l.orderItemId}`)! }))
+        .sort((a, b) => a.code.localeCompare(b.code)),
     };
   });
 }
@@ -506,12 +520,15 @@ export async function viewWorklist(tx: AppDb, facilityId: string, actor: Patient
           visitEndedAt: encounters.endedAt,
           specimenType: orderItems.specimenType,
           ...patientColumns,
+          ...requesterColumns,
         })
         .from(orderItems)
         .innerJoin(orders, eq(orders.id, orderItems.orderId))
         .innerJoin(encounters, eq(encounters.id, orders.encounterId))
         .innerJoin(patients, eq(patients.id, encounters.patientId))
         .leftJoin(patientNumbers, and(eq(patientNumbers.patientId, patients.id), eq(patientNumbers.kind, "outpatient")))
+        .leftJoin(orderingMembership, eq(orderingMembership.id, orders.orderedBy))
+        .leftJoin(orderer, eq(orderer.id, orderingMembership.userId))
         .where(and(waiting, sql`(${orders.id}, ${orderItems.specimenType}) IN (${sql.join(chosen.map(g => sql`(${g.orderId}::uuid, ${g.specimenType})`), sql`, `)})`))
         // An order's specimen types in a fixed order, so its groups do not shuffle between views.
         .orderBy(asc(hereFirst), asc(urgentFirst), asc(orders.orderedAt), asc(orders.id), asc(orderItems.specimenType));
@@ -527,6 +544,7 @@ export async function viewWorklist(tx: AppDb, facilityId: string, actor: Patient
       orderedAt: d.orderedAt,
       visitEndedAt: d.visitEndedAt,
       patient: patientOf(d, today),
+      requestedBy: requestedByOf(d),
       // A lab item always has one (`order_items_specimen_type_of_a_test`).
       specimenType: d.specimenType!,
       tests: [],

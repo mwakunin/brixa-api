@@ -234,6 +234,30 @@ describe("the lab's worklist", () => {
     expect((await collect(orderId, { specimenType: "blood", orderItemId: item("MRDT") })).status).toBe(422);
     expect((await worklist()).toCollect.flatMap((d: { tests: { code: string }[] }) => d.tests.map(t => t.code))).toEqual(["FBC", "MRDT", "URINE"]);
   });
+
+  it("names who asked for the tests: the clinician, the outside doctor and their facility, or no one", async () => {
+    const clinician = await orderedVisit("opd", [tests.mrdt]);
+    const outsideVisit = (await (await call("POST", "/encounters", h.facility.id, h.nurse, { patientId: await h.patient(), kind: "opd", queueAt: null })).json()).id;
+    await call("POST", `/encounters/${outsideVisit}/walk-in-orders`, h.facility.id, h.nurse, { requester: { name: "Dr W. Kamau", facility: "Mji Mpya Clinic" }, labTestIds: [tests.fbc] });
+    const selfVisit = (await (await call("POST", "/encounters", h.facility.id, h.nurse, { patientId: await h.patient(), kind: "opd", queueAt: null })).json()).id;
+    await call("POST", `/encounters/${selfVisit}/walk-in-orders`, h.facility.id, h.nurse, { selfRequested: true, labTestIds: [tests.urine] });
+    const { rows: [named] } = await pool.query<{ name: string }>("SELECT name FROM \"user\" WHERE id = $1", [doctor.id]);
+    const byDoctor = { name: named.name, facility: null };
+
+    const asked = (rows: { encounterId: string; requestedBy: unknown }[]) => Object.fromEntries(rows.map(r => [r.encounterId, r.requestedBy]));
+    expect(asked((await worklist()).toCollect)).toEqual({
+      [clinician.encounterId]: byDoctor,
+      [outsideVisit]: { name: "Dr W. Kamau", facility: "Mji Mpya Clinic" },
+      [selfVisit]: null,
+    });
+
+    const taken = await (await collect(clinician.orderId, { specimenType: "blood" })).json();
+    expect(taken.requestedBy).toEqual(byDoctor);
+    expect((await worklist()).inLab).toEqual([expect.objectContaining({ id: taken.id, requestedBy: byDoctor })]);
+    const entered = await (await act(taken.id, "results", labTech, { orderItemId: clinician.item("MRDT"), values: [{ analyteId: taken.tests[0].analytes[0].id, value: "Not seen" }] })).json();
+    expect(entered.requestedBy).toEqual(byDoctor);
+    expect((await worklist()).toVerify).toEqual([expect.objectContaining({ id: entered.id, requestedBy: byDoctor })]);
+  });
 });
 
 describe("the database's specimen guards", () => {

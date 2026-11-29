@@ -1,4 +1,6 @@
-import { patientNumbers, patients } from "@/db/schema";
+import { alias } from "drizzle-orm/pg-core";
+
+import { memberships, orders, patientNumbers, patients, user } from "@/db/schema";
 
 import { ageInYears } from "./dates";
 
@@ -30,4 +32,31 @@ export function patientOf(r: { patientId: string; givenName: string; middleNames
     sex: r.sex,
     ageYears: ageInYears(r.dateOfBirth, today),
   };
+}
+
+/**
+ * Who asked for an order's tests, as a lab list names them: the clinician
+ * here (no facility), or the outside doctor and their facility. None when
+ * the client asked for the tests themselves.
+ */
+export interface RequestedBy {
+  name: string;
+  facility: string | null;
+}
+
+/** The clinician who placed an order, for a query joining `orders`: left-joined, as a walk-in's order has none. */
+export const orderingMembership = alias(memberships, "ordering_membership");
+export const orderer = alias(user, "orderer");
+
+/** The columns `requestedByOf` reads, for a query joining `orders`, `orderingMembership` and `orderer`. */
+export const requesterColumns = {
+  ordererName: orderer.name,
+  requesterName: orders.requesterName,
+  requesterFacility: orders.requesterFacility,
+};
+
+export function requestedByOf(r: { ordererName: string | null; requesterName: string | null; requesterFacility: string | null }): RequestedBy | null {
+  if (r.requesterName)
+    return { name: r.requesterName, facility: r.requesterFacility };
+  return r.ordererName ? { name: r.ordererName, facility: null } : null;
 }
