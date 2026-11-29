@@ -232,7 +232,7 @@ rclone needs two remotes, named in the script:
 **Up to a day of records can be lost.** The dump is nightly, so a disk lost in the afternoon takes that day's visits and payments with it. Before the pilot goes live, add continuous WAL archiving to the off-site store, with WAL-G or pgBackRest, or use the provider's managed PostgreSQL with point-in-time recovery if it has one in Kenya.
 
 **A restore drill,** before go-live and every quarter after, on a spare VM:
-1. Install steps 1 to 6.
+1. Install steps 1 to 6, with one difference: `BETTER_AUTH_SECRET` and `CREDENTIALS_ENCRYPTION_KEY` in `api.env` are the saved ones ("Secrets"), never new ones. The dump's two-step sign-in secrets and Daraja credentials are encrypted under them, and nothing else can read them. The database passwords and Garage's keys are this VM's own.
 2. Restore a dump: `dc exec -T postgres pg_restore -U hospital -d hospital --exit-on-error < hospital-<stamp>.dump`. The roles must exist first, because the dump grants to them.
 3. Copy the files back. The `brixa-backup` key may only read, so make a key for the restore alone, add it to rclone as a remote named `restore` (as `garage` is), and delete it once the copy is done:
 
@@ -243,7 +243,7 @@ rclone needs two remotes, named in the script:
    dc exec garage /garage key delete --yes brixa-restore
    ```
 
-4. Steps 10 and 11, then open a patient's document.
+4. Migrate with this VM's image (step 7): it may be newer than the dump, and the API does not migrate when it starts. Then steps 10 and 11, and open a patient's document.
 
 ### Logs and alerts
 
