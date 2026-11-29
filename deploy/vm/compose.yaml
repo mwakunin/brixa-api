@@ -1,0 +1,118 @@
+# Brixa HMIS on a server of its own: the staff app, the API, PostgreSQL,
+# Redis, Garage (S3-compatible file storage) and Caddy (HTTPS), on one VM.
+# docs/deployment.md §6 is the runbook.
+#
+# Every service shares the host's network and listens on 127.0.0.1 alone,
+# except Caddy on 80 and 443. The API then reaches the database, Redis and
+# Garage as "localhost", which is the one case where it allows a plain
+# connection (env.ts, src/db/connection.ts): nothing crosses a network.
+#
+# Installed in /opt/brixa, beside the settings in /etc/brixa (chmod 600):
+#   api.env       the API's settings (api.env.example)
+#   compose.env   the image tags and the database password, for this file
+#
+#   docker compose --env-file /etc/brixa/compose.env -f /opt/brixa/compose.yaml up -d
+#
+# Every container logs to journald, as the job and backup units do, so one
+# place holds every line, rotated by journald (§6, "Logs and alerts").
+
+name: brixa
+
+x-logging: &logging
+  driver: journald
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    network_mode: host
+    logging: *logging
+    command: [postgres, -c, listen_addresses=127.0.0.1, -c, port=5432]
+    environment:
+      POSTGRES_USER: hospital
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in /etc/brixa/compose.env}
+      POSTGRES_DB: hospital
+      # The image trusts every connection to 127.0.0.1 without a password, and
+      # on the host's network that is every process on this VM. A password is
+      # asked over TCP instead; the socket inside the container stays trusted,
+      # for psql and pg_dump run with `exec`. Read only when the data
+      # directory is first made.
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -h 127.0.0.1 -U hospital -d hospital]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    network_mode: host
+    logging: *logging
+    # Rate-limit counters and sign-in locks: lost on a restart without harm,
+    # kept on disk all the same so a restart does not reset the limits.
+    command: [redis-server, --bind, 127.0.0.1, --port, "6379", --appendonly, yes]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: [CMD, redis-cli, -h, 127.0.0.1, ping]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  garage:
+    image: dxflrs/garage:v2.1.0
+    restart: unless-stopped
+    network_mode: host
+    logging: *logging
+    volumes:
+      - /etc/brixa/garage.toml:/etc/garage.toml:ro
+      - garage-meta:/var/lib/garage/meta
+      - garage-data:/var/lib/garage/data
+
+  api:
+    image: ${BRIXA_API_IMAGE:?set in /etc/brixa/compose.env}
+    restart: unless-stopped
+    network_mode: host
+    logging: *logging
+    env_file: /etc/brixa/api.env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      garage:
+        condition: service_started
+    # The image's HEALTHCHECK calls /health on 127.0.0.1, where HOST binds it.
+
+  web:
+    image: ${BRIXA_WEB_IMAGE:?set in /etc/brixa/compose.env}
+    restart: unless-stopped
+    network_mode: host
+    logging: *logging
+    environment:
+      HOSTNAME: 127.0.0.1
+      PORT: "3000"
+
+  caddy:
+    image: caddy:2.10.2-alpine
+    restart: unless-stopped
+    network_mode: host
+    logging: *logging
+    environment:
+      DOMAIN: ${DOMAIN:?set in /etc/brixa/compose.env}
+      ACME_EMAIL: ${ACME_EMAIL:?set in /etc/brixa/compose.env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  postgres-data:
+  redis-data:
+  garage-meta:
+  garage-data:
+  caddy-data:
+  caddy-config:

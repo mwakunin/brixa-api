@@ -1,0 +1,9 @@
+# The nightly backup (deploy/vm/backup.sh, docs/deployment.md §6).
+[Unit]
+Description=Brixa HMIS backup
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/brixa/backup.sh

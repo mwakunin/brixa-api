@@ -1,0 +1,21 @@
+# Garage, the S3-compatible store for patient files (docs/deployment.md §6).
+# Copy to /etc/brixa/garage.toml (chmod 600) and fill in the two secrets:
+#   openssl rand -hex 32       for rpc_secret
+#   openssl rand -base64 32    for admin_token
+metadata_dir = "/var/lib/garage/meta"
+data_dir = "/var/lib/garage/data"
+db_engine = "sqlite"
+replication_factor = 1
+
+rpc_bind_addr = "127.0.0.1:3901"
+rpc_public_addr = "127.0.0.1:3901"
+rpc_secret = "REPLACE_WITH_openssl_rand_hex_32"
+
+[s3_api]
+# STORAGE_S3_REGION in api.env must say the same.
+s3_region = "garage"
+api_bind_addr = "127.0.0.1:3900"
+
+[admin]
+api_bind_addr = "127.0.0.1:3903"
+admin_token = "REPLACE_WITH_openssl_rand_base64_32"

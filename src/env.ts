@@ -66,6 +66,12 @@ function repeatsCredential(dsn: string | undefined): boolean {
 export const EnvSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   PORT: z.coerce.number().int().positive().default(9999),
+  /**
+   * The address to listen on: every interface when unset, as a container
+   * needs. `127.0.0.1` on a server of its own, where the API shares the host's
+   * network and only the reverse proxy may reach it (docs/deployment.md §6).
+   */
+  HOST: unsetIfBlank(z.string().optional()),
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]),
 
   // --- Data stores ---

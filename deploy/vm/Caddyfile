@@ -1,0 +1,22 @@
+# HTTPS for the staff app and the API, on one site (brixa-web
+# docs/deployment.md §1), with certificates from Let's Encrypt. DOMAIN and
+# ACME_EMAIL come from /etc/brixa/compose.env.
+#
+# No access log: the API logs every request itself, without the secret
+# token M-Pesa callback paths carry (`loggedPath` in
+# src/middlewares/pino-logger.ts). If one is ever turned on here, filter
+# `request>uri` for /webhooks/mpesa/ first.
+{
+	email {$ACME_EMAIL}
+}
+
+app.{$DOMAIN} {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:3000
+}
+
+api.{$DOMAIN} {
+	encode zstd gzip
+	# One proxy in front of the API: TRUST_PROXY_HOPS=1 in api.env.
+	reverse_proxy 127.0.0.1:9999
+}

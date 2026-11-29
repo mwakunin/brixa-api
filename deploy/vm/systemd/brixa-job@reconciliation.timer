@@ -1,0 +1,11 @@
+# check every facility's money identities, at 02:00 in Nairobi (docs/deployment.md §6).
+[Unit]
+Description=Brixa HMIS: check every facility's money identities, at 02:00 in Nairobi
+
+[Timer]
+OnCalendar=*-*-* 02:00:00 Africa/Nairobi
+Persistent=true
+Unit=brixa-job@reconciliation.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,11 @@
+# close outpatient visits left open after their day, at 03:00 in Nairobi (docs/deployment.md §6).
+[Unit]
+Description=Brixa HMIS: close outpatient visits left open after their day, at 03:00 in Nairobi
+
+[Timer]
+OnCalendar=*-*-* 03:00:00 Africa/Nairobi
+Persistent=true
+Unit=brixa-job@close-visits.service
+
+[Install]
+WantedBy=timers.target

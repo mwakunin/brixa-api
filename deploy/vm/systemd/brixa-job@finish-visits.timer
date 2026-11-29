@@ -1,0 +1,11 @@
+# close outpatient visits with nothing pending, every 15 minutes (docs/deployment.md §6).
+[Unit]
+Description=Brixa HMIS: close outpatient visits with nothing pending, every 15 minutes
+
+[Timer]
+OnCalendar=*-*-* *:00/15:00 Africa/Nairobi
+Persistent=false
+Unit=brixa-job@finish-visits.service
+
+[Install]
+WantedBy=timers.target

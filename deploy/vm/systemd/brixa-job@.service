@@ -1,0 +1,12 @@
+# One scheduled job, by name, in the running API container
+# (docs/deployment.md §6): what Cloud Scheduler does on Google. Each
+# brixa-job@<name>.timer starts it. `run-job` retries a nightly job itself
+# and exits 1 if it still fails, which leaves this unit failed for alerting.
+[Unit]
+Description=Brixa HMIS scheduled job %i
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/docker compose --env-file /etc/brixa/compose.env -f /opt/brixa/compose.yaml exec -T api node ./dist/src/cli/run-job.js %i

@@ -1,0 +1,11 @@
+# charge every open admission's nights, at 00:15 in Nairobi; a night missed while the VM was down runs when it is back (docs/deployment.md §6).
+[Unit]
+Description=Brixa HMIS: charge every open admission's nights, at 00:15 in Nairobi; a night missed while the VM was down runs when it is back
+
+[Timer]
+OnCalendar=*-*-* 00:15:00 Africa/Nairobi
+Persistent=true
+Unit=brixa-job@bed-days.service
+
+[Install]
+WantedBy=timers.target

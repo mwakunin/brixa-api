@@ -2,6 +2,8 @@
 
 What the API needs from Google Cloud before it can run in production. The code refuses to start without the settings marked *required* (`src/env.ts`). Where something depends on the data-residency answer (`SPEC.md` §4, question 1), it says so: the region and the bucket location are not decided yet.
 
+§6 is the other way: everything on one server of its own, such as a VM in a Kenyan data centre, if that answer keeps health data in Kenya.
+
 ## 1. Cloud Run service
 
 - **Image:** the `Dockerfile` in this repository. Run migrations as a separate release step from the same image (`node ./dist/src/db/migrate.js`), never at container start.
@@ -115,3 +117,143 @@ Object keys are `tenants/{facilityId}/.../{uuid}` and name ids only (`src/lib/st
 - PostgreSQL on the host the residency answer chooses (`SPEC.md` §4, question 4), with production and staging on the same kind of host.
 - Run `db/roles.sql` once as an administrator, replacing the passwords in the same run (the recipe is in the file).
 - The owner role needs `BYPASSRLS` on a managed host. Run the RLS tests against the production host before real data goes in (`CLAUDE.md` §4).
+
+## 6. A server of its own
+
+One VM runs the staff app, the API, PostgreSQL, Redis, Garage (S3-compatible file storage) and Caddy (HTTPS). It is for a Kenyan data centre, where there is no Cloud Tasks, Cloud Scheduler or Cloud Storage. Its files are in `deploy/vm/`. The rest of this document still holds wherever it does not name Google: migrations as a release step, `BETTER_AUTH_SECRET` (§1), the M-Pesa and Africa's Talking settings, the alert messages (§2), reference data (§3) and the roles (§5).
+
+| Service | Listens on | Holds |
+|---|---|---|
+| Caddy | 80 and 443, the only ports open to the internet | Certificates, from Let's Encrypt |
+| Staff app (`brixa-web`) | 127.0.0.1:3000 | Nothing |
+| API | 127.0.0.1:9999 | Nothing |
+| PostgreSQL 16 | 127.0.0.1:5432 | Every record |
+| Redis 7 | 127.0.0.1:6379 | Rate-limit counters and sign-in locks |
+| Garage 2.1 | 127.0.0.1:3900 (S3), 3901, 3903 | Patient files |
+
+Every container shares the host's network and publishes no port, so the host's firewall decides what is reachable: allow 80 and 443, and SSH from the administrators' addresses only.
+
+**What changes from Cloud Run:**
+- **`JOBS_DRIVER=local`.** The API drains the outbox right after each commit that queues a job, and sweeps it every minute in its own process. The internal routes are not served at all, and `TASKS_QUEUE` and `TASKS_INVOKER_EMAIL` are not needed.
+- **The scheduled jobs are systemd timers.** Each `brixa-job@<name>.timer` runs `run-job <name>` in the running API container, at the times in §2, on Nairobi time. `run-job` retries a nightly job after 5 and 15 minutes. A night missed while the VM was down runs when it is back (`Persistent=true`).
+- **`STORAGE_DRIVER=s3`, with Garage.** Garage keeps no versions of an object and ignores "don't overwrite" (`If-None-Match`). Nothing is overwritten all the same, because every key ends in a fresh UUID. The history §4 asks of versioning comes from the off-site copy ("Backups").
+- **Plain connections on this machine.** PostgreSQL and Redis are reached on 127.0.0.1 without TLS, which production allows only on this machine. Anything on another machine must still use TLS.
+- **`HOST=127.0.0.1`, `TRUST_PROXY_HOPS=1`, `TRUSTED_PROXY_IPS=127.0.0.1`.** Caddy replaces any `X-Forwarded-For` a caller sends with the caller's own address, so the rate limits count the real caller.
+- **Secrets** live in `/etc/brixa`, readable by root alone, in place of Secret Manager ("Secrets").
+- **PostgreSQL asks for a password over TCP.** The image trusts every connection to 127.0.0.1 by default, and on the host's network that is every process on the VM, the staff app's included. `compose.yaml` turns that off when the database is first made.
+
+### First installation
+
+The commands use one shorthand:
+
+```sh
+alias dc='docker compose --env-file /etc/brixa/compose.env -f /opt/brixa/compose.yaml'
+```
+
+1. **The VM:** a current Ubuntu LTS, with Docker Engine and its Compose plugin, and rclone. Point `app.<domain>` and `api.<domain>` at it, and set the firewall as above.
+2. **The files,** from a checkout of this repository:
+
+   ```sh
+   install -d -m 700 /etc/brixa /opt/brixa
+   cp deploy/vm/compose.yaml deploy/vm/Caddyfile deploy/vm/backup.sh /opt/brixa/
+   cp deploy/vm/systemd/* /etc/systemd/system/
+   cp deploy/vm/api.env.example /etc/brixa/api.env
+   cp deploy/vm/compose.env.example /etc/brixa/compose.env
+   cp deploy/vm/garage.toml.example /etc/brixa/garage.toml
+   chmod 600 /etc/brixa/*
+   ```
+
+   Fill in `compose.env` and `garage.toml`. In `api.env`, fill in everything but the storage keys and the two role passwords, which come in steps 5 and 6. `DATABASE_URL` takes `POSTGRES_PASSWORD`.
+3. **The images:** build this repository's `Dockerfile`, and brixa-web's with `NEXT_PUBLIC_API_URL=https://api.<domain>` (its `docs/deployment.md`). Bring both onto the VM, through a registry or with `docker save` and `docker load`, and set their tags in `compose.env`.
+4. **The stores:** `dc up -d postgres redis garage`.
+5. **Garage's bucket and keys.** Give the store the disk space it may use, then make one key for the API and a read-only one for the backups:
+
+   ```sh
+   dc exec garage /garage status        # the node's ID
+   dc exec garage /garage layout assign -z dc1 -c 200G <node ID>
+   dc exec garage /garage layout apply --version 1
+   dc exec garage /garage bucket create brixa-files
+   dc exec garage /garage key create brixa-api
+   dc exec garage /garage bucket allow --read --write brixa-files --key brixa-api
+   dc exec garage /garage key create brixa-backup
+   dc exec garage /garage bucket allow --read brixa-files --key brixa-backup
+   ```
+
+   The `brixa-api` key's ID and secret go in `api.env`, as `STORAGE_S3_ACCESS_KEY_ID` and `STORAGE_S3_SECRET_ACCESS_KEY`. The `brixa-backup` key goes in rclone's `garage` remote ("Backups").
+6. **The roles** (`db/roles.sql`), with new passwords in the same transaction. Hex needs no escaping in a URL:
+
+   ```sh
+   APP_PW=$(openssl rand -hex 24); AUTH_PW=$(openssl rand -hex 24)
+   { cat db/roles.sql
+     echo "ALTER ROLE hospital_app PASSWORD '$APP_PW';"
+     echo "ALTER ROLE hospital_auth PASSWORD '$AUTH_PW';"
+   } | dc exec -T postgres psql -U hospital -d hospital --single-transaction -v ON_ERROR_STOP=1
+   ```
+
+   They go in `api.env`, in `APP_DATABASE_URL` and `AUTH_DATABASE_URL`. The owner, `hospital`, is a superuser here, so it bypasses row-level security as `db/roles.sql` requires.
+7. **The migrations:** `dc run --rm api node ./dist/src/db/migrate.js`.
+8. **Reference data,** as §3 says, with `dc run --rm -v "$PWD:/data:ro" api` in place of `docker run --rm --env-file .env.production -v "$PWD:/data:ro" <image>`.
+9. **The first superadmin:** `dc run --rm api node ./dist/src/cli/create-superadmin.js --email <email> --name "<name>"`. It prints the password once.
+10. **Everything else:** `dc up -d`. Caddy gets the certificates on the first request. Check `curl -fsS https://api.<domain>/health`, then sign in to `https://app.<domain>`.
+11. **The timers:**
+
+    ```sh
+    systemctl daemon-reload
+    systemctl enable --now brixa-backup.timer brixa-job@bed-days.timer brixa-job@reconciliation.timer \
+      brixa-job@close-visits.timer brixa-job@finish-visits.timer
+    systemctl list-timers 'brixa*'
+    ```
+
+### Updating
+
+1. Build and bring over the new images, and set their tags in `compose.env`.
+2. Migrate with the new image: `dc run --rm api node ./dist/src/db/migrate.js`.
+3. `dc up -d`. The API and the app restart in seconds. On one VM, that is a short outage, so release outside clinic hours.
+
+When a release changes `deploy/vm/`, copy its files again, then run `systemctl daemon-reload`.
+
+### Backups
+
+`backup.sh` runs at 01:30 in Nairobi (`brixa-backup.timer`):
+- It dumps the database with `pg_dump` and keeps 14 days of dumps on the VM.
+- It copies the dumps and the files to a second location in Kenya with `rclone sync`.
+
+rclone needs two remotes, named in the script:
+- `garage`: this VM's store at `http://127.0.0.1:3900`, with the `brixa-backup` key.
+- `offsite`: a `crypt` remote over an S3-compatible bucket at the second location, with versioning on. What leaves the VM is then encrypted, and versioning keeps a deleted or changed file. Keep the crypt passwords with the other secrets: without them, no backup can be read.
+
+**Up to a day of records can be lost.** The dump is nightly, so a disk lost in the afternoon takes that day's visits and payments with it. Before the pilot goes live, add continuous WAL archiving to the off-site store, with WAL-G or pgBackRest, or use the provider's managed PostgreSQL with point-in-time recovery if it has one in Kenya.
+
+**A restore drill,** before go-live and every quarter after, on a spare VM:
+1. Install steps 1 to 6.
+2. Restore a dump: `dc exec -T postgres pg_restore -U hospital -d hospital --exit-on-error < hospital-<stamp>.dump`. The roles must exist first, because the dump grants to them.
+3. Copy the files back: `rclone copy offsite:brixa-backups/files garage:brixa-files`.
+4. Steps 10 and 11, then open a patient's document.
+
+### Logs and alerts
+
+Every container, every job and the backup log to journald, which rotates them. For example, `journalctl CONTAINER_NAME=brixa-api-1 -f`, or `journalctl -u 'brixa-job@*'`. Ship them to a log service that can alert on a JSON field. The API's lines name ids, never patient data.
+
+The alerts are §2's messages, and these:
+- **A scheduled job that failed as a whole:** `scheduled job failed as a whole`, from `run-job`. Its `brixa-job@<name>.service` is then left failed, and `systemctl --failed` lists it. It takes the place of §2's Cloud Scheduler alert, and says the same: run it again by hand with `systemctl start brixa-job@<name>.service`, which repeats nothing.
+- **The sweep failing:** `outbox sweep failed; the next one will try again`, if it persists. Here, `outbox nudge failed; the scheduled sweep will deliver` means a drain after a commit failed, and the minute's sweep delivers instead.
+- **The backup failing:** `brixa-backup.service` failed.
+- **The service down:** an uptime check from outside the VM on `https://api.<domain>/health` and `https://app.<domain>`.
+- **The disk filling:** less than 20% free.
+
+**The M-Pesa callback secret.** Caddy writes no access log, and the API leaves the token out of its own. If an access log is ever turned on in the `Caddyfile`, filter `/webhooks/mpesa/` out of it first (§1).
+
+### Secrets
+
+`/etc/brixa` holds every secret, readable by root alone. Keep a copy off the VM, somewhere the owner controls:
+- `BETTER_AUTH_SECRET` and `CREDENTIALS_ENCRYPTION_KEY` above all. Losing them locks every member of staff out of two-step sign-in, and every facility must enter its Daraja credentials again (§1).
+- The rclone crypt passwords, without which no backup can be read.
+
+The database passwords and Garage's keys can be set again on the VM if lost.
+
+### Upkeep
+
+- Security updates for the OS and Docker, applied automatically, with reboots outside clinic hours.
+- The PostgreSQL, Redis, Garage and Caddy images are pinned in `compose.yaml`. Move them on deliberately. A new PostgreSQL major version is a dump and a restore.
+- One VM is one point of failure, with no second instance to take over. The restore drill is the plan for losing it.
+- **Staging** is the same setup on a smaller VM, with its own domain and `MPESA_ENV=sandbox`.

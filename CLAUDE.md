@@ -34,12 +34,12 @@ Project context for AI assistants working in this repository. Read this before w
 
 | Layer | Choice | Status |
 |---|---|---|
-| Hosting | Google Cloud Run | Confirmed (initially) |
+| Hosting | Google Cloud Run | Confirmed (initially). A server of its own in Kenya is ready too, if residency requires it (`docs/deployment.md` §6) |
 | Database | PostgreSQL. Production and staging on the same host, chosen by the residency answer: Cloud SQL in Johannesburg (`africa-south1`) if hosting outside Kenya is allowed, a Kenyan host if not | Postgres confirmed; host open |
 | Local dev/test | Docker Postgres (separate dev and test databases) + Docker Redis | Confirmed (same pattern as the school SaaS) |
 | Redis in production | Upstash Redis | Confirmed |
 | Rate limiting | Redis-backed `rate-limiter-flexible`, with an in-memory first layer and fallback | In use on sign-in and invitation acceptance (P1) |
-| File storage | Google Cloud Storage | Confirmed |
+| File storage | Google Cloud Storage | Confirmed. Any S3-compatible store on a server of its own (`STORAGE_DRIVER=s3`) |
 | Backend | Hono + `@hono/zod-openapi`, Drizzle ORM | Confirmed |
 | Frontend | Next.js 16 as a PWA, in its own repository (`brixa-web`): React 19, TanStack Query, Tailwind 4 with shadcn/ui, the Better Auth client, types generated from this API's `/doc`. Desktop and tablet | Confirmed (2026-11-17) |
 | Auth | Better Auth, email and password, invite-only (no public sign-up) | Confirmed |
@@ -50,7 +50,7 @@ Project context for AI assistants working in this repository. Read this before w
 | PDF rendering | pdfmake (tables across pages, built-in QR codes, no headless browser). A document's frozen data is the source of truth; the PDF is rendered from it | Confirmed |
 | Email | Resend, behind a small `sendEmail` interface | Confirmed |
 | SMS | Africa's Talking, behind a small `sendSms` interface. Brevo is the option to revisit for WhatsApp reminders | Confirmed |
-| Background jobs | Cloud Tasks + Cloud Scheduler, created over REST (no gRPC client) | In use (P1): the outbox drain. Setup in `docs/deployment.md` |
+| Background jobs | Cloud Tasks + Cloud Scheduler, created over REST (no gRPC client) | In use (P1): the outbox drain. Setup in `docs/deployment.md`. On a server of its own (`JOBS_DRIVER=local`): a sweep in the API process, and `run-job` from the host's timers |
 
 Not yet decided: production database host and region, and storage bucket location. Both depend on the data residency question in `SPEC.md`.
 

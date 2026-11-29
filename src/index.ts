@@ -42,9 +42,10 @@ if (env.JOBS_DRIVER === "local") {
 }
 
 const port = env.PORT;
-console.log(`Server is running on http://localhost:${port}`);
+console.log(`Server is running on http://${env.HOST ?? "localhost"}:${port}`);
 
 serve({
   fetch: gate.wrap(app.fetch),
   port,
+  hostname: env.HOST,
 });
