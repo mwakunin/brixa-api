@@ -207,7 +207,14 @@ alias dc='docker compose --env-file /etc/brixa/compose.env -f /opt/brixa/compose
 ### Updating
 
 1. Build and bring over the new images, and set their tags in `compose.env`.
-2. If the release changes `deploy/vm/`, copy its files again, as in step 2 of the installation. Then run `systemctl daemon-reload` if a unit changed.
+2. If the release changes `deploy/vm/`, copy the changed files again, and only those, never the examples:
+
+   ```sh
+   cp deploy/vm/compose.yaml deploy/vm/Caddyfile deploy/vm/backup.sh /opt/brixa/
+   cp deploy/vm/systemd/* /etc/systemd/system/ && systemctl daemon-reload
+   ```
+
+   The settings in `/etc/brixa` are this VM's own, with its secrets and the tags set in step 1, so an example is never copied over one. When a release adds a setting, its notes name it, and it is added to the file by hand.
 3. Migrate with the new image: `dc run --rm api node ./dist/src/db/migrate.js`.
 4. `dc up -d`. It restarts every service whose image or settings changed. The API and the app restart in seconds. On one VM, that is a short outage, so release outside clinic hours.
 5. If the `Caddyfile` changed: `dc up -d --force-recreate caddy`. Caddy reads its file only when it starts, and step 4 does not restart it for a changed file. It has no admin API to reload through, because on the host's network any process on the VM could use one to change where traffic goes. The same goes for `garage.toml`: `dc up -d --force-recreate garage`.
@@ -243,7 +250,7 @@ rclone needs two remotes, named in the script:
 Every container, every job and the backup log to journald, which rotates them. For example, `journalctl CONTAINER_NAME=brixa-api-1 -f`, or `journalctl -u 'brixa-job@*'`. Ship them to a log service that can alert on a JSON field. The API's lines name ids, never patient data.
 
 The alerts are §2's messages, and these:
-- **A scheduled job that failed as a whole:** `scheduled job failed as a whole`, from `run-job`. Its `brixa-job@<name>.service` is then left failed, and `systemctl --failed` lists it. It takes the place of §2's Cloud Scheduler alert, and says the same: run it again by hand with `systemctl start brixa-job@<name>.service`, which repeats nothing.
+- **A scheduled job that did not run or failed:** any `brixa-job@<name>.service` that ends failed, which the log service sees in the unit's own journal lines, as for the backup. It covers `scheduled job failed as a whole`, from `run-job`, and a run that never started because the API container did not come back after a reboot. `systemctl --failed` lists them. It takes the place of §2's Cloud Scheduler alert, and says the same: run it again by hand with `systemctl start brixa-job@<name>.service`, which repeats nothing.
 - **The sweep failing:** `outbox sweep failed; the next one will try again`, if it persists. The sweep waits, as requests do, until the roles are verified (§1). Here, `outbox nudge failed; the scheduled sweep will deliver` means a drain after a commit failed, and the minute's sweep delivers instead.
 - **The backup failing:** `brixa-backup.service` failed.
 - **The service down:** an uptime check from outside the VM on `https://api.<domain>/health` and `https://app.<domain>`.
