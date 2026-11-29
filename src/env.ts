@@ -63,6 +63,19 @@ function repeatsCredential(dsn: string | undefined): boolean {
   }
 }
 
+/**
+ * A URL's host, or null for one that is not a URL: its own field has already
+ * said so, and a cross-field check must not throw over it.
+ */
+function hostOf(url: string): string | null {
+  try {
+    return new URL(url).hostname;
+  }
+  catch {
+    return null;
+  }
+}
+
 export const EnvSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   PORT: z.coerce.number().int().positive().default(9999),
@@ -272,7 +285,8 @@ export const EnvSchema = z.object({
         ctx.addIssue({ code: "custom", path: ["BETTER_AUTH_URL"], message: "Must be the API's HTTPS URL in production" });
       }
       // Plain only to this machine, where nothing crosses a network (docs/deployment.md §6).
-      if (!input.REDIS_URL.startsWith("rediss://") && !isLocalHostName(new URL(input.REDIS_URL).hostname)) {
+      const redisHost = hostOf(input.REDIS_URL);
+      if (redisHost !== null && !input.REDIS_URL.startsWith("rediss://") && !isLocalHostName(redisHost)) {
         ctx.addIssue({ code: "custom", path: ["REDIS_URL"], message: "Must use TLS (rediss://) in production, unless Redis is on this machine" });
       }
 
@@ -282,7 +296,8 @@ export const EnvSchema = z.object({
         ctx.addIssue({ code: "custom", path: ["STORAGE_DRIVER"], message: "Must be 'gcs' or 's3' in production" });
       }
 
-      if (input.STORAGE_S3_ENDPOINT && !input.STORAGE_S3_ENDPOINT.startsWith("https://") && !isLocalHostName(new URL(input.STORAGE_S3_ENDPOINT).hostname)) {
+      const storeHost = input.STORAGE_S3_ENDPOINT ? hostOf(input.STORAGE_S3_ENDPOINT) : null;
+      if (storeHost !== null && !input.STORAGE_S3_ENDPOINT!.startsWith("https://") && !isLocalHostName(storeHost)) {
         ctx.addIssue({ code: "custom", path: ["STORAGE_S3_ENDPOINT"], message: "Must use HTTPS in production, unless the store is on this machine" });
       }
 

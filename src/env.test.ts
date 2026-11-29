@@ -35,6 +35,15 @@ function issuesAt(input: Record<string, unknown>, key: string) {
   return result.success ? [] : result.error.issues.filter(i => i.path[0] === key).map(i => i.message);
 }
 
+describe("a Redis or store address that is not a URL", () => {
+  const valid = production("postgresql://hospital_app:s1@db.example.test/hms?sslmode=verify-full", "postgresql://hospital_auth:s2@db.example.test/hms?sslmode=verify-full");
+
+  it("is reported at its field, not thrown by the checks that read its host", () => {
+    expect(issuesAt({ ...valid, REDIS_URL: "not-a-url" }, "REDIS_URL")).toHaveLength(1);
+    expect(issuesAt({ ...valid, STORAGE_DRIVER: "s3", STORAGE_S3_ENDPOINT: "not-a-url", STORAGE_S3_ACCESS_KEY_ID: "a", STORAGE_S3_SECRET_ACCESS_KEY: "b" }, "STORAGE_S3_ENDPOINT")).toHaveLength(1);
+  });
+});
+
 const DEFAULT = "Must not use the development default password from db/roles.sql in production";
 const REPEATED = "Must not repeat the user or password parameter: pg uses the last one";
 
