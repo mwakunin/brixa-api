@@ -1,0 +1,10 @@
+# The nightly backup at 01:30 in Nairobi, between the bed-day run and the money check.
+[Unit]
+Description=Brixa HMIS nightly backup
+
+[Timer]
+OnCalendar=*-*-* 01:30:00 Africa/Nairobi
+Persistent=true
+
+[Install]
+WantedBy=timers.target

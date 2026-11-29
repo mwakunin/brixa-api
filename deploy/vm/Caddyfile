@@ -1,0 +1,40 @@
+# HTTPS for the staff app and the API, on one site (brixa-web
+# docs/deployment.md §1), with certificates from Let's Encrypt. DOMAIN and
+# ACME_EMAIL come from /etc/brixa/compose.env.
+#
+# M-Pesa callback paths carry a secret token (docs/deployment.md §1):
+# - No access log. The API logs every request itself, without the token
+#   (`loggedPath` in src/middlewares/pino-logger.ts). If one is ever turned
+#   on here, filter `request>uri` the same way first.
+# - The error log, which records the request when the API cannot be reached
+#   (while it restarts, say), has the token replaced. Cookies and
+#   Authorization are already redacted there by Caddy.
+{
+	email {$ACME_EMAIL}
+
+	# No admin API: on the host's network, any process on the VM could use it
+	# to change where traffic goes. A changed Caddyfile takes effect when the
+	# container is made again (docs/deployment.md §6, "Updating").
+	admin off
+
+	log default {
+		exclude http.log.error
+	}
+	log errors {
+		include http.log.error
+		format filter {
+			request>uri regexp ^/webhooks/mpesa/[^/]+ /webhooks/mpesa/REDACTED
+		}
+	}
+}
+
+app.{$DOMAIN} {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:3000
+}
+
+api.{$DOMAIN} {
+	encode zstd gzip
+	# One proxy in front of the API: TRUST_PROXY_HOPS=1 in api.env.
+	reverse_proxy 127.0.0.1:9999
+}

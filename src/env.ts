@@ -4,6 +4,8 @@ import { expand } from "dotenv-expand";
 import path from "node:path";
 import { z } from "zod";
 
+import { isLocalHostName } from "@/db/connection";
+
 expand(config({
   path: path.resolve(
     process.cwd(),
@@ -61,9 +63,28 @@ function repeatsCredential(dsn: string | undefined): boolean {
   }
 }
 
+/**
+ * A URL's host, or null for one that is not a URL: its own field has already
+ * said so, and a cross-field check must not throw over it.
+ */
+function hostOf(url: string): string | null {
+  try {
+    return new URL(url).hostname;
+  }
+  catch {
+    return null;
+  }
+}
+
 export const EnvSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   PORT: z.coerce.number().int().positive().default(9999),
+  /**
+   * The address to listen on: every interface when unset, as a container
+   * needs. `127.0.0.1` on a server of its own, where the API shares the host's
+   * network and only the reverse proxy may reach it (docs/deployment.md §6).
+   */
+  HOST: unsetIfBlank(z.string().optional()),
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]),
 
   // --- Data stores ---
@@ -88,6 +109,15 @@ export const EnvSchema = z.object({
   TEST_DATABASE_URL: z.url().optional(),
   TEST_APP_DATABASE_URL: z.url().optional(),
   TEST_AUTH_DATABASE_URL: z.url().optional(),
+  /**
+   * An S3-compatible store for storage-s3.store.test.ts, such as the Garage
+   * scripts/garage-test.sh starts. Unset, those tests are skipped.
+   */
+  TEST_S3_ENDPOINT: unsetIfBlank(z.url().optional()),
+  TEST_S3_REGION: unsetIfBlank(z.string().default("garage")),
+  TEST_S3_BUCKET: unsetIfBlank(z.string().default("brixa-test")),
+  TEST_S3_ACCESS_KEY_ID: unsetIfBlank(z.string().optional()),
+  TEST_S3_SECRET_ACCESS_KEY: unsetIfBlank(z.string().optional()),
 
   /** Rate-limit counters only: no patient data and no job queues (CLAUDE.md §7). */
   REDIS_URL: z.url(),
@@ -134,10 +164,12 @@ export const EnvSchema = z.object({
 
   // --- File storage (CLAUDE.md §7) ---
   /**
-   * `gcs` is Google Cloud Storage, and production must use it. `local`
-   * writes under STORAGE_LOCAL_DIR, for development and tests only.
+   * `gcs` is Google Cloud Storage. `s3` is any S3-compatible store, such as
+   * Garage on a server of its own (docs/deployment.md §6). Production uses
+   * one of the two. `local` writes under STORAGE_LOCAL_DIR, for development
+   * and tests only.
    */
-  STORAGE_DRIVER: z.enum(["local", "gcs"]).default("local"),
+  STORAGE_DRIVER: z.enum(["local", "gcs", "s3"]).default("local"),
   /**
    * One bucket per environment. Its location cannot change once created and
    * waits on the data-residency answer (SPEC.md §4), so it is configuration,
@@ -146,13 +178,32 @@ export const EnvSchema = z.object({
   STORAGE_BUCKET: unsetIfBlank(z.string().optional()),
   STORAGE_LOCAL_DIR: unsetIfBlank(z.string().default(".storage")),
   /**
+   * The S3-compatible store (`STORAGE_DRIVER=s3`), reached path-style:
+   * `http://127.0.0.1:3900` for Garage on this machine. Plain HTTP only to
+   * this machine in production.
+   */
+  STORAGE_S3_ENDPOINT: unsetIfBlank(z.url().optional()),
+  /** The region the store signs for: Garage's is its `s3_region` setting. */
+  STORAGE_S3_REGION: unsetIfBlank(z.string().default("us-east-1")),
+  STORAGE_S3_ACCESS_KEY_ID: unsetIfBlank(z.string().optional()),
+  STORAGE_S3_SECRET_ACCESS_KEY: unsetIfBlank(z.string().optional()),
+  /**
    * Development only, with no mail provider: where each email that would have
    * been sent is kept as a file (lib/email.ts), for a person or brixa-web's
    * `pnpm flows` to follow its link.
    */
   DEV_MAIL_DIR: unsetIfBlank(z.string().default(".dev-mail")),
 
-  // --- Background jobs (Cloud Tasks and Cloud Scheduler, CLAUDE.md §7) ---
+  // --- Background jobs (CLAUDE.md §7) ---
+  /**
+   * Who runs the outbox and the scheduled jobs. `google`: Cloud Tasks
+   * nudges and Cloud Scheduler calls the internal routes, each with a
+   * Google-signed token. `local`, on a server of its own (docs/deployment.md
+   * §6): this process drains the outbox after each commit and sweeps it every
+   * minute, the internal routes are not served at all, and the host's timers
+   * run each scheduled job with `run-job <name>` (cli/run-job.ts).
+   */
+  JOBS_DRIVER: z.enum(["google", "local"]).default("google"),
   /**
    * `projects/P/locations/L/queues/Q`. When set, every commit that queues an
    * outbox job also creates a Cloud Task to drain it at once.
@@ -233,25 +284,41 @@ export const EnvSchema = z.object({
       if (!input.BETTER_AUTH_URL.startsWith("https://")) {
         ctx.addIssue({ code: "custom", path: ["BETTER_AUTH_URL"], message: "Must be the API's HTTPS URL in production" });
       }
-      if (!input.REDIS_URL.startsWith("rediss://")) {
-        ctx.addIssue({ code: "custom", path: ["REDIS_URL"], message: "Must use TLS (rediss://) in production" });
+      // Plain only to this machine, where nothing crosses a network (docs/deployment.md §6).
+      const redisHost = hostOf(input.REDIS_URL);
+      if (redisHost !== null && !input.REDIS_URL.startsWith("rediss://") && !isLocalHostName(redisHost)) {
+        ctx.addIssue({ code: "custom", path: ["REDIS_URL"], message: "Must use TLS (rediss://) in production, unless Redis is on this machine" });
       }
 
       // Local files would vanish with the container, and would be served by
       // a route that exists for development only.
-      if (input.STORAGE_DRIVER !== "gcs") {
-        ctx.addIssue({ code: "custom", path: ["STORAGE_DRIVER"], message: "Must be 'gcs' in production" });
+      if (input.STORAGE_DRIVER === "local") {
+        ctx.addIssue({ code: "custom", path: ["STORAGE_DRIVER"], message: "Must be 'gcs' or 's3' in production" });
       }
 
-      // Without these the outbox is never drained in production.
-      for (const key of ["TASKS_QUEUE", "TASKS_INVOKER_EMAIL"] as const) {
-        if (!input[key])
-          ctx.addIssue({ code: "custom", path: [key], message: "Must be set when NODE_ENV is 'production'" });
+      const storeHost = input.STORAGE_S3_ENDPOINT ? hostOf(input.STORAGE_S3_ENDPOINT) : null;
+      if (storeHost !== null && !input.STORAGE_S3_ENDPOINT!.startsWith("https://") && !isLocalHostName(storeHost)) {
+        ctx.addIssue({ code: "custom", path: ["STORAGE_S3_ENDPOINT"], message: "Must use HTTPS in production, unless the store is on this machine" });
+      }
+
+      // Without these the outbox is never drained in production, unless this process drains it.
+      if (input.JOBS_DRIVER === "google") {
+        for (const key of ["TASKS_QUEUE", "TASKS_INVOKER_EMAIL"] as const) {
+          if (!input[key])
+            ctx.addIssue({ code: "custom", path: [key], message: "Must be set when NODE_ENV is 'production' and JOBS_DRIVER is 'google'" });
+        }
       }
     }
 
-    if (input.STORAGE_DRIVER === "gcs" && !input.STORAGE_BUCKET) {
-      ctx.addIssue({ code: "custom", path: ["STORAGE_BUCKET"], message: "Must be set when STORAGE_DRIVER is 'gcs'" });
+    if (input.STORAGE_DRIVER !== "local" && !input.STORAGE_BUCKET) {
+      ctx.addIssue({ code: "custom", path: ["STORAGE_BUCKET"], message: `Must be set when STORAGE_DRIVER is '${input.STORAGE_DRIVER}'` });
+    }
+
+    if (input.STORAGE_DRIVER === "s3") {
+      for (const key of ["STORAGE_S3_ENDPOINT", "STORAGE_S3_ACCESS_KEY_ID", "STORAGE_S3_SECRET_ACCESS_KEY"] as const) {
+        if (!input[key])
+          ctx.addIssue({ code: "custom", path: [key], message: "Must be set when STORAGE_DRIVER is 's3'" });
+      }
     }
 
     // A queue whose tasks carry no identity token would be refused by the

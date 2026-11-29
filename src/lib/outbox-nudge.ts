@@ -41,8 +41,9 @@ export async function nudgingAfterCommit<T>(
 }
 
 /**
- * Cloud Tasks when a queue is configured (production requires one); in
- * development, a drain in this process, so an invitation email prints at
+ * Cloud Tasks when a queue is configured (`JOBS_DRIVER=google` in production
+ * requires one); a drain in this process on a server of its own
+ * (`JOBS_DRIVER=local`), and in development, so an invitation email prints at
  * once; in tests, nothing, because each test drains when it means to.
  */
 export function nudgeOutbox(outboxIds: readonly string[]): void {
@@ -52,13 +53,13 @@ export function nudgeOutbox(outboxIds: readonly string[]): void {
 }
 
 async function deliver(outboxIds: readonly string[]): Promise<void> {
-  if (env.TASKS_QUEUE && env.TASKS_INVOKER_EMAIL) {
+  if (env.JOBS_DRIVER === "google" && env.TASKS_QUEUE && env.TASKS_INVOKER_EMAIL) {
     const options = { queue: env.TASKS_QUEUE, invokerEmail: env.TASKS_INVOKER_EMAIL };
     await Promise.all(outboxIds.map(id => createDrainTask(id, options)));
     return;
   }
 
-  if (env.NODE_ENV === "development") {
+  if (env.JOBS_DRIVER === "local" || env.NODE_ENV === "development") {
     // Imported here, not at the top: the worker's handlers import `enqueue`,
     // which imports this module.
     const { drainOutbox } = await import("@/jobs/outbox-worker");

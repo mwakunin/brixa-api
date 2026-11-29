@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import app from "@/app";
 import { appOrigin } from "@/lib/auth";
@@ -35,6 +35,27 @@ describe("routes outside any facility", () => {
     const res = await app.request("/internal/outbox/drain", { method: "POST" });
 
     expect(res.status).toBe(401);
+  });
+});
+
+describe("on a server of its own (JOBS_DRIVER=local)", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  it("serves no internal route at all: the host's timers run the jobs, so nothing calls them", async () => {
+    await resetDb();
+    // Signed in, with no facility: the invoker check would refuse with 401; with the route gone, the tenant routers ask for a facility.
+    const person = await signedInUser();
+    const drain = (served: typeof app) => served.request("/internal/outbox/drain", { method: "POST", headers: person.headers });
+    expect((await drain(app)).status).toBe(401);
+
+    vi.stubEnv("JOBS_DRIVER", "local");
+    vi.resetModules();
+    const { default: local } = await import("@/app");
+
+    expect((await drain(local)).status).toBe(400);
   });
 });
 

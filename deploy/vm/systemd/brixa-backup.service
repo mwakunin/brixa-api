@@ -1,0 +1,13 @@
+# The nightly backup (deploy/vm/backup.sh, docs/deployment.md §6).
+[Unit]
+Description=Brixa HMIS backup
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+# After a reboot, Docker starts the containers a little after itself. A run
+# the timer catches up on waits up to 5 minutes for the database, and fails,
+# which alerts, if it never comes.
+ExecStartPre=/usr/bin/timeout 300 /bin/sh -c 'until /usr/bin/docker compose --env-file /etc/brixa/compose.env -f /opt/brixa/compose.yaml exec -T postgres pg_isready -q -U hospital -d hospital; do sleep 5; done'
+ExecStart=/opt/brixa/backup.sh

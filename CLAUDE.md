@@ -34,12 +34,12 @@ Project context for AI assistants working in this repository. Read this before w
 
 | Layer | Choice | Status |
 |---|---|---|
-| Hosting | Google Cloud Run | Confirmed (initially) |
+| Hosting | Google Cloud Run | Confirmed (initially). A server of its own in Kenya is ready too, if residency requires it (`docs/deployment.md` §6) |
 | Database | PostgreSQL. Production and staging on the same host, chosen by the residency answer: Cloud SQL in Johannesburg (`africa-south1`) if hosting outside Kenya is allowed, a Kenyan host if not | Postgres confirmed; host open |
 | Local dev/test | Docker Postgres (separate dev and test databases) + Docker Redis | Confirmed (same pattern as the school SaaS) |
 | Redis in production | Upstash Redis | Confirmed |
 | Rate limiting | Redis-backed `rate-limiter-flexible`, with an in-memory first layer and fallback | In use on sign-in and invitation acceptance (P1) |
-| File storage | Google Cloud Storage | Confirmed |
+| File storage | Google Cloud Storage | Confirmed. Any S3-compatible store on a server of its own (`STORAGE_DRIVER=s3`) |
 | Backend | Hono + `@hono/zod-openapi`, Drizzle ORM | Confirmed |
 | Frontend | Next.js 16 as a PWA, in its own repository (`brixa-web`): React 19, TanStack Query, Tailwind 4 with shadcn/ui, the Better Auth client, types generated from this API's `/doc`. Desktop and tablet | Confirmed (2026-11-17) |
 | Auth | Better Auth, email and password, invite-only (no public sign-up) | Confirmed |
@@ -50,7 +50,7 @@ Project context for AI assistants working in this repository. Read this before w
 | PDF rendering | pdfmake (tables across pages, built-in QR codes, no headless browser). A document's frozen data is the source of truth; the PDF is rendered from it | Confirmed |
 | Email | Resend, behind a small `sendEmail` interface | Confirmed |
 | SMS | Africa's Talking, behind a small `sendSms` interface. Brevo is the option to revisit for WhatsApp reminders | Confirmed |
-| Background jobs | Cloud Tasks + Cloud Scheduler, created over REST (no gRPC client) | In use (P1): the outbox drain. Setup in `docs/deployment.md` |
+| Background jobs | Cloud Tasks + Cloud Scheduler, created over REST (no gRPC client) | In use (P1): the outbox drain. Setup in `docs/deployment.md`. On a server of its own (`JOBS_DRIVER=local`): a sweep in the API process, and `run-job` from the host's timers |
 
 Not yet decided: production database host and region, and storage bucket location. Both depend on the data residency question in `SPEC.md`.
 
@@ -168,7 +168,7 @@ The detail is in `SCHEMA.md`. In short:
 
 One listed exception: notices about a person's own sign-in are sent straight after the change, best effort, as Better Auth's own mail is. These cover a password reset or changed, an authenticator set up or turned off, and two-step sign-in reset by Brixa support (`notify`, `src/lib/auth.ts`). The person belongs to no single facility, and the outbox is per facility. A notice lost to a crash leaves the change standing, and every such change shows itself at the person's next sign-in.
 
-**Background jobs.** Cloud Tasks for one-off jobs (outbox drains), Cloud Scheduler for recurring jobs. Workers are internal routes authenticated with Google-signed identity tokens, never public. Handlers must be idempotent (delivery is at-least-once); use deterministic task names such as `outbox-{outboxId}`. A job due later than 30 days out (an appointment reminder) is an outbox row held back by `available_at`, not a Cloud Task. Payloads carry IDs only. Check current state at run time instead of trying to cancel tasks. An outbox job that gives up is marked `failed` with its `last_error`, and logged as `outbox job failed permanently` for alerting. Other jobs record permanent failures in `job_failures`, which arrives with the first of them (the nightly bed-day accrual, P2). Outbox jobs queued inside `runAsFacility` (or `nudgingAfterCommit`) are nudged by a Cloud Task once the transaction commits; never create a task inside one (rule 18).
+**Background jobs.** Cloud Tasks for one-off jobs (outbox drains), Cloud Scheduler for recurring jobs. Workers are internal routes authenticated with Google-signed identity tokens, never public. Handlers must be idempotent (delivery is at-least-once); use deterministic task names such as `outbox-{outboxId}`. A job due later than 30 days out (an appointment reminder) is an outbox row held back by `available_at`, not a Cloud Task. Payloads carry IDs only. Check current state at run time instead of trying to cancel tasks. An outbox job that gives up is marked `failed` with its `last_error`, and logged as `outbox job failed permanently` for alerting. Other jobs record permanent failures in `job_failures`, which arrives with the first of them (the nightly bed-day accrual, P2). Outbox jobs queued inside `runAsFacility` (or `nudgingAfterCommit`) are nudged once the transaction commits: by a Cloud Task, or, on a server of its own (`JOBS_DRIVER=local`), by a drain in this process, beside a sweep every minute that starts only once the startup gate has passed. Never create a task or start a drain inside a transaction (rule 18).
 
 | Job | Trigger | Action |
 |---|---|---|
