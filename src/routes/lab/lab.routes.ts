@@ -43,6 +43,33 @@ const TestSchema = z.object({
   unpaid: z.boolean(),
 });
 
+/** Who asked for the tests: the clinician here (no facility), or the outside doctor and their facility. Null when the client asked themselves. */
+const RequestedBySchema = z.object({ name: z.string(), facility: z.string().nullable() }).nullable();
+
+const ResultStatusSchema = z.enum(["entered", "released", "verified", "superseded"]);
+
+/** An analyte a test's result may give, in report order. */
+const AnalyteToGiveSchema = z.object({
+  id: z.uuid(),
+  code: z.string(),
+  name: z.string(),
+  resultType: z.enum(["numeric", "choice", "text"]),
+  unit: z.string().nullable(),
+  /** A choice's answers, in the order offered. */
+  choices: z.array(z.string()).nullable(),
+  /** A number or a choice the test had when the specimen was taken: its result must give it. */
+  required: z.boolean(),
+  /** The reference range its value will be judged against, for this patient at collection; none for a choice or text, or when none applies. */
+  range: z.object({ low: z.number().nullable(), high: z.number().nullable() }).nullable(),
+});
+
+/** A test on a specimen, with what its result may and must give, and its current result. */
+const SpecimenTestSchema = TestSchema.extend({
+  analytes: z.array(AnalyteToGiveSchema),
+  /** Its current result, once entered: entered, released or verified. */
+  result: z.object({ id: z.uuid(), status: ResultStatusSchema }).nullable(),
+});
+
 const SpecimenSchema = z.object({
   id: z.uuid(),
   accessionNumber: z.string(),
@@ -60,7 +87,8 @@ const SpecimenSchema = z.object({
   /** The rejected specimen this one was taken again for. */
   recollectionOf: z.uuid().nullable(),
   patient: PatientSchema,
-  tests: z.array(TestSchema),
+  requestedBy: RequestedBySchema,
+  tests: z.array(SpecimenTestSchema),
 });
 
 const CollectionDueSchema = z.object({
@@ -71,6 +99,7 @@ const CollectionDueSchema = z.object({
   /** When its visit ended: such tests stay listed for a week, after the open visits. Null while the visit is open. */
   visitEndedAt: z.string().nullable(),
   patient: PatientSchema,
+  requestedBy: RequestedBySchema,
   specimenType: z.enum(SPECIMEN_TYPES),
   tests: z.array(TestSchema),
 });
@@ -109,6 +138,8 @@ export const ResultSchema = z.object({
   encounterId: z.uuid(),
   /** Whose result it is. */
   patient: PatientSchema,
+  /** Who asked for the test: whom to tell of a critical value. */
+  requestedBy: RequestedBySchema,
   orderItemId: z.uuid(),
   specimenId: z.uuid(),
   accessionNumber: z.string(),
@@ -117,7 +148,7 @@ export const ResultSchema = z.object({
   version: z.number().int(),
   correctionReason: z.string().nullable(),
   /** `entered` stays in the lab; `released` (unverified) and `verified` reach the clinician. */
-  status: z.enum(["entered", "released", "verified", "superseded"]),
+  status: ResultStatusSchema,
   enteredAt: z.string(),
   enteredBy: PersonSchema,
   releasedAt: z.string().nullable(),
@@ -127,6 +158,11 @@ export const ResultSchema = z.object({
   hasCritical: z.boolean(),
   told: z.object({ name: z.string(), how: z.enum(["in_person", "phone"]), at: z.string() }).nullable(),
   values: z.array(ValueSchema),
+});
+
+/** A result once released or verified, with its order's printed report: the result slip, once every lab test on the order is resulted or cancelled. */
+export const ActedResultSchema = ResultSchema.extend({
+  report: z.object({ documentId: z.uuid(), number: z.string() }).nullable(),
 });
 
 const ToldSchema = z.strictObject({
@@ -283,7 +319,7 @@ export const releaseResult = createRoute({
   middleware: [labOnly] as const,
   request: { headers: facilityHeaders, params: IdParamsSchema, body: jsonContentRequired(ReleaseBodySchema, "Why") },
   responses: {
-    [HttpStatusCodes.OK]: jsonContent(ResultSchema, "Released"),
+    [HttpStatusCodes.OK]: jsonContent(ActedResultSchema, "Released, with the order's report once issued"),
     ...refusals,
     [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(ReleaseBodySchema), "No reason given"),
     ...clinicalResponses,
@@ -299,7 +335,7 @@ export const verifyResult = createRoute({
   middleware: [labOnly] as const,
   request: { headers: facilityHeaders, params: IdParamsSchema, body: jsonContentRequired(VerifyBodySchema, "Who was told, for a critical value") },
   responses: {
-    [HttpStatusCodes.OK]: jsonContent(ResultSchema, "Verified"),
+    [HttpStatusCodes.OK]: jsonContent(ActedResultSchema, "Verified, with the order's report once issued"),
     ...refusals,
     [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(VerifyBodySchema), "Invalid request"),
     ...clinicalResponses,

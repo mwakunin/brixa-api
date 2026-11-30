@@ -427,6 +427,119 @@ describe("the lab's worklist with results", () => {
   });
 });
 
+describe("what the lab is given to enter a result", () => {
+  const list = async () => (await call("GET", "/lab/worklist", h.facility.id, labTech)).json();
+
+  /** A visit for a patient of `sex` born on `dateOfBirth`, with `labTestIds` ordered and a blood specimen taken. */
+  async function testedFor(sex: string, dateOfBirth: string, labTestIds: string[]) {
+    const patientId = (await (await call("POST", "/patients", h.facility.id, h.nurse, {
+      givenName: "Range",
+      familyName: "Patient",
+      sex,
+      dateOfBirth,
+      noPhoneReason: "no_phone",
+      noIdReason: "not_carried",
+      confirmNotDuplicate: true,
+    })).json()).id as string;
+    const encounterId = (await (await call("POST", "/encounters", h.facility.id, h.nurse, { patientId, kind: "opd", queueAt: null })).json()).id as string;
+    const order = await (await call("POST", `/encounters/${encounterId}/orders`, h.facility.id, doctor, { items: labTestIds.map(labTestId => ({ labTestId })) })).json();
+    return (await call("POST", `/orders/${order.id}/specimens`, h.facility.id, labTech, { specimenType: "blood" })).json();
+  }
+
+  it("gives each test on a specimen the values its result needs, with the range for the patient", async () => {
+    const t = await tested();
+
+    const [inLab] = (await list()).inLab;
+
+    // The patient is a man of 46: the adult male range applies.
+    expect(inLab.id).toBe(t.specimenId);
+    expect(inLab.tests).toEqual([
+      expect.objectContaining({
+        code: "HB",
+        result: null,
+        analytes: [
+          { id: analytes.hgb, code: "HGB", name: "Haemoglobin", resultType: "numeric", unit: "g/dL", choices: null, required: true, range: { low: 13.5, high: 17.5 } },
+          { id: analytes.comment, code: "COMMENT", name: "Comment", resultType: "text", unit: null, choices: null, required: false, range: null },
+        ],
+      }),
+      expect.objectContaining({
+        code: "MRDT",
+        result: null,
+        analytes: [{ id: analytes.mps, code: "MPS", name: "Malaria parasites", resultType: "choice", unit: null, choices: ["Negative", "Positive"], required: true, range: null }],
+      }),
+    ]);
+  });
+
+  it("gives the range the value will be judged against, for the patient's sex and age at collection", async () => {
+    const woman = await testedFor("female", "1990-03-01", [tests.hb]);
+    const girl = await testedFor("female", `${Number(TODAY.slice(0, 4)) - 10}-01-01`, [tests.hb]);
+    // Intersex: the ranges for any sex only, and here there is none for an adult.
+    const intersex = await testedFor("intersex", "1990-03-01", [tests.hb]);
+    const wanted = [{ low: 12, high: 15.5 }, { low: 11, high: 16 }, null];
+
+    const range = (specimen: { tests: { analytes: { code: string; range: unknown }[] }[] }) => specimen.tests[0].analytes.find(a => a.code === "HGB")!.range;
+    expect([woman, girl, intersex].map(range)).toEqual(wanted);
+    const shown = new Map((await list()).inLab.map((s: { id: string }) => [s.id, s]));
+    expect([woman, girl, intersex].map(s => range(shown.get(s.id) as typeof s))).toEqual(wanted);
+
+    const judged = [];
+    for (const specimen of [woman, girl, intersex])
+      judged.push((await (await enter(specimen.id, { orderItemId: specimen.tests[0].orderItemId, values: [{ analyteId: analytes.hgb, value: 14 }] })).json()).values[0].range);
+    expect(judged).toEqual(wanted);
+  });
+
+  it("asks for what the test needed when the specimen was taken: a number retired since, and not one added since", async () => {
+    const t = await tested([tests.hb]);
+    await call("PATCH", `/lab-analytes/${analytes.hgb}`, h.facility.id, h.admin, { isActive: false });
+    const added = await (await call("POST", `/lab-tests/${tests.hb}/analytes`, h.facility.id, h.admin, { code: "MCV", name: "Mean cell volume", resultType: "numeric", unit: "fL" })).json();
+    const mcv = added.analytes.find((a: { code: string }) => a.code === "MCV").id;
+
+    const [inLab] = (await list()).inLab;
+
+    expect(inLab.tests[0].analytes.map((a: { id: string; required: boolean }) => [a.id, a.required])).toEqual([[analytes.hgb, true], [analytes.comment, false], [mcv, false]]);
+    expect((await enter(t.specimenId, hb(t, 14))).status).toBe(201);
+  });
+
+  it("names each test's current result while the specimen waits for another", async () => {
+    const t = await tested();
+    const entered = await (await enter(t.specimenId, hb(t, 14.2))).json();
+    const results = async () => (await list()).inLab[0].tests.map((x: { code: string; result: unknown }) => [x.code, x.result]);
+
+    expect(await results()).toEqual([["HB", { id: entered.id, status: "entered" }], ["MRDT", null]]);
+    await act(entered.id, "release", { reason: "Alone on duty" }, labTech);
+    expect(await results()).toEqual([["HB", { id: entered.id, status: "released" }], ["MRDT", null]]);
+    const corrected = await (await enter(t.specimenId, hb(t, 12, { correctionReason: "Wrong sample" }))).json();
+    expect(await results()).toEqual([["HB", { id: corrected.id, status: "entered" }], ["MRDT", null]]);
+  });
+
+  it("gives what each test needs with the specimen as it is taken", async () => {
+    const patientId = await h.patient();
+    const encounterId = (await (await call("POST", "/encounters", h.facility.id, h.nurse, { patientId, kind: "opd", queueAt: null })).json()).id;
+    const order = await (await call("POST", `/encounters/${encounterId}/orders`, h.facility.id, doctor, { items: [{ labTestId: tests.mrdt }] })).json();
+
+    const taken = await (await call("POST", `/orders/${order.id}/specimens`, h.facility.id, labTech, { specimenType: "blood" })).json();
+
+    expect(taken.tests).toEqual([expect.objectContaining({ code: "MRDT", result: null, analytes: [expect.objectContaining({ id: analytes.mps, required: true, choices: ["Negative", "Positive"] })] })]);
+  });
+
+  it("answers a release or a verification with the order's result slip, once every test on it is back", async () => {
+    const t = await tested();
+    const year = TODAY.slice(0, 4);
+    const first = await (await enter(t.specimenId, hb(t, 14.2))).json();
+    const second = await (await enter(t.specimenId, { orderItemId: t.item("MRDT"), values: [{ analyteId: analytes.mps, value: "Negative" }] })).json();
+
+    expect(await (await act(first.id, "release", { reason: "Alone on duty" }, labTech)).json()).toMatchObject({ status: "released", report: null });
+    const last = await (await act(second.id, "release", { reason: "Alone on duty" }, labTech)).json();
+    expect(last).toMatchObject({ status: "released", report: { documentId: expect.any(String), number: `LR-${year}-000001` } });
+    expect((await clinicianSees(t.encounterId)).reports).toEqual([{ orderId: t.orderId, ...last.report }]);
+
+    // Verifying issues the slip again, now verified: the answer gives the new one.
+    const verified = await (await act(first.id, "verify")).json();
+    expect(verified).toMatchObject({ status: "verified", report: { number: `LR-${year}-000002` } });
+    expect((await clinicianSees(t.encounterId)).reports).toEqual([{ orderId: t.orderId, ...verified.report }]);
+  });
+});
+
 describe("the database's result guards", () => {
   it("keep a result's values and its verifier apart from its enterer, for every role", async () => {
     const t = await tested([tests.hb]);

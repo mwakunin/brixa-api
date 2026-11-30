@@ -1,6 +1,6 @@
 import type { SQL } from "drizzle-orm";
 
-import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import type { AppDb } from "@/db";
@@ -28,7 +28,7 @@ import {
 import type { PrintedContent } from "./document-content";
 import type { PatientActor } from "./patients";
 import type { Reader } from "./sensitivity";
-import type { WorklistPatient } from "./worklist-patient";
+import type { RequestedBy, WorklistPatient } from "./worklist-patient";
 
 import { recordAudit } from "./audit";
 import { businessDate, printedAge, printedDateTime } from "./dates";
@@ -36,7 +36,7 @@ import { FIELD_LENGTH, NOTE_LENGTH, packNotes } from "./document-content";
 import { issueDocument, voidDocument } from "./documents";
 import { returnWithResults } from "./results-return";
 import { alertRecorders, filterFor, orderGuards, readDetail, readerOf, sight } from "./sensitivity";
-import { patientColumns, patientOf } from "./worklist-patient";
+import { orderer, orderingMembership, patientColumns, patientOf, requestedByOf, requesterColumns } from "./worklist-patient";
 
 /**
  * Lab results and the lab report (SCHEMA.md §8, P3 slice 5b).
@@ -144,14 +144,55 @@ type RangeRow = typeof labReferenceRanges.$inferSelect;
  * need not be. Unchanged by this: which analytes, and how each is judged.
  */
 async function panelAnalytes(tx: AppDb, onIt: { labTestId: string | null; panel: string[] }, values: Map<string, number | string>): Promise<AnalyteRow[]> {
-  const analytes = (await tx.select().from(labAnalytes).where(eq(labAnalytes.labTestId, onIt.labTestId!)))
-    .filter(a => onIt.panel.includes(a.id) || a.isActive);
+  const analytes = onPanel(await tx.select().from(labAnalytes).where(eq(labAnalytes.labTestId, onIt.labTestId!)), onIt.panel);
   if ([...values.keys()].some(id => !analytes.some(a => a.id === id)))
     throw new LabResultError("analyte_not_on_test");
-  const missing = analytes.find(a => a.resultType !== "text" && onIt.panel.includes(a.id) && !values.has(a.id));
+  const missing = analytes.find(a => a.required && !values.has(a.id));
   if (missing)
     throw new LabResultError("value_missing", missing.code);
   return analytes.filter(a => values.has(a.id));
+}
+
+/**
+ * The analytes a result on a specimen may give, in report order: those of
+ * its test in use when it was taken (its panel), retired since or not, and
+ * any in use added since. It must give each number and choice on its panel.
+ */
+export function onPanel<A extends Pick<AnalyteRow, "id" | "isActive" | "resultType" | "position">>(analytes: A[], panel: string[]): (A & { required: boolean })[] {
+  return analytes
+    .filter(a => panel.includes(a.id) || a.isActive)
+    .sort((a, b) => a.position - b.position)
+    .map(a => ({ ...a, required: a.resultType !== "text" && panel.includes(a.id) }));
+}
+
+type Sex = (typeof patients.$inferSelect)["sex"];
+
+/** Whom a value is judged for: the patient's sex, and their age in days on the day the specimen was taken. */
+export interface JudgedFor {
+  sex: Sex;
+  ageDays: number;
+}
+
+export function judgedFor(patient: { sex: Sex; dateOfBirth: string }, collectedAt: Date): JudgedFor {
+  return { sex: patient.sex, ageDays: daysBetween(patient.dateOfBirth, businessDate(collectedAt)) };
+}
+
+/**
+ * Whether a reference range is the patient's: for their sex or any, and
+ * their age. An intersex patient, or one whose sex is not recorded, is
+ * judged against `any` ranges only. A number's ranges never overlap
+ * (`lab-catalogue.ts`), so at most one applies.
+ */
+export function rangeApplies(range: Pick<RangeRow, "sex" | "ageFromDays" | "ageToDays">, who: JudgedFor): boolean {
+  const sexes: string[] = who.sex === "male" || who.sex === "female" ? ["any", who.sex] : ["any"];
+  return sexes.includes(range.sex) && range.ageFromDays <= who.ageDays && (range.ageToDays === null || range.ageToDays > who.ageDays);
+}
+
+/** The current reference ranges of these analytes. */
+async function currentRanges(tx: AppDb, analyteIds: string[]): Promise<RangeRow[]> {
+  if (analyteIds.length === 0)
+    return [];
+  return tx.select().from(labReferenceRanges).where(and(inArray(labReferenceRanges.analyteId, analyteIds), isNull(labReferenceRanges.retiredAt)));
 }
 
 /** The current reference ranges that apply to this patient at collection, for these analytes. */
@@ -163,19 +204,58 @@ async function applicableRanges(tx: AppDb, specimen: SpecimenRow, analyteIds: st
     .innerJoin(patients, eq(patients.id, encounters.patientId))
     .where(eq(orders.id, specimen.orderId))
     .limit(1);
-  const ageDays = daysBetween(patient.dateOfBirth, businessDate(specimen.collectedAt));
-  // An intersex patient, or one whose sex is not recorded, is judged against `any` ranges only.
-  const sexes = patient.sex === "male" || patient.sex === "female" ? ["any", patient.sex] as const : ["any"] as const;
-  return tx
-    .select()
-    .from(labReferenceRanges)
-    .where(and(
-      inArray(labReferenceRanges.analyteId, analyteIds),
-      isNull(labReferenceRanges.retiredAt),
-      inArray(labReferenceRanges.sex, [...sexes]),
-      sql`${labReferenceRanges.ageFromDays} <= ${ageDays}`,
-      or(isNull(labReferenceRanges.ageToDays), sql`${labReferenceRanges.ageToDays} > ${ageDays}`),
-    ));
+  const who = judgedFor(patient, specimen.collectedAt);
+  return (await currentRanges(tx, analyteIds)).filter(r => rangeApplies(r, who));
+}
+
+/** An analyte a test's result may give, as the lab is shown it to enter the result. */
+export interface ShownAnalyte {
+  id: string;
+  code: string;
+  name: string;
+  resultType: AnalyteRow["resultType"];
+  unit: string | null;
+  choices: string[] | null;
+  /** A number or a choice on the specimen's panel: the result must give it. */
+  required: boolean;
+  /** The reference range its value will be judged against, for this patient at collection; none for a choice or text, or when none applies. */
+  range: { low: number | null; high: number | null } | null;
+}
+
+/** A test on a specimen: what its result may and must give, and its current result, if it has one. */
+export interface TestToResult {
+  analytes: ShownAnalyte[];
+  result: { id: string; status: ResultStatus } | null;
+}
+
+/**
+ * For each test on a specimen, keyed `specimenId|orderItemId`: the analytes
+ * its result may give, each with the range it will be judged against
+ * (`judged` gives each specimen's patient), and its current result.
+ */
+export async function testsToResult(
+  tx: AppDb,
+  links: { specimenId: string; orderItemId: string; labTestId: string | null; panel: string[] }[],
+  judged: Map<string, JudgedFor>,
+): Promise<Map<string, TestToResult>> {
+  if (links.length === 0)
+    return new Map();
+  const analytes = await tx.select().from(labAnalytes).where(inArray(labAnalytes.labTestId, [...new Set(links.map(l => l.labTestId!))]));
+  const ranges = await currentRanges(tx, analytes.filter(a => a.resultType === "numeric").map(a => a.id));
+  const current = await tx
+    .select({ id: labResults.id, status: labResults.status, specimenId: labResults.specimenId, orderItemId: labResults.orderItemId })
+    .from(labResults)
+    .where(and(inArray(labResults.specimenId, [...new Set(links.map(l => l.specimenId))]), ne(labResults.status, "superseded")));
+
+  return new Map(links.map((l) => {
+    const who = judged.get(l.specimenId)!;
+    const shown = onPanel(analytes.filter(a => a.labTestId === l.labTestId), l.panel).map((a): ShownAnalyte => {
+      const range = a.resultType === "numeric" ? ranges.find(r => r.analyteId === a.id && rangeApplies(r, who)) : undefined;
+      return { id: a.id, code: a.code, name: a.name, resultType: a.resultType, unit: a.unit, choices: a.choices, required: a.required, range: range ? { low: range.low, high: range.high } : null };
+    });
+    const result = current.find(r => r.specimenId === l.specimenId && r.orderItemId === l.orderItemId);
+    return [`${l.specimenId}|${l.orderItemId}`, { analytes: shown, result: result ? { id: result.id, status: result.status } : null }];
+  }));
 }
 
 /** Each value given, checked for its kind and judged against its range and critical limits, as it will be stored. */
@@ -419,6 +499,8 @@ export interface ShownResult {
   encounterId: string;
   /** Whose result it is, so whoever verifies it from the worklist can tell. */
   patient: WorklistPatient;
+  /** Who asked for the test: whom to tell of a critical value. */
+  requestedBy: RequestedBy | null;
   orderItemId: string;
   specimenId: string;
   accessionNumber: string;
@@ -455,6 +537,7 @@ export async function resultsWhere(tx: AppDb, where: SQL | undefined, offset = 0
       encounterId: orders.encounterId,
       accessionNumber: specimens.accessionNumber,
       ...patientColumns,
+      ...requesterColumns,
       code: billableItems.code,
       name: billableItems.name,
       enteredByName: enterer.name,
@@ -466,6 +549,8 @@ export async function resultsWhere(tx: AppDb, where: SQL | undefined, offset = 0
     .innerJoin(encounters, eq(encounters.id, orders.encounterId))
     .innerJoin(patients, eq(patients.id, encounters.patientId))
     .leftJoin(patientNumbers, and(eq(patientNumbers.patientId, patients.id), eq(patientNumbers.kind, "outpatient")))
+    .leftJoin(orderingMembership, eq(orderingMembership.id, orders.orderedBy))
+    .leftJoin(orderer, eq(orderer.id, orderingMembership.userId))
     .innerJoin(orderItems, eq(orderItems.id, labResults.orderItemId))
     .innerJoin(labTests, eq(labTests.id, orderItems.labTestId))
     .innerJoin(billableItems, eq(billableItems.id, labTests.billableItemId))
@@ -493,6 +578,7 @@ export async function resultsWhere(tx: AppDb, where: SQL | undefined, offset = 0
     orderId: row.orderId,
     encounterId: row.encounterId,
     patient: patientOf(row),
+    requestedBy: requestedByOf(row),
     orderItemId: r.orderItemId,
     specimenId: r.specimenId,
     accessionNumber: row.accessionNumber,
@@ -528,6 +614,17 @@ export async function resultShown(tx: AppDb, id: string): Promise<ShownResult> {
   if (!shown)
     throw new LabResultError("not_found");
   return shown;
+}
+
+/** An order's current printed report, once every lab test on it is resulted or cancelled; null until then. */
+export async function currentReport(tx: AppDb, orderId: string): Promise<{ documentId: string; number: string } | null> {
+  const [report] = await tx
+    .select({ documentId: documents.id, number: documents.number })
+    .from(labReports)
+    .innerJoin(documents, and(eq(documents.id, labReports.documentId), isNull(documents.voidedAt)))
+    .where(eq(labReports.orderId, orderId))
+    .limit(1);
+  return report ?? null;
 }
 
 /** Results waiting for verification, entered or released unverified: the lab's to verify. */
