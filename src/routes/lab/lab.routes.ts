@@ -160,16 +160,18 @@ export const ResultSchema = z.object({
   values: z.array(ValueSchema),
 });
 
+const ReportSchema = z.object({ documentId: z.uuid(), number: z.string() });
+
 /** A result once released or verified, with its order's printed report: the result slip, once every lab test on the order is resulted or cancelled. */
 export const ActedResultSchema = ResultSchema.extend({
-  report: z.object({ documentId: z.uuid(), number: z.string() }).nullable(),
+  report: ReportSchema.nullable(),
 });
 
 const ToldSchema = z.strictObject({
   /** Who was told: the clinician, or the ward. */
   name: z.string().trim().min(1).max(120).regex(ONE_LINE, "One line"),
   how: z.enum(["in_person", "phone"]),
-  /** Now unless given. */
+  /** Now unless given. At most a few minutes ahead, as a desk's clock may be, and recorded as now then. */
   at: z.iso.datetime({ offset: true }).optional(),
 });
 
@@ -361,11 +363,32 @@ export const listResults = createRoute({
   },
 });
 
+export const readOrderReport = createRoute({
+  tags,
+  method: "get",
+  path: "/orders/{id}/lab-report",
+  summary: "An order's current lab report, for the lab",
+  description:
+    "The report to print as the result slip (`/documents/{id}/pdf`), as it "
+    + "stands now: none until every lab test on the order is resulted or "
+    + "cancelled, and another each time a result on it changes. Lab members "
+    + "only, whatever the order's category, as with the document itself. Not "
+    + "audited: it names no patient, and opening the document is.",
+  middleware: [labOnly] as const,
+  request: { headers: facilityHeaders, params: IdParamsSchema },
+  responses: {
+    [HttpStatusCodes.OK]: jsonContent(z.object({ report: ReportSchema.nullable() }), "The report, if there is one"),
+    [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(IdParamsSchema), "Not an order id"),
+    ...clinicalResponses,
+  },
+});
+
 export type ViewWorklistRoute = typeof viewWorklist;
 export type EnterResultRoute = typeof enterResult;
 export type ReleaseResultRoute = typeof releaseResult;
 export type VerifyResultRoute = typeof verifyResult;
 export type ListResultsRoute = typeof listResults;
+export type ReadOrderReportRoute = typeof readOrderReport;
 export type CollectSpecimenRoute = typeof collectSpecimen;
 export type ReceiveSpecimenRoute = typeof receiveSpecimen;
 export type RejectSpecimenRoute = typeof rejectSpecimen;

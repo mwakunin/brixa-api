@@ -1,10 +1,13 @@
 import { eq } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import type { Hospital, StaffMember } from "@/test/hospital";
 
 import db, { pool } from "@/db";
 import { auditLog, documents } from "@/db/schema";
+import { runAsFacility } from "@/db/tenant-transaction";
+import { releaseResult } from "@/lib/lab-results";
 import { addMembership, resetDb, signedInUser, waitForBlockedBackend } from "@/test/helpers";
 import { call, hospital, TODAY } from "@/test/hospital";
 
@@ -298,6 +301,29 @@ describe("a result", () => {
     expect((await act(result.id, "verify", { told: { name: "Dr Achieng", how: "phone", time: "2026-11-12T08:00:00+03:00" } })).status).toBe(422);
   });
 
+  it("takes the time of a call a few minutes ahead, as a desk's clock may be, as now, and one in the past as given", async () => {
+    const ahead = await tested([tests.hb]);
+    const told = { name: "Dr Achieng", how: "phone" };
+    const released = await (await act((await (await enter(ahead.specimenId, hb(ahead, 6.1))).json()).id, "release", { reason: "Alone on duty", told: { ...told, at: new Date(Date.now() + 4 * 60_000).toISOString() } }, labTech)).json();
+    expect([released.status, released.told.at]).toEqual(["released", released.releasedAt]);
+
+    const past = await tested([tests.hb]);
+    const at = new Date(Date.now() - 20 * 60_000).toISOString();
+    const verified = await (await act((await (await enter(past.specimenId, hb(past, 6.1))).json()).id, "verify", { told: { ...told, at } })).json();
+    expect([verified.status, verified.told.at]).toEqual(["verified", at]);
+  });
+
+  it("takes no call more than five minutes ahead, and records none later than the release", async () => {
+    const t = await tested([tests.hb]);
+    const result = await (await enter(t.specimenId, hb(t, 6.1))).json();
+    const now = new Date();
+    const release = (ahead: number) => runAsFacility(h.facility.id, tx =>
+      releaseResult(tx, h.facility.id, result.id, { reason: "Alone on duty", told: { name: "Dr Achieng", how: "phone", at: new Date(now.getTime() + ahead) } }, labTech.actor, now));
+
+    await expect(release(5 * 60_000 + 1)).rejects.toMatchObject({ code: "told_in_future" });
+    expect((await release(5 * 60_000)).toldAt).toEqual(now);
+  });
+
   it("keeps its specimen from being rejected", async () => {
     const t = await tested([tests.hb]);
     await enter(t.specimenId, hb(t, 14.2));
@@ -347,6 +373,58 @@ describe("the lab report", () => {
     ]));
     const [old] = await db.select().from(documents).where(eq(documents.id, report.id));
     expect(old.voidedAt).not.toBeNull();
+  });
+});
+
+describe("the lab reading an order's report", () => {
+  const read = (orderId: string, who: StaffMember = labTech) => call("GET", `/orders/${orderId}/lab-report`, h.facility.id, who);
+
+  it("finds the one that stands: none until every test is back, the new one after a verification, none once a result is corrected", async () => {
+    const t = await tested([tests.hb, tests.mrdt]);
+    const blood = await (await enter(t.specimenId, hb(t, 14.2))).json();
+    await act(blood.id, "release", { reason: "Alone on duty" }, labTech);
+    const none = await read(t.orderId);
+    expect([none.status, await none.json()]).toEqual([200, { report: null }]);
+
+    // The order's last result, by another member: the one who released the first still finds the report.
+    const malaria = await (await enter(t.specimenId, { orderItemId: t.item("MRDT"), values: [{ analyteId: analytes.mps, value: "Negative" }] }, supervisor)).json();
+    const issued = (await (await act(malaria.id, "release", { reason: "Alone on duty" }, supervisor)).json()).report;
+    expect(await (await read(t.orderId)).json()).toEqual({ report: issued });
+
+    await act(blood.id, "verify");
+    const { report } = await (await read(t.orderId, supervisor)).json();
+    expect(report).toEqual({ documentId: expect.any(String), number: expect.stringMatching(/^LR-/) });
+    expect(report.documentId).not.toBe(issued.documentId);
+    const [voided] = await db.select().from(documents).where(eq(documents.id, issued.documentId));
+    expect(voided.voidedAt).not.toBeNull();
+
+    await enter(t.specimenId, hb(t, 12.0, { correctionReason: "Recalibrated analyser" }));
+    expect(await (await read(t.orderId)).json()).toEqual({ report: null });
+  });
+
+  it("finds none of an order that is not there, or another facility's, and is the lab's alone", async () => {
+    const t = await tested([tests.hb]);
+    const other = await hospital();
+    const otherTech = await signedInUser();
+    await addMembership(otherTech.id, other.facility.id, ["lab_tech"]);
+
+    expect((await read(randomUUID())).status).toBe(404);
+    expect((await read("not-an-id")).status).toBe(422);
+    expect((await call("GET", `/orders/${t.orderId}/lab-report`, other.facility.id, otherTech as never)).status).toBe(404);
+    for (const who of [doctor, h.nurse, h.cashier, h.admin])
+      expect((await read(t.orderId, who)).status).toBe(403);
+  });
+
+  it("names no patient, so it adds no entry to the log: opening the report is the audited act", async () => {
+    const t = await tested([tests.hb]);
+    await act((await (await enter(t.specimenId, hb(t, 14.2))).json()).id, "verify");
+    const entries = async () => (await db.select({ id: auditLog.id }).from(auditLog)).length;
+    const before = await entries();
+
+    const { report } = await (await read(t.orderId)).json();
+    expect([Object.keys(report).sort(), await entries()]).toEqual([["documentId", "number"], before]);
+    expect((await call("GET", `/documents/${report.documentId}/pdf`, h.facility.id, labTech)).status).toBe(200);
+    expect(await entries()).toBe(before + 1);
   });
 });
 

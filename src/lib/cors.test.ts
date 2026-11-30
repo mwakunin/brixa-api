@@ -47,6 +47,12 @@ describe("the staff app's origin", () => {
     expect(exposed).toContain("retry-after");
   });
 
+  it("lets the staff app read the API's own time, so a desk's wrong clock does not matter", async () => {
+    const res = await app.request("/health", { headers: { "origin": appOrigin, "x-forwarded-for": nextIp() } });
+
+    expect((res.headers.get("access-control-expose-headers") ?? "").toLowerCase().split(/,\s*/)).toContain("date");
+  });
+
   it("is the only origin granted cross-origin access", async () => {
     const res = await preflight("https://evil.example");
 

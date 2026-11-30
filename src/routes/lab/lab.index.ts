@@ -17,5 +17,6 @@ router.openapi(routes.enterResult, handlers.enterResult);
 router.openapi(routes.releaseResult, handlers.releaseResult);
 router.openapi(routes.verifyResult, handlers.verifyResult);
 router.openapi(routes.listResults, handlers.listResults);
+router.openapi(routes.readOrderReport, handlers.readOrderReport);
 
 export default router;

@@ -104,6 +104,13 @@ export interface Told {
   at?: Date;
 }
 
+/**
+ * How far ahead of now the time of a call may be: the desk works out this
+ * API's time from its answers, so it is out by little more than one took to
+ * arrive. Further ahead it is a mistake, not a clock.
+ */
+const TOLD_AHEAD_MS = 5 * 60_000;
+
 /** Whole days from `from` to `to`, both Kenyan dates. */
 function daysBetween(from: string, to: string): number {
   const utc = (d: string) => {
@@ -409,9 +416,11 @@ function toldColumns(result: ResultRow, told: Told | undefined, actor: PatientAc
       throw new LabResultError("told_needed");
     return {};
   }
-  if (told.at && told.at > at)
+  if (told.at && told.at.getTime() > at.getTime() + TOLD_AHEAD_MS)
     throw new LabResultError("told_in_future");
-  return { toldName: told.name, toldHow: told.how, toldAt: told.at ?? at, toldRecordedBy: actor.membershipId };
+  // A call is recorded no later than the release or verification it allows.
+  const toldAt = told.at && told.at < at ? told.at : at;
+  return { toldName: told.name, toldHow: told.how, toldAt, toldRecordedBy: actor.membershipId };
 }
 
 async function orderOf(tx: AppDb, result: ResultRow): Promise<{ orderId: string; accessionNumber: string }> {
@@ -625,6 +634,17 @@ export async function currentReport(tx: AppDb, orderId: string): Promise<{ docum
     .where(eq(labReports.orderId, orderId))
     .limit(1);
   return report ?? null;
+}
+
+/**
+ * An order's current report, for the lab to print as the result slip: its
+ * own work, whatever the order's category (rule 27), as `documentSight` has
+ * it. It names no patient, so it is not audited: opening the document is.
+ * Undefined when there is no such order here.
+ */
+export async function orderReport(tx: AppDb, orderId: string): Promise<Awaited<ReturnType<typeof currentReport>> | undefined> {
+  const [order] = await tx.select({ id: orders.id }).from(orders).where(eq(orders.id, orderId)).limit(1);
+  return order ? currentReport(tx, orderId) : undefined;
 }
 
 /** Results waiting for verification, entered or released unverified: the lab's to verify. */

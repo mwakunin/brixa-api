@@ -11,7 +11,7 @@ import * as results from "@/lib/lab-results";
 import * as lab from "@/lib/specimens";
 import { restrictedJson } from "@/lib/validation";
 
-import type { CollectSpecimenRoute, EnterResultRoute, ListResultsRoute, ReceiveSpecimenRoute, RecollectSpecimenRoute, RejectSpecimenRoute, ReleaseResultRoute, ResultSchema, VerifyResultRoute, ViewWorklistRoute } from "./lab.routes";
+import type { CollectSpecimenRoute, EnterResultRoute, ListResultsRoute, ReadOrderReportRoute, ReceiveSpecimenRoute, RecollectSpecimenRoute, RejectSpecimenRoute, ReleaseResultRoute, ResultSchema, VerifyResultRoute, ViewWorklistRoute } from "./lab.routes";
 
 function actorOf(c: Context<TenantBindings>): OrderActor {
   return { userId: c.var.user!.id, membershipId: c.var.membership.id, roles: c.var.membership.roles };
@@ -125,6 +125,14 @@ export const listResults: TenantRouteHandler<ListResultsRoute> = async (c) => {
   if (!listed)
     return c.json({ message: HttpStatusPhrases.NOT_FOUND }, HttpStatusCodes.NOT_FOUND);
   return c.json({ results: listed.results.map(resultJson), reports: listed.reports, restricted: restrictedJson(listed.restricted) }, HttpStatusCodes.OK);
+};
+
+export const readOrderReport: TenantRouteHandler<ReadOrderReportRoute> = async (c) => {
+  const { id } = c.req.valid("param");
+  const report = await results.orderReport(c.var.db, id);
+  if (report === undefined)
+    return c.json({ message: HttpStatusPhrases.NOT_FOUND }, HttpStatusCodes.NOT_FOUND);
+  return c.json({ report }, HttpStatusCodes.OK);
 };
 
 export const collectSpecimen: TenantRouteHandler<CollectSpecimenRoute> = async (c) => {
