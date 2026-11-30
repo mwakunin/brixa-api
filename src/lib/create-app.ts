@@ -61,7 +61,8 @@ export function staffAppCors(): MiddlewareHandler {
     allowMethods: ["GET", "POST", "PATCH", "PUT", "DELETE"],
     allowHeaders: ["content-type", FACILITY_HEADER, IDEMPOTENCY_HEADER],
     // Idempotent-Replayed: a write answered from its first time (middlewares/tenant.ts).
-    exposeHeaders: ["retry-after", "idempotent-replayed"],
+    // Date: this API's time, for a desk whose own clock may be wrong.
+    exposeHeaders: ["retry-after", "idempotent-replayed", "date"],
     maxAge: 600,
   });
 }

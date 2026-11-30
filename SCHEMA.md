@@ -748,7 +748,7 @@ Designed to the level of key rules. Detailed sketches come with their phase (`RO
   - It is issued once every lab test on the order is resulted (released or verified) or cancelled, and is issued again, the old one voided, whenever a result on it is released, verified or corrected, or a test on the order is cancelled. A transaction-scoped advisory lock on the order serializes this, since an order row takes no row lock.
   - It prints the patient, who requested the tests (the clinician, an outside requester or "Self-requested"), the specimens, each value with its unit, range and flag, a cancelled test as not done, and notes on what was released unverified, who verified, who was told of a critical value, and what was corrected.
   - Opened by clinicians and the lab (`DOCUMENT_READERS`), audited.
-- **Reading:** `GET /encounters/{id}/lab-results` (clinical roles, audited) shows released and verified results and each order's current report. The lab's worklist adds the results to verify, and keeps a specimen "in the lab" until each of its tests has a result.
+- **Reading:** `GET /encounters/{id}/lab-results` (clinical roles, audited) shows released and verified results and each order's current report. The lab reads an order's current report by the order (`GET /orders/{id}/lab-report`, lab members, whatever its category: the document is theirs to open), to print it as it stands; it names no patient and is not audited, as opening the document is. The lab's worklist adds the results to verify, and keeps a specimen "in the lab" until each of its tests has a result.
 - **A visit closes itself** (`src/lib/visit-finish.ts`; `POST /internal/jobs/finish-visits`, Cloud Scheduler every 15 minutes) once all of these hold:
   - the open outpatient visit's patient is in no queue;
   - every lab test is resulted or cancelled, and every service done or cancelled. Since P4 slice 3a, every medicine is dispensed, marked not supplied, or cancelled too;
@@ -782,7 +782,7 @@ Designed to the level of key rules. Detailed sketches come with their phase (`RO
   - Result values that do not fit answer 422, as do a drug not in the catalogue (on a prescription or an allergy), an injected route (iv, im, sc, intradermal) for a product not made for injection, and a quantity past what `order_items.quantity` holds.
   - An offered test keeps an analyte in use: its last one is not retired (`last_analyte`), a test with none is not offered again (`no_analytes`), and one left that way is not ordered. An answer is not removed from a choice analyte while a specimen waiting for its result may be given it (`answer_in_use`).
   - A lab number (a result, a range or a critical limit) has at most 6 decimal places and is below 10^15, so the report prints it exactly as entered.
-  - Who was told of a critical value cannot be later than now.
+  - Who was told of a critical value cannot be later than now. A time up to 5 minutes ahead is taken as now (decided 2026-11-30), so a call is never recorded later than the release or verification it allows.
 - **Printed whole:**
   - Allergy-override notes and the report's notes are packed whole into up to 50 notes (`packNotes`). A prescription that cannot print every override is refused.
   - A text result prints whole (cells up to 2,000 characters), and a long allergy list says how many more there are.

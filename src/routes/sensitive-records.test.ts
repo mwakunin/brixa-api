@@ -154,6 +154,22 @@ describe("restricted records", () => {
     expect((await call("GET", `/documents/${hivReport}/pdf`, c.facility.id, c.labTech)).status).toBe(200);
   });
 
+  it("leave the lab its own report to print, found by its order, though the visit's results leave it out", async () => {
+    const c = await clinic();
+    const hiv = await c.labTest("HIV", "hiv");
+    const { encounterId } = await c.visit(c.gopd);
+    const { order } = await resulted(c, encounterId, hiv);
+
+    expect((await c.read(encounterId, "lab-results", c.labTech)).reports).toEqual([]);
+    for (const who of [c.labTech, c.supervisor]) {
+      const { report } = await (await call("GET", `/orders/${order.id}/lab-report`, c.facility.id, who)).json();
+      expect(report).toEqual({ documentId: expect.any(String), number: expect.stringMatching(/^LR-/) });
+      expect((await call("GET", `/documents/${report.documentId}/pdf`, c.facility.id, who)).status).toBe(200);
+    }
+    for (const who of [c.other, c.cccNurse, c.pharmacist])
+      expect((await call("GET", `/orders/${order.id}/lab-report`, c.facility.id, who)).status).toBe(403);
+  });
+
   it("are not there for a write by someone who may not see them", async () => {
     const c = await clinic();
     const hiv = await c.labTest("HIV", "hiv");
