@@ -1,6 +1,6 @@
 import type { SQL } from "drizzle-orm";
 
-import { and, asc, desc, eq, gt, gte, inArray, lt } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, lt } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import type { AppDb } from "@/db";
@@ -13,7 +13,7 @@ import type { SensitiveCategory } from "./sensitivity";
 
 import { recordAudit } from "./audit";
 import { addDays, startOfBusinessDay } from "./dates";
-import { alertRecorders } from "./sensitivity";
+import { alertRecorders, standingGrant } from "./sensitivity";
 
 /**
  * Reading the controlled-drug register (CLAUDE.md rule 12, P4 slice 4). A
@@ -98,7 +98,7 @@ async function patientsShown(tx: AppDb, category: SensitiveCategory | null, pati
   const grants = await tx
     .select({ patientId: breakGlassGrants.patientId, id: breakGlassGrants.id })
     .from(breakGlassGrants)
-    .where(and(inArray(breakGlassGrants.patientId, patientIds), eq(breakGlassGrants.grantedTo, actor.membershipId), gt(breakGlassGrants.expiresAt, at)))
+    .where(and(inArray(breakGlassGrants.patientId, patientIds), standingGrant(actor.membershipId, at)))
     .orderBy(asc(breakGlassGrants.expiresAt));
   return new Map(grants.map(g => [g.patientId, g.id]));
 }

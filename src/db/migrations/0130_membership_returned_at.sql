@@ -1,0 +1,1 @@
+ALTER TABLE "memberships" ADD COLUMN "returned_at" timestamp with time zone;

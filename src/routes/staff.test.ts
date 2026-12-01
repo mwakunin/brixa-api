@@ -3,12 +3,13 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import app from "@/app";
 import db, { pool } from "@/db";
-import { auditLog, memberships } from "@/db/schema";
+import { auditLog, breakGlassGrants, cashierShifts, memberships, patients } from "@/db/schema";
 import { runAsFacility } from "@/db/tenant-transaction";
 import { addDays, businessDate } from "@/lib/dates";
 import { acceptInvitation, createInvitation, invitationToken } from "@/lib/invitations";
 import { closeShift, openShift } from "@/lib/payments";
 import { changeRoles, endAccess } from "@/lib/practitioners";
+import { breakGlass, readerOf } from "@/lib/sensitivity";
 import { addMembership, backendPid, facilityHeaders, makeFacility, resetDb, signedInUser, signedInUserAt, waitForBlockedBackend } from "@/test/helpers";
 
 type Person = Awaited<ReturnType<typeof signedInUserAt>>;
@@ -358,13 +359,50 @@ describe("ending a member's access", () => {
     expect((await app.request("/service-points", { headers: facilityHeaders(facility.id, nurse) })).status).toBe(200);
   });
 
+  it("leaves no break-glass grant standing when they come back: not from before, nor one a request under way made after", async () => {
+    const facility = await makeFacility();
+    const admin = await adminOf(facility.id);
+    const doctor = await signedInUser();
+    const membership = await addMembership(doctor.id, facility.id, ["doctor"]);
+    const actor = { userId: doctor.id, membershipId: membership.id };
+    const [patient] = await db.insert(patients).values({ facilityId: facility.id, givenName: "Wanjiku", familyName: "Kamau", sex: "female", dateOfBirth: "1990-05-14", phone: "+254712345678", noIdReason: "not_carried", registeredBy: admin.membershipId }).returning();
+    const breaks = () => runAsFacility(facility.id, tx => breakGlass(tx, facility.id, patient.id, "Unconscious", actor));
+    const opens = () => runAsFacility(facility.id, async tx => (await readerOf(tx, patient.id, actor)).grantId);
+    const before = await breaks();
+    expect(await opens()).toBe(before.id);
+
+    expect((await end(facility.id, admin, membership.id)).status).toBe(200);
+    await breaks();
+    const invitation = await runAsFacility(facility.id, tx => createInvitation(tx, { facilityId: facility.id, email: doctor.email, name: "A Doctor", roles: ["doctor"], licence: { number: "A1", expiresOn: addDays(businessDate(), 30) }, invitedBy: admin.id }));
+    await acceptInvitation({ token: invitationToken(invitation.id) });
+
+    expect(await opens()).toBeNull();
+    // Both stay on record, as they were.
+    expect((await db.select().from(breakGlassGrants).where(eq(breakGlassGrants.grantedTo, membership.id)))).toHaveLength(2);
+    const since = await breaks();
+    expect(await opens()).toBe(since.id);
+  });
+
+  it("is told from gaining a role: an invitation to one still here keeps their grants", async () => {
+    const facility = await makeFacility();
+    const admin = await adminOf(facility.id);
+    const clerk = await signedInUser();
+    const invitation = await runAsFacility(facility.id, tx => createInvitation(tx, { facilityId: facility.id, email: clerk.email, name: "A Clerk", roles: ["cashier"], invitedBy: admin.id }));
+    const membership = await addMembership(clerk.id, facility.id, ["records_clerk"]);
+
+    await acceptInvitation({ token: invitationToken(invitation.id) });
+
+    expect(await stored(membership.id)).toMatchObject({ isActive: true, roles: ["cashier", "records_clerk"], returnedAt: null });
+  });
+
   it("says when a cashier's shift is left open, and leaves it as it was", async () => {
     const facility = await makeFacility();
     const admin = await adminOf(facility.id);
     const cashier = await memberWith(facility.id, ["cashier"]);
-    await runAsFacility(facility.id, tx => openShift(tx, facility.id, 200_000, { userId: cashier.userId, membershipId: cashier.id }));
+    const left = await runAsFacility(facility.id, tx => openShift(tx, facility.id, 200_000, { userId: cashier.userId, membershipId: cashier.id }));
 
     expect(await (await end(facility.id, admin, cashier.id)).json()).toEqual({ id: cashier.id, openShift: true });
+    expect((await db.select({ closedAt: cashierShifts.closedAt }).from(cashierShifts).where(eq(cashierShifts.id, left)))).toEqual([{ closedAt: null }]);
 
     const another = await memberWith(facility.id, ["cashier"]);
     const actor = { userId: another.userId, membershipId: another.id };

@@ -1,3 +1,5 @@
+import type { SQL } from "drizzle-orm";
+
 import { and, desc, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
@@ -107,12 +109,26 @@ export interface Guarded {
 
 export type Sight = "open" | "via_grant" | "restricted";
 
+/**
+ * A member's break-glass grants that count at `at`: not expired, and made
+ * since they last came back, if their access had ended. A request under way
+ * as it ended may make one after it, so the end is not what it is measured
+ * against.
+ */
+export function standingGrant(membershipId: string, at: Date): SQL | undefined {
+  return and(
+    eq(breakGlassGrants.grantedTo, membershipId),
+    gt(breakGlassGrants.expiresAt, at),
+    sql`NOT EXISTS (SELECT 1 FROM ${memberships} WHERE ${memberships.id} = ${breakGlassGrants.grantedTo} AND ${memberships.returnedAt} > ${breakGlassGrants.grantedAt})`,
+  );
+}
+
 export async function readerOf(tx: AppDb, patientId: string, actor: PatientActor, at = new Date()): Promise<Reader> {
   const [member] = await tx.select({ categories: memberships.sensitiveCategories }).from(memberships).where(eq(memberships.id, actor.membershipId)).limit(1);
   const [grant] = await tx
     .select({ id: breakGlassGrants.id })
     .from(breakGlassGrants)
-    .where(and(eq(breakGlassGrants.patientId, patientId), eq(breakGlassGrants.grantedTo, actor.membershipId), gt(breakGlassGrants.expiresAt, at)))
+    .where(and(eq(breakGlassGrants.patientId, patientId), standingGrant(actor.membershipId, at)))
     .orderBy(desc(breakGlassGrants.expiresAt))
     .limit(1);
   return { membershipId: actor.membershipId, categories: new Set(member?.categories ?? []), grantId: grant?.id ?? null };

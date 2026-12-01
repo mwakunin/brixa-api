@@ -361,6 +361,8 @@ async function acceptLocked(
         licenceExpiresOn: sql`CASE WHEN ${memberships.isActive}
           THEN coalesce(excluded.licence_expires_on, ${memberships.licenceExpiresOn})
           ELSE excluded.licence_expires_on END`,
+        // A former member comes back: a break-glass grant from before counts no more (`standingGrant`).
+        returnedAt: sql`CASE WHEN ${memberships.isActive} THEN ${memberships.returnedAt} ELSE ${now} END`,
         isActive: true,
         updatedAt: now,
       },

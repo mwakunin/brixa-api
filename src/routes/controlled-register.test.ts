@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { Hospital, StaffMember } from "@/test/hospital";
 
 import db from "@/db";
-import { auditLog, controlledDrugRegister } from "@/db/schema";
+import { auditLog, controlledDrugRegister, memberships } from "@/db/schema";
 import { runAsFacility } from "@/db/tenant-transaction";
 import { addDays, businessDate } from "@/lib/dates";
 import { pgErrorCode } from "@/lib/db-errors";
@@ -359,5 +359,8 @@ describe("the controlled-drug register", () => {
     const grant = await created(await post(`/patients/${patientId}/break-glass`, medicalAdmin, { reason: "A missing ampoule" }));
     expect(await dispenseLine(medicalAdmin)).toMatchObject({ patient: named });
     expect(await audited(medicalAdmin)).toMatchObject({ patients: [patientId], viaGrants: [grant.id] });
+    // Let back in after their access had ended: a grant from before opens nothing.
+    await db.update(memberships).set({ returnedAt: new Date(Date.now() + 1_000) }).where(eq(memberships.id, medicalAdmin.actor.membershipId));
+    expect((await dispenseLine(medicalAdmin)).patientHidden).toBe(true);
   });
 });
