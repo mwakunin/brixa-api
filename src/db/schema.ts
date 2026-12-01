@@ -256,6 +256,8 @@ export const memberships = pgTable("memberships", {
   /** The last Kenyan day the licence is valid; a clinical act after it is refused. */
   licenceExpiresOn: date({ mode: "string" }),
   isActive: boolean().default(true).notNull(),
+  /** When a former member was last let back in, by an invitation; null for one who never left. No grant from before it counts. */
+  returnedAt: timestamp({ withTimezone: true }),
   /**
    * The sensitive categories this member works with, set by the facility
    * admin (the HIV clinic's staff: `hiv`). They read records in them without
@@ -335,6 +337,7 @@ export const auditLog = pgTable("audit_log", {
     | "invitation.revoked"
     | "membership.granted"
     | "membership.roles_changed"
+    | "membership.ended"
     | "membership.revoked"
     | "membership.licence_changed"
     | "document.issued"
