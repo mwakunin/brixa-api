@@ -14,7 +14,7 @@ import * as practitioners from "@/lib/practitioners";
 import * as sensitivity from "@/lib/sensitivity";
 import { invitationRefusal } from "@/routes/invitation-errors";
 
-import type { ChangeRolesRoute, CreateInvitationRoute, ListInvitationsRoute, ListMembersRoute, RevokeInvitationRoute, SetLicenceRoute, SetSensitiveAccessRoute } from "./staff.routes";
+import type { ChangeRolesRoute, CreateInvitationRoute, EndAccessRoute, ListInvitationsRoute, ListMembersRoute, RevokeInvitationRoute, SetLicenceRoute, SetSensitiveAccessRoute } from "./staff.routes";
 
 type InvitationRow = typeof invitations.$inferSelect;
 type OutboxStatus = (typeof outbox.$inferSelect)["status"];
@@ -178,6 +178,21 @@ export const changeRoles: TenantRouteHandler<ChangeRolesRoute> = async (c) => {
   }
   catch (err) {
     const refused = practitionerRefusal(c, err, ["licence"]);
+    if (refused)
+      return refused as never;
+    throw err;
+  }
+};
+
+export const endAccess: TenantRouteHandler<EndAccessRoute> = async (c) => {
+  const { id } = c.req.valid("param");
+
+  try {
+    const ended = await practitioners.endAccess(c.var.db, c.var.facility.id, id, { userId: c.var.user!.id, membershipId: c.var.membership.id });
+    return c.json(ended, HttpStatusCodes.OK);
+  }
+  catch (err) {
+    const refused = practitionerRefusal(c, err, []);
     if (refused)
       return refused as never;
     throw err;

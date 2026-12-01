@@ -6,7 +6,9 @@ import db, { pool } from "@/db";
 import { auditLog, memberships } from "@/db/schema";
 import { runAsFacility } from "@/db/tenant-transaction";
 import { addDays, businessDate } from "@/lib/dates";
-import { changeRoles } from "@/lib/practitioners";
+import { acceptInvitation, createInvitation, invitationToken } from "@/lib/invitations";
+import { closeShift, openShift } from "@/lib/payments";
+import { changeRoles, endAccess } from "@/lib/practitioners";
 import { addMembership, backendPid, facilityHeaders, makeFacility, resetDb, signedInUser, signedInUserAt, waitForBlockedBackend } from "@/test/helpers";
 
 type Person = Awaited<ReturnType<typeof signedInUserAt>>;
@@ -30,6 +32,10 @@ function renew(facilityId: string, person: Person, membershipId: string, body: u
 
 function setRoles(facilityId: string, person: Person, membershipId: string, body: unknown) {
   return put(`/staff/members/${membershipId}/roles`, facilityId, person, body);
+}
+
+function end(facilityId: string, person: Person, membershipId: string) {
+  return app.request(`/staff/members/${membershipId}/end-access`, { method: "POST", headers: facilityHeaders(facilityId, person) });
 }
 
 /** A member of `facilityId` holding `roles`, with the licence given (or the helper's default). */
@@ -230,6 +236,15 @@ describe("changing a member's roles", () => {
     expect((await setRoles(facility.id, admin, admin.membershipId, { roles: ["cashier"] })).status).toBe(200);
   });
 
+  it("never leaves the facility without an admin, however the id is written", async () => {
+    const facility = await makeFacility();
+    const admin = await adminOf(facility.id);
+
+    const res = await setRoles(facility.id, admin, admin.membershipId.toUpperCase(), { roles: ["cashier"] });
+
+    expect([res.status, (await stored(admin.membershipId)).roles]).toEqual([409, ["facility_admin"]]);
+  });
+
   it("refuses the second of two admins demoting each other at once", async () => {
     const facility = await makeFacility();
     const a = await memberWith(facility.id, ["facility_admin"]);
@@ -283,6 +298,147 @@ describe("changing a member's roles", () => {
     expect((await setRoles(facility.id, doctor, clerk.id, { roles: ["cashier"] })).status).toBe(403);
     expect((await setRoles(facility.id, admin, elsewhere.id, { roles: ["cashier"] })).status).toBe(404);
     expect((await stored(elsewhere.id)).roles).toEqual(["records_clerk"]);
+  });
+});
+
+describe("ending a member's access", () => {
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  const facilitiesOf = async (person: Person) =>
+    (await (await app.request("/me/facilities", { headers: person.headers })).json()).facilities.map((f: { id: string }) => f.id);
+
+  it("ends it at once, here alone, keeps what they recorded under their name, and audits it", async () => {
+    const facility = await makeFacility();
+    const other = await makeFacility();
+    const admin = await adminOf(facility.id);
+    const doctor = await signedInUser();
+    const here = await addMembership(doctor.id, facility.id, ["doctor"]);
+    await addMembership(doctor.id, other.id, ["doctor"]);
+    expect((await members(facility.id, admin)).status).toBe(200);
+    expect(await facilitiesOf(doctor)).toContain(facility.id);
+
+    const res = await end(facility.id, admin, here.id);
+
+    expect([res.status, await res.json()]).toEqual([200, { id: here.id, openShift: false }]);
+    // The same sign-in, at the next request: not a member here, and still one there.
+    expect((await app.request("/service-points", { headers: facilityHeaders(facility.id, doctor) })).status).toBe(404);
+    expect((await app.request("/service-points", { headers: facilityHeaders(other.id, doctor) })).status).toBe(200);
+    expect(await facilitiesOf(doctor)).toEqual([other.id]);
+    const listed = (await (await members(facility.id, admin)).json()).members.map((m: { id: string }) => m.id);
+    expect(listed).not.toContain(here.id);
+    // The membership stays, for what it recorded to name.
+    expect(await stored(here.id)).toMatchObject({ isActive: false, roles: ["doctor"] });
+    const [entry] = await db.select().from(auditLog).where(and(eq(auditLog.entityId, here.id), eq(auditLog.action, "membership.ended")));
+    expect(entry).toMatchObject({ facilityId: facility.id, actorId: admin.id, detail: { roles: ["doctor"], sensitiveCategories: [], openShift: false } });
+  });
+
+  it("is done once: a member already ended is not found", async () => {
+    const facility = await makeFacility();
+    const admin = await adminOf(facility.id);
+    const clerk = await memberWith(facility.id, ["records_clerk"]);
+    expect((await end(facility.id, admin, clerk.id)).status).toBe(200);
+    expect((await end(facility.id, admin, clerk.id)).status).toBe(404);
+  });
+
+  it("brings them back, if invited again, with what the invitation offers and no private records", async () => {
+    const facility = await makeFacility();
+    const admin = await adminOf(facility.id);
+    const nurse = await signedInUser();
+    const membership = await addMembership(nurse.id, facility.id, ["nurse", "facility_admin"]);
+    expect((await put(`/staff/members/${membership.id}/sensitive-access`, facility.id, admin, { categories: ["hiv", "gbv"] })).status).toBe(200);
+    expect((await end(facility.id, admin, membership.id)).status).toBe(200);
+    expect((await stored(membership.id)).sensitiveCategories).toEqual([]);
+
+    const invitation = await runAsFacility(facility.id, tx => createInvitation(tx, { facilityId: facility.id, email: nurse.email, name: "A Nurse", roles: ["records_clerk"], invitedBy: admin.id }));
+    await acceptInvitation({ token: invitationToken(invitation.id) });
+
+    expect(await stored(membership.id)).toMatchObject({ isActive: true, roles: ["records_clerk"], sensitiveCategories: [] });
+    expect((await app.request("/service-points", { headers: facilityHeaders(facility.id, nurse) })).status).toBe(200);
+  });
+
+  it("says when a cashier's shift is left open, and leaves it as it was", async () => {
+    const facility = await makeFacility();
+    const admin = await adminOf(facility.id);
+    const cashier = await memberWith(facility.id, ["cashier"]);
+    await runAsFacility(facility.id, tx => openShift(tx, facility.id, 200_000, { userId: cashier.userId, membershipId: cashier.id }));
+
+    expect(await (await end(facility.id, admin, cashier.id)).json()).toEqual({ id: cashier.id, openShift: true });
+
+    const another = await memberWith(facility.id, ["cashier"]);
+    const actor = { userId: another.userId, membershipId: another.id };
+    const shiftId = await runAsFacility(facility.id, tx => openShift(tx, facility.id, 200_000, actor));
+    await runAsFacility(facility.id, tx => closeShift(tx, facility.id, shiftId, 200_000, actor));
+    expect(await (await end(facility.id, admin, another.id)).json()).toEqual({ id: another.id, openShift: false });
+  });
+
+  it("is not for one's own access, however the id is written", async () => {
+    const facility = await makeFacility();
+    const admin = await adminOf(facility.id);
+    await adminOf(facility.id);
+
+    for (const id of [admin.membershipId, admin.membershipId.toUpperCase()]) {
+      const res = await end(facility.id, admin, id);
+      expect([res.status, (await res.json()).code]).toEqual([409, "your_own_access"]);
+    }
+    expect((await stored(admin.membershipId)).isActive).toBe(true);
+  });
+
+  it("never leaves the facility without an admin, when two end each other's at once: the second is refused", async () => {
+    const facility = await makeFacility();
+    const a = await memberWith(facility.id, ["facility_admin"]);
+    const b = await memberWith(facility.id, ["facility_admin"]);
+    const c = await memberWith(facility.id, ["facility_admin"]);
+
+    let release!: () => void;
+    let ready!: () => void;
+    const mayCommit = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const started = new Promise<void>((resolve) => {
+      ready = resolve;
+    });
+    let holderPid = 0;
+    const first = runAsFacility(facility.id, async (tx) => {
+      try {
+        await endAccess(tx, facility.id, b.id, { userId: a.userId, membershipId: a.id });
+        holderPid = await backendPid(tx);
+      }
+      finally {
+        ready();
+      }
+      await mayCommit;
+    });
+    await started;
+
+    // B, whose access is being ended, ends A's, though C would still be an admin.
+    const second = runAsFacility(facility.id, tx => endAccess(tx, facility.id, a.id, { userId: b.userId, membershipId: b.id }));
+    const outcome = second.then(() => "ended", (err: { code?: string }) => err.code);
+    try {
+      expect(await waitForBlockedBackend(holderPid)).toBe(true);
+    }
+    finally {
+      release();
+      await Promise.allSettled([first, second]);
+    }
+    await first;
+
+    expect(await outcome).toBe("not_found");
+    expect([(await stored(a.id)).isActive, (await stored(b.id)).isActive, (await stored(c.id)).isActive]).toEqual([true, false, true]);
+  });
+
+  it("is the facility admin's, and only for this facility's members", async () => {
+    const facility = await makeFacility();
+    const other = await makeFacility();
+    const admin = await adminOf(facility.id);
+    const finance = await signedInUserAt(facility.id, ["finance_manager"]);
+    const clerk = await memberWith(facility.id, ["records_clerk"]);
+    const elsewhere = await memberWith(other.id, ["records_clerk"]);
+
+    expect((await end(facility.id, finance, clerk.id)).status).toBe(403);
+    expect((await end(facility.id, admin, elsewhere.id)).status).toBe(404);
+    expect([(await stored(clerk.id)).isActive, (await stored(elsewhere.id)).isActive]).toEqual([true, true]);
   });
 });
 

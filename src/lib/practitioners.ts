@@ -1,9 +1,9 @@
-import { and, asc, eq, or, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, or, sql } from "drizzle-orm";
 
 import type { AppDb } from "@/db";
 import type { MembershipRole } from "@/db/schema";
 
-import { memberships, user } from "@/db/schema";
+import { cashierShifts, memberships, user } from "@/db/schema";
 
 import type { ClinicalRole, Profession } from "./professions";
 
@@ -60,7 +60,8 @@ export type PractitionerErrorCode
     | "licence_expired"
     | "licence_number_invalid"
     | "not_clinical"
-    | "last_admin";
+    | "last_admin"
+    | "your_own_access";
 
 const MESSAGES: Record<PractitionerErrorCode, string> = {
   not_found: "No such member here",
@@ -72,6 +73,7 @@ const MESSAGES: Record<PractitionerErrorCode, string> = {
   licence_number_invalid: "A licence number has letters, digits, / and - only",
   not_clinical: "This member holds no clinical role, so has no licence to renew",
   last_admin: "This is the facility's last admin. Make someone else an admin first.",
+  your_own_access: "Another admin ends your access, not you",
 };
 
 export class PractitionerError extends Error {
@@ -253,6 +255,20 @@ export async function setLicence(
   return present({ ...member, ...licenceColumns(renewed) }, today);
 }
 
+/** Locks a member and every active admin, by id so that two of these queue. The admins, as the lock found them. */
+async function lockedWithAdmins(tx: AppDb, membershipId: string): Promise<string[]> {
+  const locked = await tx
+    .select({ id: memberships.id, roles: memberships.roles })
+    .from(memberships)
+    .where(and(
+      eq(memberships.isActive, true),
+      or(eq(memberships.id, membershipId), sql`${memberships.roles} @> ARRAY['facility_admin']::text[]`),
+    ))
+    .orderBy(asc(memberships.id))
+    .for("update");
+  return locked.filter(m => m.roles.includes("facility_admin")).map(m => m.id);
+}
+
 /**
  * Gives a member a new set of roles.
  *
@@ -270,18 +286,10 @@ export async function changeRoles(
   actor: { userId: string },
   today = businessDate(),
 ): Promise<Member> {
-  const locked = await tx
-    .select({ id: memberships.id, roles: memberships.roles })
-    .from(memberships)
-    .where(and(
-      eq(memberships.isActive, true),
-      or(eq(memberships.id, membershipId), sql`${memberships.roles} @> ARRAY['facility_admin']::text[]`),
-    ))
-    .orderBy(asc(memberships.id))
-    .for("update");
-
+  const admins = await lockedWithAdmins(tx, membershipId);
   const member = await lockedMember(tx, membershipId);
-  const otherAdmins = locked.filter(m => m.id !== membershipId && m.roles.includes("facility_admin"));
+  // By the row's own id: the one asked for may be written in capitals.
+  const otherAdmins = admins.filter(id => id !== member.id);
   if (member.roles.includes("facility_admin") && !input.roles.includes("facility_admin") && otherAdmins.length === 0)
     throw new PractitionerError("last_admin");
 
@@ -312,4 +320,58 @@ export async function changeRoles(
   });
 
   return present({ ...member, roles: input.roles, ...licenceColumns(licence) }, today);
+}
+
+/**
+ * Ends a member's access to the facility, when they leave it.
+ *
+ * Every tenant request reads the membership (`withFacility`), so the next one
+ * is answered as a stranger's is, whatever sign-in it carries; nothing is
+ * signed out, as the person may work elsewhere. The membership stays, for
+ * what it recorded to name. Invited again, they come back with what the
+ * invitation offers (`acceptInvitation`), so the private records they read
+ * without breaking the glass are cleared here.
+ *
+ * Done by an admin who still is one once the lock is held: of two ending each
+ * other's, the second finds its own ended and is refused, so the facility
+ * always keeps an admin. Nobody ends their own.
+ *
+ * A cashier's open shift stays open, and the answer says so: access is not
+ * held up by a drawer, which only its cashier closes.
+ */
+export async function endAccess(
+  tx: AppDb,
+  facilityId: string,
+  membershipId: string,
+  actor: { userId: string; membershipId: string },
+): Promise<{ id: string; openShift: boolean }> {
+  const admins = await lockedWithAdmins(tx, membershipId);
+  if (!admins.includes(actor.membershipId))
+    throw new PractitionerError("not_found");
+  const member = await lockedMember(tx, membershipId);
+  if (member.id === actor.membershipId)
+    throw new PractitionerError("your_own_access");
+
+  const shifts = await tx
+    .select({ id: cashierShifts.id })
+    .from(cashierShifts)
+    .where(and(eq(cashierShifts.cashierId, member.id), isNull(cashierShifts.closedAt)))
+    .limit(1);
+  const openShift = shifts.length > 0;
+
+  await tx
+    .update(memberships)
+    .set({ isActive: false, sensitiveCategories: [], updatedAt: new Date() })
+    .where(eq(memberships.id, member.id));
+
+  await recordAudit(tx, {
+    facilityId,
+    actorId: actor.userId,
+    action: "membership.ended",
+    entityType: "membership",
+    entityId: member.id,
+    summary: `Ended ${member.email}'s access`,
+    detail: { roles: member.roles, sensitiveCategories: member.sensitiveCategories, openShift },
+  });
+  return { id: member.id, openShift };
 }

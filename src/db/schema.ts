@@ -335,6 +335,7 @@ export const auditLog = pgTable("audit_log", {
     | "invitation.revoked"
     | "membership.granted"
     | "membership.roles_changed"
+    | "membership.ended"
     | "membership.revoked"
     | "membership.licence_changed"
     | "document.issued"

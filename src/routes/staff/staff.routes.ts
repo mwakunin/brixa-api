@@ -231,6 +231,35 @@ export const changeRoles = createRoute({
   },
 });
 
+export const endAccess = createRoute({
+  tags,
+  method: "post",
+  path: "/staff/members/{id}/end-access",
+  summary: "End a member's access",
+  description:
+    "When they leave. Their next request here is answered as a stranger's, "
+    + "whatever sign-in it carries; their work elsewhere is not touched. What "
+    + "they recorded stays, under their name. Invited again, they come back "
+    + "with what the invitation offers, and no private records. Not one's own "
+    + "(`your_own_access`). A cashier's open shift stays open, and the answer "
+    + "says so.",
+  middleware: [adminOnly] as const,
+  request: {
+    headers: facilityHeaders,
+    params: z.object({ id: z.uuid() }),
+  },
+  responses: {
+    [HttpStatusCodes.OK]: jsonContent(z.object({
+      id: z.uuid(),
+      /** Whether a cashier's shift of theirs is still open: its drawer is to be counted. */
+      openShift: z.boolean(),
+    }), "Ended"),
+    [HttpStatusCodes.CONFLICT]: jsonContent(RefusalSchema, "One's own access"),
+    [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(z.object({ id: z.uuid() })), "Not a member's id"),
+    ...tenantResponses,
+  },
+});
+
 const SensitiveAccessBodySchema = z.strictObject({
   /** All of them, replacing what they had; empty for none. */
   categories: z.array(sensitiveCategorySchema).max(3),
@@ -260,6 +289,7 @@ export const setSensitiveAccess = createRoute({
 });
 
 export type ChangeRolesRoute = typeof changeRoles;
+export type EndAccessRoute = typeof endAccess;
 export type SetSensitiveAccessRoute = typeof setSensitiveAccess;
 export type CreateInvitationRoute = typeof createInvitation;
 export type ListMembersRoute = typeof listMembers;
