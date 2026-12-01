@@ -111,7 +111,9 @@ const FinishBodySchema = z.object({
   priority: z.enum(["emergency", "urgent", "routine"]).optional(),
   /**
    * A clinic only. With lab tests still waiting, the patient comes back here once every result is
-   * ready, unless this is false (the results are seen at a later visit). Ignored when none waits.
+   * ready, unless this is false (the results are seen at a later visit). With none waiting, true is
+   * refused (`nothing_to_come_back_for`), so a patient is never told to wait for a result already
+   * out; left out, nobody comes back.
    */
   comeBackWithResults: z.boolean().optional(),
 });
@@ -237,7 +239,8 @@ export const finish = createRoute({
   description:
     "Optionally sends them on to the next queue in the same step. Triage also sets how soon they must be seen. "
     + "A clinic finishing with a patient whose lab tests still wait has them come back once every result is "
-    + "released or verified, unless `comeBackWithResults` is false.",
+    + "released or verified, unless `comeBackWithResults` is false. Told to have them come back (true) when no "
+    + "test waits, it refuses: the last result came out after the clinician read the visit.",
   middleware: [servingStaff] as const,
   request: { headers: facilityHeaders, params: IdParamsSchema, body: jsonContentRequired(FinishBodySchema, "Where next, if anywhere") },
   responses: {

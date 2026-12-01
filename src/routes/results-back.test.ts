@@ -152,6 +152,34 @@ describe("a patient sent for tests", () => {
     expect(await queueOf(second.visit)).toBe(dental);
   });
 
+  it("is not sent to wait for results that are out already: the clinician is told, and keeps the patient", async () => {
+    const { visit, entry } = await withTheDoctor();
+    const order = await api("POST", `/encounters/${visit}/orders`, doctor, { items: [{ labTestId: mrdt.testId }, { labTestId: hb.testId }] }, 201);
+    const { results } = await enter(order, { MRDT: "Positive", HB: 13 });
+    await api("POST", `/lab-results/${results.MRDT}/verify`, supervisor, {});
+    // The doctor's screen still says one is to come, and it comes out before they press.
+    await api("POST", `/lab-results/${results.HB}/verify`, supervisor, {});
+
+    expect(await refusal(await call("POST", `/queue-entries/${entry}/finish`, h.facility.id, doctor, { comeBackWithResults: true }))).toBe("nothing_to_come_back_for");
+    expect(await queueOf(visit)).toBe(gopd);
+
+    // Not asked for, it is as it was: nothing waits, so nobody comes back.
+    expect((await api("POST", `/queue-entries/${entry}/finish`, doctor, {})).finished.comeBackWithResults).toBe(false);
+  });
+
+  it("is sent to wait while one result is still to come, and not for one whose test was cancelled", async () => {
+    const first = await withTheDoctor();
+    const order = await api("POST", `/encounters/${first.visit}/orders`, doctor, { items: [{ labTestId: mrdt.testId }, { labTestId: hb.testId }] }, 201);
+    const { results } = await enter(order, { MRDT: "Positive", HB: 13 });
+    await api("POST", `/lab-results/${results.MRDT}/verify`, supervisor, {});
+    expect((await api("POST", `/queue-entries/${first.entry}/finish`, doctor, { comeBackWithResults: true })).finished.comeBackWithResults).toBe(true);
+
+    const second = await withTheDoctor();
+    const cancelled = await api("POST", `/encounters/${second.visit}/orders`, doctor, { items: [{ labTestId: mrdt.testId }] }, 201);
+    await api("POST", `/order-items/${cancelled.items[0].id}/cancel`, doctor, { reason: "Not needed after all" });
+    expect(await refusal(await call("POST", `/queue-entries/${second.entry}/finish`, h.facility.id, doctor, { comeBackWithResults: true }))).toBe("nothing_to_come_back_for");
+  });
+
   it("does not wait for a test that was cancelled", async () => {
     const { visit, entry } = await withTheDoctor();
     const order = await api("POST", `/encounters/${visit}/orders`, doctor, { items: [{ labTestId: mrdt.testId }, { labTestId: hb.testId }] }, 201);

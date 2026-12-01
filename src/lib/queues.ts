@@ -58,6 +58,7 @@ export type QueueErrorCode
     | "being_seen"
     | "priority_at_triage_only"
     | "come_back_at_clinic_only"
+    | "nothing_to_come_back_for"
     | "fee_unpriced"
     | "not_a_clinic"
     | "not_a_consultation_item"
@@ -84,6 +85,7 @@ export class QueueError extends Error {
       being_seen: "The patient is being seen; the clinician finishes with them first",
       priority_at_triage_only: "Only triage sets how soon the patient must be seen",
       come_back_at_clinic_only: "Only a clinic asks a patient to come back with their results",
+      nothing_to_come_back_for: "No result is still to come: each is out, or its test was cancelled. Read the results before sending the patient on",
       fee_unpriced: "This clinic's consultation fee has no price today; the facility admin or finance manager sets it",
       not_a_clinic: "Only a clinic has a consultation fee, a sensitive mark or the emergency area; triage has none of them",
       not_a_consultation_item: "That item is not an active consultation item",
@@ -419,7 +421,9 @@ export async function serve(tx: AppDb, facilityId: string, entryId: string, acto
  * (`priority`), which orders the clinic queues for the rest of the visit.
  * A clinic finishing with a patient whose lab tests still wait asks them to
  * come back once every result is ready, unless `comeBackWithResults` is
- * false (decided 2026-11-17).
+ * false (decided 2026-11-17). One told to come back (true) when no test waits
+ * is refused: the last result came out, or its test was cancelled, after the
+ * clinician read the visit, and the patient would wait for nothing.
  */
 export async function finish(
   tx: AppDb,
@@ -439,6 +443,8 @@ export async function finish(
     throw new QueueError("come_back_at_clinic_only");
   const nextServicePointId = input.nextServicePointId;
   const comeBack = point.kind === "consultation" && input.comeBackWithResults !== false && await labTestsWaiting(tx, entry.encounterId);
+  if (input.comeBackWithResults && !comeBack)
+    throw new QueueError("nothing_to_come_back_for");
 
   const [finished] = await tx.update(queueEntries)
     .set({ status: "done", endedAt: at, endedBy: actor.membershipId, priority: input.priority ?? null, comeBackWithResults: comeBack })
