@@ -4,6 +4,8 @@ import { jsonContent, jsonContentRequired } from "stoker/openapi/helpers";
 import { createErrorSchema } from "stoker/openapi/schemas";
 
 import { DISPENSERS } from "@/lib/dispensing";
+import { DRUG_ROUTES } from "@/lib/drug-catalogue";
+import { FREQUENCIES } from "@/lib/prescriptions";
 import { ONE_LINE } from "@/lib/validation";
 import { requireClinicalRole } from "@/middlewares/auth";
 import { clinicalResponses, facilityHeaders } from "@/routes/facility/facility.routes";
@@ -94,6 +96,47 @@ const WorklistSchema = z.object({
   stockIn: z.object({ id: z.uuid(), name: z.string() }).nullable(),
 });
 
+const PrescriptionSchema = WorklistSchema.shape.waiting.element.extend({
+  /** The pharmacy whose shelf is shown. */
+  store: z.object({ id: z.uuid(), name: z.string() }),
+  /** Standing. Empty when nobody has asked yet; `none_known` when they have. */
+  allergies: z.array(z.object({
+    category: z.enum(["drug", "food", "environment", "other", "none_known"]),
+    allergen: z.string().nullable(),
+    reaction: z.string().nullable(),
+    severity: z.enum(["mild", "moderate", "severe"]).nullable(),
+  })),
+  /** The latest taken on this visit. */
+  weight: z.object({ value: z.number(), unit: z.string(), observedAt: z.string() }).nullable(),
+  /** Those still to give. */
+  medicines: z.array(WorklistSchema.shape.waiting.element.shape.medicines.element.extend({
+    /** In the dose unit, each time. */
+    doseAmount: z.number(),
+    route: z.enum(DRUG_ROUTES),
+    frequency: z.enum(FREQUENCIES),
+    /** None for a single dose. */
+    durationDays: z.number().int().nullable(),
+    instructions: z.string().nullable(),
+    /** Why it was prescribed despite a recorded allergy. */
+    allergyOverrideReason: z.string().nullable(),
+    /** A controlled medicine, which this member may not give: a pharmacist with a pharmacy licence does. */
+    needsPharmacist: z.boolean(),
+    /** Every product of the medicine here that is not retired, by code, whether or not any is left. */
+    products: z.array(z.object({
+      stockItemId: z.uuid(),
+      code: z.string(),
+      name: z.string(),
+      baseUnit: z.string(),
+      /** Per base unit, on the cash price list today. Null until priced: it is not given. */
+      unitPriceCents: z.number().nullable(),
+      /** On this shelf, in date. */
+      onHand: z.number(),
+      /** In date and held here, earliest expiry first: the order they are taken in. */
+      batches: z.array(z.object({ batchId: z.uuid(), batchNumber: z.string().nullable(), expiresOn: z.string().nullable(), onHand: z.number() })),
+    })),
+  })),
+});
+
 const WorklistQuerySchema = z.object({
   /** The pharmacy to flag stock against; the facility's only one unless given. */
   storeId: z.uuid().optional(),
@@ -167,6 +210,25 @@ export const worklist = createRoute({
     [HttpStatusCodes.OK]: jsonContent(WorklistSchema, "The list"),
     [HttpStatusCodes.CONFLICT]: jsonContent(RefusalSchema, "The store named is not an open pharmacy of this facility (`not_a_pharmacy`)"),
     [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(WorklistQuerySchema), "Not a store id"),
+    ...clinicalResponses,
+  },
+});
+
+export const getPrescription = createRoute({
+  tags,
+  method: "get",
+  path: "/pharmacy/prescriptions/{id}",
+  summary: "A prescription, to fill it",
+  description:
+    "`id` is the order's. How each medicine still to give is taken, the patient's allergies and weight, and each product it may be "
+    + "given from with what is on the shelf, in one read. A private prescription (rule 27) opens to whoever dispenses, as their own "
+    + "work. Not found once nothing is left to give, or the visit is closed. Audited.",
+  middleware: [dispensers] as const,
+  request: { headers: facilityHeaders, params: IdParamsSchema, query: WorklistQuerySchema },
+  responses: {
+    [HttpStatusCodes.OK]: jsonContent(PrescriptionSchema, "The prescription"),
+    [HttpStatusCodes.CONFLICT]: jsonContent(RefusalSchema, "Several pharmacies and none named (`store_needed`), or not an open pharmacy of this facility (`not_a_pharmacy`)"),
+    [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(IdParamsSchema), "Not an id"),
     ...clinicalResponses,
   },
 });
@@ -274,6 +336,7 @@ export const notSupplied = createRoute({
 });
 
 export type WorklistRoute = typeof worklist;
+export type GetPrescriptionRoute = typeof getPrescription;
 export type GetDispenseRoute = typeof getDispense;
 export type PrepareRoute = typeof prepare;
 export type QuoteRoute = typeof quote;

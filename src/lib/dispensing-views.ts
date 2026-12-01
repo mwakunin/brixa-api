@@ -4,12 +4,18 @@ import type { AppDb } from "@/db";
 
 import { billableItems, charges, dispenseLines, dispenses, documents, drugCatalogue, encounters, memberships, orderItems, orders, patientNumbers, patients, stockBatches, stockItems, stockMovements, stores, user } from "@/db/schema";
 
+import type { ShownAllergy } from "./allergies";
+import type { DispenseActor } from "./dispensing";
 import type { PatientActor } from "./patients";
+import type { Frequency } from "./prescriptions";
 import type { WorklistPatient } from "./worklist-patient";
 
+import { allergiesOf } from "./allergies";
 import { recordAudit } from "./audit";
 import { businessDate } from "./dates";
-import { DispenseError } from "./dispensing";
+import { DispenseError, mayGiveControlled } from "./dispensing";
+import { observationsOf } from "./observations";
+import { cashPriceList, resolvePrices } from "./prices";
 import { paidCharges } from "./specimens";
 import { patientColumns, patientOf } from "./worklist-patient";
 
@@ -115,15 +121,18 @@ export interface WaitingPrescription {
 
 const visitPatient = and(eq(encounters.id, orders.encounterId), eq(encounters.status, "open"));
 
-/** Medicines neither finished nor cancelled on open visits, by prescription, oldest first, flagged against this pharmacy's shelf if one is given. */
-async function waiting(tx: AppDb, pharmacyId: string | null, today: string): Promise<WaitingPrescription[]> {
+/** Medicines neither finished nor cancelled on open visits, by prescription (or on this one alone), oldest first, flagged against this pharmacy's shelf if one is given. */
+async function waiting(tx: AppDb, pharmacyId: string | null, today: string, orderId?: string): Promise<WaitingPrescription[]> {
   const pending = and(isNotNull(orderItems.drugCode), eq(orderItems.status, "ordered"));
   // The oldest prescriptions first, a bounded number, each then read whole.
   const oldest = await tx
     .select({ id: orders.id, orderedAt: orders.orderedAt })
     .from(orders)
     .innerJoin(encounters, visitPatient)
-    .where(sql`EXISTS (SELECT 1 FROM ${orderItems} WHERE ${orderItems.orderId} = ${orders.id} AND ${pending})`)
+    .where(and(
+      sql`EXISTS (SELECT 1 FROM ${orderItems} WHERE ${orderItems.orderId} = ${orders.id} AND ${pending})`,
+      orderId ? eq(orders.id, orderId) : undefined,
+    ))
     .orderBy(asc(orders.orderedAt), asc(orders.id))
     .limit(WORKLIST_LIMIT);
   if (oldest.length === 0)
@@ -219,6 +228,138 @@ export async function pharmacyWorklist(
     summary: `Viewed the pharmacy's list (${list.length} prescriptions waiting, ${prepared.length} prepared)`,
   });
   return { stockIn, waiting: list, prepared };
+}
+
+/** One of the facility's products of a medicine: what the pharmacy may give it from. */
+export interface FillingProduct {
+  stockItemId: string;
+  code: string;
+  name: string;
+  baseUnit: string;
+  /** Per base unit, on the cash price list today; null until it is priced, and it is not given. */
+  unitPriceCents: number | null;
+  /** On this pharmacy's shelf, in date. */
+  onHand: number;
+  /** In date and held here, earliest expiry first: the order they are taken in. */
+  batches: { batchId: string; batchNumber: string | null; expiresOn: string | null; onHand: number }[];
+}
+
+export interface MedicineToFill extends WaitingMedicine {
+  /** In the dose unit, each time. */
+  doseAmount: number;
+  route: NonNullable<(typeof orderItems.$inferSelect)["route"]>;
+  frequency: Frequency;
+  durationDays: number | null;
+  instructions: string | null;
+  /** Why it was prescribed despite a recorded allergy. */
+  allergyOverrideReason: string | null;
+  /** A controlled medicine, and this member is not a pharmacist under a pharmacy licence. */
+  needsPharmacist: boolean;
+  products: FillingProduct[];
+}
+
+export interface PrescriptionToFill extends Omit<WaitingPrescription, "medicines"> {
+  store: { id: string; name: string };
+  allergies: ShownAllergy[];
+  /** The latest taken on this visit. */
+  weight: { value: number; unit: string; observedAt: Date } | null;
+  medicines: MedicineToFill[];
+}
+
+/** The facility's products of these drugs, by drug, not retired, with what of each is on the store's shelf. */
+async function productsOf(tx: AppDb, storeId: string, drugCodes: string[], today: string): Promise<Map<string, FillingProduct[]>> {
+  const items = await tx
+    .select({ id: stockItems.id, drugCode: stockItems.drugCode, billableItemId: stockItems.billableItemId, baseUnit: stockItems.baseUnit, code: billableItems.code, name: billableItems.name })
+    .from(stockItems)
+    .innerJoin(billableItems, eq(billableItems.id, stockItems.billableItemId))
+    .where(and(inArray(stockItems.drugCode, drugCodes), eq(stockItems.isActive, true)))
+    .orderBy(asc(billableItems.code));
+  if (items.length === 0)
+    return new Map();
+  const onHand = sql<string>`sum(${stockMovements.quantity})`;
+  const batches = await tx
+    .select({ batchId: stockBatches.id, stockItemId: stockBatches.stockItemId, batchNumber: stockBatches.batchNumber, expiresOn: stockBatches.expiresOn, onHand })
+    .from(stockMovements)
+    .innerJoin(stockBatches, eq(stockBatches.id, stockMovements.batchId))
+    .where(and(
+      eq(stockMovements.storeId, storeId),
+      inArray(stockBatches.stockItemId, items.map(i => i.id)),
+      sql`(${stockBatches.expiresOn} IS NULL OR ${stockBatches.expiresOn} >= ${today})`,
+    ))
+    .groupBy(stockBatches.id)
+    .having(sql`${onHand} > 0`)
+    // As they are taken (`allocate`).
+    .orderBy(sql`${stockBatches.expiresOn} ASC NULLS LAST`, asc(stockBatches.createdAt), asc(stockBatches.id));
+  const prices = await resolvePrices(tx, { billableItemIds: items.map(i => i.billableItemId), priceListId: await cashPriceList(tx), serviceDate: today });
+  const products = new Map<string, FillingProduct[]>();
+  for (const item of items) {
+    const held = batches.filter(b => b.stockItemId === item.id).map(({ stockItemId: _, ...b }) => ({ ...b, onHand: Number(b.onHand) }));
+    const product = { stockItemId: item.id, code: item.code, name: item.name, baseUnit: item.baseUnit, unitPriceCents: prices.get(item.billableItemId)?.unitPriceCents ?? null, onHand: held.reduce((sum, b) => sum + b.onHand, 0), batches: held };
+    products.set(item.drugCode!, [...(products.get(item.drugCode!) ?? []), product]);
+  }
+  return products;
+}
+
+/**
+ * A prescription opened to fill it, in one read (gap 37 of brixa-web): how
+ * each medicine still to give is taken, the patient's allergies and weight,
+ * and each product it may be given from, with what is on the shelf.
+ *
+ * Filling it is the pharmacy's own work: a private prescription (rule 27)
+ * opens here to whoever dispenses, as its printed page does (`documentSight`),
+ * though they may not see it on the record. Only while there is something to
+ * give, on an open visit. Audited as a view of the visit (rule 9).
+ */
+export async function pharmacyPrescription(
+  tx: AppDb,
+  facilityId: string,
+  orderId: string,
+  actor: DispenseActor,
+  options: { storeId?: string; today?: string } = {},
+): Promise<PrescriptionToFill> {
+  const today = options.today ?? businessDate();
+  const store = await measuredIn(tx, options.storeId);
+  if (!store)
+    throw new DispenseError("store_needed");
+  const [prescription] = await waiting(tx, store.id, today, orderId);
+  if (!prescription)
+    throw new DispenseError("prescription_not_found");
+
+  const rows = await tx.select().from(orderItems).where(inArray(orderItems.id, prescription.medicines.map(m => m.orderItemId)));
+  const prescribed = new Map(rows.map(r => [r.id, r]));
+  const products = await productsOf(tx, store.id, [...new Set(prescription.medicines.map(m => m.drugCode))], today);
+  const weight = (await observationsOf(tx, prescription.encounterId)).find(o => o.code === "weight" && !o.enteredInError);
+  const medicines = prescription.medicines.map((m) => {
+    const as = prescribed.get(m.orderItemId)!;
+    return {
+      ...m,
+      doseAmount: Number(as.doseAmount),
+      route: as.route!,
+      frequency: as.frequency!,
+      durationDays: as.durationDays,
+      instructions: as.instructions,
+      allergyOverrideReason: as.allergyOverrideReason,
+      needsPharmacist: m.controlledSchedule !== null && !mayGiveControlled(actor),
+      products: products.get(m.drugCode) ?? [],
+    };
+  });
+
+  await recordAudit(tx, {
+    facilityId,
+    actorId: actor.userId,
+    action: "encounter.viewed",
+    entityType: "encounter",
+    entityId: prescription.encounterId,
+    summary: `Opened prescription ${prescription.number} at the pharmacy`,
+    detail: { orderId: prescription.orderId },
+  });
+  return {
+    ...prescription,
+    store,
+    allergies: await allergiesOf(tx, prescription.patient.id),
+    weight: weight ? { value: weight.value, unit: weight.unit, observedAt: weight.observedAt } : null,
+    medicines,
+  };
 }
 
 interface Step { byName: string; at: Date }

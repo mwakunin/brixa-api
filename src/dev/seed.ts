@@ -155,7 +155,7 @@ async function enrol(email: string): Promise<void> {
 // The facility and its staff
 // ---------------------------------------------------------------------------
 
-type Role = "facility_admin" | "records_clerk" | "nurse" | "doctor" | "lab_tech" | "lab_supervisor" | "pharmacist" | "storekeeper" | "cashier" | "finance_manager";
+type Role = "facility_admin" | "records_clerk" | "nurse" | "doctor" | "lab_tech" | "lab_supervisor" | "pharmacist" | "pharm_tech" | "storekeeper" | "cashier" | "finance_manager";
 type Profession = "medical_practitioner" | "nurse" | "laboratory" | "pharmacy";
 
 interface Member { name: string; email: string; roles: Role[]; licence?: { profession: Profession; number: string } }
@@ -172,6 +172,7 @@ export const SEED_STAFF = {
   labTech: { name: "Peter Njoroge", email: "lab@sample-hospital.test", roles: ["lab_tech"], licence: { profession: "laboratory", number: "KMLTTB-DEV-0001" } },
   labSupervisor: { name: "Lucy Wambui", email: "labsupervisor@sample-hospital.test", roles: ["lab_supervisor"], licence: { profession: "laboratory", number: "KMLTTB-DEV-0002" } },
   pharmacist: { name: "Faith Atieno", email: "pharmacy@sample-hospital.test", roles: ["pharmacist"], licence: { profession: "pharmacy", number: "PPB-DEV-0001" } },
+  pharmTech: { name: "Dennis Mutiso", email: "pharmtech@sample-hospital.test", roles: ["pharm_tech"], licence: { profession: "pharmacy", number: "PPB-DEV-0002" } },
   storekeeper: { name: "Moses Kiprotich", email: "stores@sample-hospital.test", roles: ["storekeeper"] },
   cashier: { name: "Mercy Wairimu", email: "cashier@sample-hospital.test", roles: ["cashier"] },
   finance: { name: "Ann Wekesa", email: "finance@sample-hospital.test", roles: ["finance_manager"] },
@@ -292,6 +293,8 @@ async function pricedItems(staff: Staff): Promise<Record<string, string>> {
     ["PROC-DRESS", "Wound dressing", "procedure", 30_000],
     ["PROC-SUTURE", "Suturing, minor wound", "procedure", 50_000],
     ["AL-24", "Artemether/lumefantrine 20/120 mg tablets", "drug", 2_500],
+    ["AL-LUM", "Lumartem 20/120 mg tablets", "drug", 2_000],
+    ["AL-NONE", "Artemether/lumefantrine 20/120 mg dispersible tablets", "drug", 2_200],
     ["PCM-500", "Paracetamol 500 mg tablets", "drug", 250],
   ] as const;
   const ids: Record<string, string> = {};
@@ -330,17 +333,24 @@ async function labTests(staff: Staff, ids: Record<string, string>): Promise<Setu
   return { mrdt: { id: mrdt.id, analyte: mrdt.analytes[0].id }, fbc: { id: fbc.id, analytes: { HB: analyte("HB"), WBC: analyte("WBC"), PLT: analyte("PLT") } } };
 }
 
-/** The pharmacy, with two medicines received straight into it. */
+/**
+ * The pharmacy, with two medicines received straight into it: paracetamol as
+ * one product, and artemether/lumefantrine as three, one with none left, for
+ * the pharmacist to choose from.
+ */
 async function pharmacy(staff: Staff, ids: Record<string, string>, drugs: Medicines): Promise<{ pharmacy: string; stock: Setup["stock"]; drugs: Medicines }> {
   const store = (await send("POST", "/stores", staff.admin, { name: "Pharmacy", kind: "pharmacy" })).id;
   const coartem = (await send("POST", "/stock-items", staff.admin, { billableItemId: ids["AL-24"], drugCode: drugs.coartem, baseUnit: "tablet", packSize: 24 })).id;
   const paracetamol = (await send("POST", "/stock-items", staff.admin, { billableItemId: ids["PCM-500"], drugCode: drugs.paracetamol, baseUnit: "tablet", packSize: 100 })).id;
+  const lumartem = (await send("POST", "/stock-items", staff.admin, { billableItemId: ids["AL-LUM"], drugCode: drugs.coartem, baseUnit: "tablet", packSize: 24 })).id;
+  await send("POST", "/stock-items", staff.admin, { billableItemId: ids["AL-NONE"], drugCode: drugs.coartem, baseUnit: "tablet", packSize: 24 });
   await send("POST", "/goods-received", staff.storekeeper, {
     storeId: store,
     supplier: "KEMSA",
     supplierReference: "DN-DEV-0001",
     lines: [
       { stockItemId: coartem, batchNumber: "AL-2291", expiresOn: addDays(businessDate(), 300), units: 240, totalCostCents: 120_000 },
+      { stockItemId: lumartem, batchNumber: "LU-1107", expiresOn: addDays(businessDate(), 200), units: 48, totalCostCents: 76_800 },
       { stockItemId: paracetamol, batchNumber: "PCM-0815", expiresOn: addDays(businessDate(), 700), units: 1000, totalCostCents: 50_000 },
     ],
   });

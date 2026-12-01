@@ -13,9 +13,10 @@ import { isUniqueViolation } from "./db-errors";
 /**
  * The item catalogue and its prices (SCHEMA.md §7.2).
  *
- * `resolvePrice` is the only place a price is chosen (rule 21). Prices change
- * only through a request a second person approves (rule 24), and each
- * approval records every item's old and new price (CLAUDE.md §6).
+ * `resolvePrices`, which `resolvePrice` reads through, is the only place a
+ * price is chosen (rule 21). Prices change only through a request a second
+ * person approves (rule 24), and each approval records every item's old and
+ * new price (CLAUDE.md §6).
  */
 
 type BillableItemRow = typeof billableItems.$inferSelect;
@@ -58,24 +59,38 @@ export async function cashPriceList(tx: AppDb): Promise<string> {
   return list.id;
 }
 
+interface Price { priceListItemId: string; unitPriceCents: number }
+
+/**
+ * The price of each of these items on `priceListId` for `serviceDate`, by
+ * item, in one query. An item the list does not cover is not in it. Never
+ * falls back to another list.
+ */
+export async function resolvePrices(
+  tx: AppDb,
+  input: { billableItemIds: string[]; priceListId: string; serviceDate: string },
+): Promise<Map<string, Price>> {
+  const prices = await tx
+    .select({ billableItemId: priceListItems.billableItemId, priceListItemId: priceListItems.id, unitPriceCents: priceListItems.unitPriceCents })
+    .from(priceListItems)
+    .where(and(
+      eq(priceListItems.priceListId, input.priceListId),
+      inArray(priceListItems.billableItemId, input.billableItemIds),
+      lte(priceListItems.validFrom, input.serviceDate),
+      or(isNull(priceListItems.validTo), gt(priceListItems.validTo, input.serviceDate)),
+    ));
+  return new Map(prices.map(({ billableItemId, ...price }) => [billableItemId, price]));
+}
+
 /**
  * The price of `billableItemId` on `priceListId` for `serviceDate`, or null
  * when the list does not cover it. Never falls back to another list.
  */
 export async function resolvePrice(
   tx: AppDb,
-  input: { billableItemId: string; priceListId: string; serviceDate: string },
-): Promise<{ priceListItemId: string; unitPriceCents: number } | null> {
-  const [price] = await tx
-    .select({ priceListItemId: priceListItems.id, unitPriceCents: priceListItems.unitPriceCents })
-    .from(priceListItems)
-    .where(and(
-      eq(priceListItems.priceListId, input.priceListId),
-      eq(priceListItems.billableItemId, input.billableItemId),
-      lte(priceListItems.validFrom, input.serviceDate),
-      or(isNull(priceListItems.validTo), gt(priceListItems.validTo, input.serviceDate)),
-    ))
-    .limit(1);
+  { billableItemId, ...input }: { billableItemId: string; priceListId: string; serviceDate: string },
+): Promise<Price | null> {
+  const [price] = (await resolvePrices(tx, { ...input, billableItemIds: [billableItemId] })).values();
   return price ?? null;
 }
 

@@ -52,6 +52,10 @@ describe("the development seed", () => {
     expect(pharmacy.waiting.map((w: { patient: { name: string }; medicines: { prepared: boolean }[] }) => [w.patient.name, w.medicines[0].prepared]))
       .toEqual(expect.arrayContaining([["Brian Kiplagat", false], ["Ruth Akinyi", true]]));
     expect(pharmacy.prepared.map((p: { patient: { name: string } }) => p.patient.name)).toEqual(["Ruth Akinyi"]);
+    // Opened to fill, by the technician: three products to choose from, one with none left.
+    const waiting = (name: string) => pharmacy.waiting.find((w: { patient: { name: string } }) => w.patient.name === name).orderId;
+    const ruths = await (await as(SEED_STAFF.pharmTech.email))(`/pharmacy/prescriptions/${waiting("Ruth Akinyi")}`);
+    expect(ruths.medicines[0].products.map((p: { code: string; onHand: number }) => [p.code, p.onHand])).toEqual([["AL-24", 216], ["AL-LUM", 48], ["AL-NONE", 0]]);
     const due = await (await as(SEED_STAFF.cashier.email))("/cashier/due");
     expect(due.visits.length).toBeGreaterThanOrEqual(4);
     const booked = await (await as(SEED_STAFF.clerk.email))(`/appointments`);
