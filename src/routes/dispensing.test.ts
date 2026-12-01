@@ -7,7 +7,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Hospital, StaffMember } from "@/test/hospital";
 
 import db from "@/db";
-import { auditLog, charges, orderItems } from "@/db/schema";
+import { auditLog, billableItems, charges, orderItems } from "@/db/schema";
 import { runAsFacility } from "@/db/tenant-transaction";
 import { addDays, businessDate } from "@/lib/dates";
 import { pgErrorCode } from "@/lib/db-errors";
@@ -523,6 +523,36 @@ describe("a prescription opened at the pharmacy", () => {
     expect(product(empty)).toMatchObject({ onHand: 0, batches: [] });
     // No cost, which is not the pharmacy's to see here.
     expect(JSON.stringify(medicine)).not.toMatch(/value|cost/i);
+  });
+
+  it("gives each product the price in force that day: not one that begins the next", async () => {
+    const tomorrow = addDays(businessDate(), 1);
+    const rising = await stocked("PCM-RISING", "PCM-500-TAB", "tablet", 300, 10);
+    const coming = await stocked("PCM-COMING", "PCM-500-TAB", "tablet", null, 10);
+    const items = (await db.select({ id: billableItems.id, code: billableItems.code }).from(billableItems));
+    const itemOf = (code: string) => items.find(i => i.code === code)!.id;
+    const change = await created(await post("/price-changes", h.admin, { effectiveFrom: tomorrow, reason: "Tariff", lines: [{ billableItemId: itemOf("PCM-RISING"), unitPriceCents: 900 }, { billableItemId: itemOf("PCM-COMING"), unitPriceCents: 700 }] }));
+    expect((await post(`/price-changes/${change.id}/approve`, h.finance)).status).toBe(200);
+    const rx = await prescribed();
+
+    const priceOf = (products: { stockItemId: string; unitPriceCents: number | null }[], id: string) => products.find(p => p.stockItemId === id)?.unitPriceCents;
+    const { products } = (await opened(rx.orderId)).medicines[0];
+    expect([priceOf(products, rising), priceOf(products, coming)]).toEqual([300, null]);
+    const then = await runAsFacility(h.facility.id, tx => pharmacyPrescription(tx, h.facility.id, rx.orderId, { ...pharmacist.actor, roles: ["pharmacist"], licenceProfession: "pharmacy" }, { today: tomorrow }));
+    expect([priceOf(then.medicines[0].products, rising), priceOf(then.medicines[0].products, coming)]).toEqual([900, 700]);
+  });
+
+  it("asks for its products' prices once, however many there are", async () => {
+    await stocked("PCM-TWO", "PCM-500-TAB", "tablet", 300, 10);
+    await stocked("PCM-THREE", "PCM-500-TAB", "tablet", 350, 10);
+    const rx = await prescribed();
+    const pricesAsked = await runAsFacility(h.facility.id, async (tx) => {
+      const asked = vi.spyOn(tx, "select");
+      const { medicines } = await pharmacyPrescription(tx, h.facility.id, rx.orderId, { ...pharmacist.actor, roles: ["pharmacist"], licenceProfession: "pharmacy" });
+      expect(medicines[0].products.map(p => p.unitPriceCents)).toEqual([250, 350, 300]);
+      return asked.mock.calls.filter(([fields]) => fields && "unitPriceCents" in fields).length;
+    });
+    expect(pricesAsked).toBe(1);
   });
 
   it("leaves out a batch that has expired and one with nothing left, and a product retired", async () => {

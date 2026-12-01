@@ -15,7 +15,7 @@ import { recordAudit } from "./audit";
 import { businessDate } from "./dates";
 import { DispenseError, mayGiveControlled } from "./dispensing";
 import { observationsOf } from "./observations";
-import { cashPriceList, resolvePrice } from "./prices";
+import { cashPriceList, resolvePrices } from "./prices";
 import { paidCharges } from "./specimens";
 import { patientColumns, patientOf } from "./worklist-patient";
 
@@ -290,12 +290,11 @@ async function productsOf(tx: AppDb, storeId: string, drugCodes: string[], today
     .having(sql`${onHand} > 0`)
     // As they are taken (`allocate`).
     .orderBy(sql`${stockBatches.expiresOn} ASC NULLS LAST`, asc(stockBatches.createdAt), asc(stockBatches.id));
-  const listId = await cashPriceList(tx);
+  const prices = await resolvePrices(tx, { billableItemIds: items.map(i => i.billableItemId), priceListId: await cashPriceList(tx), serviceDate: today });
   const products = new Map<string, FillingProduct[]>();
   for (const item of items) {
     const held = batches.filter(b => b.stockItemId === item.id).map(({ stockItemId: _, ...b }) => ({ ...b, onHand: Number(b.onHand) }));
-    const price = await resolvePrice(tx, { billableItemId: item.billableItemId, priceListId: listId, serviceDate: today });
-    const product = { stockItemId: item.id, code: item.code, name: item.name, baseUnit: item.baseUnit, unitPriceCents: price?.unitPriceCents ?? null, onHand: held.reduce((sum, b) => sum + b.onHand, 0), batches: held };
+    const product = { stockItemId: item.id, code: item.code, name: item.name, baseUnit: item.baseUnit, unitPriceCents: prices.get(item.billableItemId)?.unitPriceCents ?? null, onHand: held.reduce((sum, b) => sum + b.onHand, 0), batches: held };
     products.set(item.drugCode!, [...(products.get(item.drugCode!) ?? []), product]);
   }
   return products;
