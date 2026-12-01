@@ -240,7 +240,7 @@ export const finish = createRoute({
     "Optionally sends them on to the next queue in the same step. Triage also sets how soon they must be seen. "
     + "A clinic finishing with a patient whose lab tests still wait has them come back once every result is "
     + "released or verified, unless `comeBackWithResults` is false. Told to have them come back (true) when no "
-    + "test waits, it refuses: the last result came out after the clinician read the visit.",
+    + "test waits, it refuses: the last result came out, or its test was cancelled, after the clinician read the visit.",
   middleware: [servingStaff] as const,
   request: { headers: facilityHeaders, params: IdParamsSchema, body: jsonContentRequired(FinishBodySchema, "Where next, if anywhere") },
   responses: {

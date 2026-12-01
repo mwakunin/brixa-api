@@ -28,9 +28,9 @@ pnpm db:seed
 
 This fills the dev database with **Sample Hospital**, a made-up facility, through the API, so every rule, charge and audit entry is real:
 
-- **Staff:** one member of staff per desk (front desk, triage, doctor, lab, lab supervisor, pharmacy, stores, cashier, finance, admin), each `<desk>@sample-hospital.test`. They all share the password the command prints, and one authenticator (below).
+- **Staff:** one member of staff per desk (front desk, triage, doctor, lab, lab supervisor, pharmacy, a pharmacy technician (`pharmtech`), stores, cashier, finance, admin), each `<desk>@sample-hospital.test`. They all share the password the command prints, and one authenticator (below).
 - **Two more facilities,** Sample Hospital, Westside and Sample Hospital, East (suspended), each with its own admin. A relief clerk, `relief@sample-hospital.test`, works at all three, so the staff app's facility picker has something to show.
-- **Set-up:** triage, General OPD and the Dental clinic with their fees, a malaria test and a blood count, two procedures (a wound dressing and a minor suture), and a pharmacy stocked with two medicines.
+- **Set-up:** triage, General OPD and the Dental clinic with their fees, a malaria test and a blood count, two procedures (a wound dressing and a minor suture), and a pharmacy stocked with two medicines, one of them as three products, the last with none left.
 - **Patients**, invented, at every outpatient desk:
   - two waiting at triage, and one at the clinic;
   - one booked for later today;

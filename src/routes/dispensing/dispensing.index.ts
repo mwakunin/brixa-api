@@ -9,6 +9,7 @@ const router = createTenantRouter();
 router.use(withFacility);
 
 router.openapi(routes.worklist, handlers.worklist);
+router.openapi(routes.getPrescription, handlers.getPrescription);
 router.openapi(routes.getDispense, handlers.getDispense);
 router.openapi(routes.prepare, handlers.prepare);
 router.openapi(routes.quote, handlers.quote);

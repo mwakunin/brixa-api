@@ -12,7 +12,7 @@ import { runAsFacility } from "@/db/tenant-transaction";
 import { addDays, businessDate } from "@/lib/dates";
 import { pgErrorCode } from "@/lib/db-errors";
 import { handOver } from "@/lib/dispensing";
-import { pharmacyWorklist } from "@/lib/dispensing-views";
+import { pharmacyPrescription, pharmacyWorklist } from "@/lib/dispensing-views";
 import { loadDrugCatalogue } from "@/lib/drug-catalogue-load";
 import { addMembership, backendPid, resetDb, signedInUser, waitForBlockedBackend } from "@/test/helpers";
 import { call, hospital, TODAY } from "@/test/hospital";
@@ -433,5 +433,189 @@ describe("a quote before preparing", () => {
     expect(await refusal(await quote(lines([pcm, paracetamol])))).toBe("already_prepared");
     expect((await quote(lines([amx, few]), doctor)).status).toBe(403);
     expect((await quote({ orderId: randomUUID(), lines: [{ orderItemId: amx, stockItemId: few }] })).status).toBe(404);
+  });
+});
+
+/** Gap 37 of brixa-web: opening a prescription to fill it, in one read. */
+describe("a prescription opened at the pharmacy", () => {
+  const open = (orderId: string, who: StaffMember = pharmacist, query = "") => call("GET", `/pharmacy/prescriptions/${orderId}${query}`, h.facility.id, who);
+  const opened = async (orderId: string, who: StaffMember = pharmacist) => {
+    const res = await open(orderId, who);
+    expect(res.status).toBe(200);
+    return res.json();
+  };
+  const receive = async (stockItemId: string, batchNumber: string, days: number, units: number) =>
+    created(await post("/goods-received", storekeeper, { storeId: pharmacy, supplier: "MEDS", lines: [{ stockItemId, batchNumber, expiresOn: addDays(businessDate(), days), units, totalCostCents: units * 100 }] }));
+  const viewed = async (encounterId: string) =>
+    (await db.select({ summary: auditLog.summary, actorId: auditLog.actorId }).from(auditLog).where(and(eq(auditLog.entityId, encounterId), eq(auditLog.action, "encounter.viewed"))));
+
+  it("says how each medicine is taken and what is still to give, the patient's allergies and weight, and is audited once", async () => {
+    const rx = await prescribed([
+      { drugCode: "PCM-500-TAB", doseAmount: "1.5", frequency: "tds", durationDays: 4, instructions: "After food" },
+      { drugCode: "AMX-500-CAP", doseAmount: "1", frequency: "stat" },
+    ]);
+    await created(await post(`/patients/${rx.patientId}/allergies`, doctor, { category: "food", allergen: "Peanuts", reaction: "Rash", severity: "mild" }));
+    for (const reading of [{ code: "weight", value: 60.5 }, { code: "weight", value: 62 }, { code: "pulse", value: 80 }])
+      await created(await post(`/encounters/${rx.encounterId}/observations`, h.nurse, { readings: [reading] }));
+    const before = (await viewed(rx.encounterId)).length;
+
+    const shown = await opened(rx.orderId, pharmTech);
+
+    expect(shown).toMatchObject({
+      orderId: rx.orderId,
+      number: expect.stringMatching(/^RX-/),
+      encounterId: rx.encounterId,
+      patient: { id: rx.patientId, ageYears: expect.any(Number) },
+      prescribedByName: "Test User",
+      store: { id: pharmacy, name: "Pharmacy" },
+      weight: { value: 62, unit: "kg", observedAt: expect.any(String) },
+    });
+    expect(shown.allergies).toEqual([{ category: "food", allergen: "Peanuts", reaction: "Rash", severity: "mild" }]);
+    const [amx, pcm] = ["AMX-500-CAP", "PCM-500-TAB"].map(code => shown.medicines.find((m: { drugCode: string }) => m.drugCode === code));
+    expect(pcm).toMatchObject({ orderItemId: rx.byDrug.get("PCM-500-TAB"), doseAmount: 1.5, doseUnit: "tablet", route: "oral", frequency: "tds", durationDays: 4, instructions: "After food", allergyOverrideReason: null, quantity: 18, given: 0, prepared: false, needsPharmacist: false });
+    expect(amx).toMatchObject({ doseAmount: 1, frequency: "stat", durationDays: null, instructions: null, quantity: 1 });
+    expect((await viewed(rx.encounterId)).slice(before)).toEqual([{ summary: `Opened prescription ${shown.number} at the pharmacy`, actorId: pharmTech.id }]);
+  });
+
+  it("says nobody has asked about allergies, or that there are none, as the record has it, and no weight when none stands", async () => {
+    const rx = await prescribed();
+    expect(await opened(rx.orderId)).toMatchObject({ allergies: [], weight: null });
+
+    await created(await post(`/patients/${rx.patientId}/allergies`, doctor, { noKnownAllergies: true }));
+    const { observations } = await created(await post(`/encounters/${rx.encounterId}/observations`, h.nurse, { readings: [{ code: "weight", value: 62 }] }));
+    expect((await post(`/observations/${observations[0].id}/entered-in-error`, h.nurse, { reason: "Another patient's" })).status).toBe(200);
+
+    expect(await opened(rx.orderId)).toMatchObject({ allergies: [{ category: "none_known" }], weight: null });
+  });
+
+  it("offers every product of the medicine here, none of another, with what is in date on this shelf, its batches and its price", async () => {
+    const dear = await stocked("PCM-DEAR", "PCM-500-TAB", "tablet", 400, 60);
+    await receive(dear, "SOON", 100, 40);
+    const unpriced = await stocked("PCM-NEW", "PCM-500-TAB", "tablet", null, 5);
+    const none = (await created(await post("/billable-items", h.admin, { code: "PCM-NONE", name: "Paracetamol, none left", category: "drug" }))).id;
+    const empty = (await created(await post("/stock-items", h.admin, { billableItemId: none, drugCode: "PCM-500-TAB", baseUnit: "tablet", packSize: 1 }))).id;
+    await stocked("AMX-500", "AMX-500-CAP", "capsule", 500, 100);
+    // Stock elsewhere is not on this shelf.
+    const main = (await created(await post("/stores", h.admin, { name: "Main store", kind: "main" }))).id;
+    await created(await post("/goods-received", storekeeper, { storeId: main, supplier: "MEDS", lines: [{ stockItemId: empty, batchNumber: "ELSEWHERE", expiresOn: addDays(businessDate(), 300), units: 900, totalCostCents: 1000 }] }));
+    const rx = await prescribed([{ drugCode: "PCM-500-TAB", doseAmount: "1", frequency: "tds", durationDays: 5 }, { drugCode: "AMX-500-CAP", doseAmount: "1", frequency: "tds", durationDays: 5 }]);
+
+    const { medicines } = await opened(rx.orderId);
+    const of = (code: string) => medicines.find((m: { drugCode: string }) => m.drugCode === code);
+    expect(of("AMX-500-CAP").products.map((p: { code: string }) => p.code)).toEqual(["AMX-500"]);
+    const medicine = of("PCM-500-TAB");
+
+    const product = (id: string) => medicine.products.find((p: { stockItemId: string }) => p.stockItemId === id);
+    expect(medicine.products.map((p: { code: string }) => p.code)).toEqual(["PCM-500", "PCM-DEAR", "PCM-NEW", "PCM-NONE"]);
+    expect(product(dear)).toEqual({
+      stockItemId: dear,
+      code: "PCM-DEAR",
+      name: "PCM-DEAR",
+      baseUnit: "tablet",
+      unitPriceCents: 400,
+      onHand: 100,
+      batches: [
+        { batchId: expect.any(String), batchNumber: "SOON", expiresOn: addDays(businessDate(), 100), onHand: 40 },
+        { batchId: expect.any(String), batchNumber: "B-PCM-DEAR", expiresOn: addDays(businessDate(), 300), onHand: 60 },
+      ],
+    });
+    expect(product(unpriced)).toMatchObject({ unitPriceCents: null, onHand: 5 });
+    expect(product(empty)).toMatchObject({ onHand: 0, batches: [] });
+    // No cost, which is not the pharmacy's to see here.
+    expect(JSON.stringify(medicine)).not.toMatch(/value|cost/i);
+  });
+
+  it("leaves out a batch that has expired and one with nothing left, and a product retired", async () => {
+    const other = await stocked("PCM-B", "PCM-500-TAB", "tablet", 300, 30);
+    const rx = await prescribed();
+    // All of it given to another patient, then retired.
+    const taken = await prescribed([{ drugCode: "PCM-500-TAB", doseAmount: "1", frequency: "tds", durationDays: 10 }]);
+    const dispense = await created(await prepare({ orderId: taken.orderId, lines: [{ orderItemId: taken.medicines[0], stockItemId: other }] }));
+    expect((await post(`/dispenses/${dispense.id}/hand-over`, pharmacist)).status).toBe(200);
+    const left = (await opened(rx.orderId)).medicines[0].products.find((p: { stockItemId: string }) => p.stockItemId === other);
+    expect(left).toMatchObject({ onHand: 0, batches: [] });
+    expect((await call("PATCH", `/stock-items/${other}`, h.facility.id, h.admin, { isActive: false })).status).toBe(200);
+
+    const later = await runAsFacility(h.facility.id, tx => pharmacyPrescription(tx, h.facility.id, rx.orderId, { ...pharmacist.actor, roles: ["pharmacist"], licenceProfession: "pharmacy" }, { today: addDays(businessDate(), 301) }));
+
+    expect((await opened(rx.orderId)).medicines[0].products.map((p: { stockItemId: string }) => p.stockItemId)).toEqual([paracetamol]);
+    expect(later.medicines[0].products).toMatchObject([{ stockItemId: paracetamol, onHand: 0, batches: [] }]);
+  });
+
+  it("says what was given and what is prepared, and drops a medicine that is finished", async () => {
+    const amoxil = await stocked("AMX-500", "AMX-500-CAP", "capsule", 500, 100);
+    const rx = await prescribed([{ drugCode: "PCM-500-TAB", doseAmount: "1", frequency: "tds", durationDays: 5 }, { drugCode: "AMX-500-CAP", doseAmount: "1", frequency: "tds", durationDays: 5 }]);
+    const [pcm, amx] = ["PCM-500-TAB", "AMX-500-CAP"].map(code => rx.byDrug.get(code)!);
+    const part = await created(await prepare({ orderId: rx.orderId, lines: [{ orderItemId: pcm, stockItemId: paracetamol, quantity: 10 }] }));
+    const of = async (id: string) => (await opened(rx.orderId)).medicines.find((m: { orderItemId: string }) => m.orderItemId === id);
+    expect(await of(pcm)).toMatchObject({ given: 0, prepared: true });
+
+    await post(`/dispenses/${part.id}/hand-over`, pharmacist);
+    expect(await of(pcm)).toMatchObject({ given: 10, quantity: 15, prepared: false });
+
+    const whole = await created(await prepare({ orderId: rx.orderId, lines: [{ orderItemId: amx, stockItemId: amoxil }] }));
+    await post(`/dispenses/${whole.id}/hand-over`, pharmacist);
+    expect(await of(amx)).toBeUndefined();
+
+    expect((await post(`/order-items/${pcm}/not-supplied`, pharmacist, { reason: "buying_elsewhere" })).status).toBe(204);
+    expect((await open(rx.orderId)).status).toBe(404);
+  });
+
+  it("opens a private prescription to whoever fills it, as their own work, with no grant, while there is something to give", async () => {
+    expect((await call("PUT", "/sensitive-drugs", h.facility.id, h.admin, { drugCode: "PCM-500-TAB", category: "hiv" })).status).toBe(200);
+    const rx = await prescribed([{ drugCode: "PCM-500-TAB", doseAmount: "2", frequency: "bd", durationDays: 3, instructions: "At the same hours" }]);
+    // Withheld from them on the record, as from anyone without the category.
+    const onRecord = await (await call("GET", `/encounters/${rx.encounterId}/orders`, h.facility.id, pharmTech)).json();
+    expect([onRecord.orders, onRecord.restricted.length]).toEqual([[], 1]);
+
+    expect((await opened(rx.orderId, pharmTech)).medicines).toMatchObject([{ doseAmount: 2, frequency: "bd", instructions: "At the same hours" }]);
+
+    const dispense = await created(await prepare({ orderId: rx.orderId, lines: [{ orderItemId: rx.medicines[0], stockItemId: paracetamol }] }, pharmTech));
+    expect((await post(`/dispenses/${dispense.id}/hand-over`, pharmTech)).status).toBe(200);
+    expect((await open(rx.orderId, pharmTech)).status).toBe(404);
+  });
+
+  it("says a controlled medicine needs a pharmacist to whoever may not give it", async () => {
+    await stocked("MOR-10", "MOR-10-INJ", "mL", 10_000, 50);
+    const nurseLicensed = await signedInUser();
+    const membership = await addMembership(nurseLicensed.id, h.facility.id, ["pharmacist", "nurse"], { licence: { profession: "nurse", number: "NCK1", expiresOn: addDays(businessDate(), 30) } });
+    const borrowed = { ...nurseLicensed, actor: { userId: nurseLicensed.id, membershipId: membership.id } };
+    const rx = await prescribed([{ drugCode: "MOR-10-INJ", doseAmount: "1", frequency: "stat" }]);
+    const told = async (who: StaffMember) => (await opened(rx.orderId, who)).medicines[0].needsPharmacist;
+
+    expect([await told(pharmacist), await told(pharmTech), await told(borrowed)]).toEqual([false, true, true]);
+  });
+
+  it("is of an open visit's prescription, here, for those who dispense", async () => {
+    const rx = await prescribed();
+    const dressing = (await created(await post("/billable-items", h.admin, { code: "DRESS", name: "Dressing", category: "procedure" }))).id;
+    const change = await (await post("/price-changes", h.admin, { effectiveFrom: TODAY, reason: "Tariff", lines: [{ billableItemId: dressing, unitPriceCents: 10_000 }] })).json();
+    await post(`/price-changes/${change.id}/approve`, h.finance);
+    const procedure = await created(await post(`/encounters/${rx.encounterId}/orders`, doctor, { items: [{ billableItemId: dressing }] }));
+    const elsewhere = await hospital();
+    const stranger = await signedInUser();
+    await addMembership(stranger.id, elsewhere.facility.id, ["pharmacist"]);
+    expect((await call("POST", "/stores", elsewhere.facility.id, elsewhere.admin, { name: "Their pharmacy", kind: "pharmacy" })).status).toBe(201);
+
+    expect((await open(rx.orderId, doctor)).status).toBe(403);
+    expect((await open(rx.orderId, storekeeper)).status).toBe(403);
+    expect((await open(randomUUID())).status).toBe(404);
+    expect((await open("not-an-id")).status).toBe(422);
+    expect((await call("GET", `/pharmacy/prescriptions/${rx.orderId}`, elsewhere.facility.id, stranger)).status).toBe(404);
+    // An order that is not a prescription, and one whose visit is closed.
+    expect((await open(procedure.id)).status).toBe(404);
+    expect((await post(`/encounters/${rx.encounterId}/close`, h.nurse)).status).toBe(200);
+    expect((await open(rx.orderId)).status).toBe(404);
+  });
+
+  it("is measured on the pharmacy named, or the facility's only one, and asks for it when there are several", async () => {
+    const rx = await prescribed();
+    const second = (await created(await post("/stores", h.admin, { name: "Night pharmacy", kind: "pharmacy" }))).id;
+
+    expect(await refusal(await open(rx.orderId))).toBe("store_needed");
+    const there = await (await open(rx.orderId, pharmacist, `?storeId=${second}`)).json();
+    expect([there.store.name, there.medicines[0].products[0].onHand]).toEqual(["Night pharmacy", 0]);
+    const main = (await created(await post("/stores", h.admin, { name: "Main store", kind: "main" }))).id;
+    expect(await refusal(await open(rx.orderId, pharmacist, `?storeId=${main}`))).toBe("not_a_pharmacy");
   });
 });

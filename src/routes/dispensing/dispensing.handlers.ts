@@ -8,10 +8,10 @@ import type { ShownDispense } from "@/lib/dispensing-views";
 import type { TenantBindings, TenantRouteHandler } from "@/lib/types";
 
 import * as dispensing from "@/lib/dispensing";
-import { dispenseShown, pharmacyWorklist, viewDispense } from "@/lib/dispensing-views";
+import { dispenseShown, pharmacyPrescription, pharmacyWorklist, viewDispense } from "@/lib/dispensing-views";
 import { AllocationError } from "@/lib/stock-allocation";
 
-import type { CancelRoute, GetDispenseRoute, HandOverRoute, NotSuppliedRoute, PrepareRoute, QuoteRoute, WorklistRoute } from "./dispensing.routes";
+import type { CancelRoute, GetDispenseRoute, GetPrescriptionRoute, HandOverRoute, NotSuppliedRoute, PrepareRoute, QuoteRoute, WorklistRoute } from "./dispensing.routes";
 
 function actorOf(c: Context<TenantBindings>): DispenseActor {
   const m = c.var.membership;
@@ -64,6 +64,26 @@ export const worklist: TenantRouteHandler<WorklistRoute> = async (c) => {
       waiting: waiting.map(w => ({ ...w, orderedAt: w.orderedAt.toISOString() })),
       prepared: prepared.map(dispenseJson),
       stockIn,
+    }, HttpStatusCodes.OK);
+  }
+  catch (err) {
+    const refused = refusal(c, err);
+    if (refused)
+      return refused as never;
+    throw err;
+  }
+};
+
+export const getPrescription: TenantRouteHandler<GetPrescriptionRoute> = async (c) => {
+  const { id } = c.req.valid("param");
+  const { storeId } = c.req.valid("query");
+  try {
+    const rx = await pharmacyPrescription(c.var.db, c.var.facility.id, id, actorOf(c), { storeId });
+    return c.json({
+      ...rx,
+      orderedAt: rx.orderedAt.toISOString(),
+      allergies: rx.allergies.map(({ category, allergen, reaction, severity }) => ({ category, allergen, reaction, severity })),
+      weight: rx.weight && { ...rx.weight, observedAt: rx.weight.observedAt.toISOString() },
     }, HttpStatusCodes.OK);
   }
   catch (err) {
