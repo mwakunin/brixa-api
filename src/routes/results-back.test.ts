@@ -6,7 +6,8 @@ import type { Hospital, StaffMember } from "@/test/hospital";
 import db from "@/db";
 import { auditLog } from "@/db/schema";
 import { runAsFacility } from "@/db/tenant-transaction";
-import { enterResult } from "@/lib/lab-results";
+import { enterResult, verifyResult } from "@/lib/lab-results";
+import { finish } from "@/lib/queues";
 import { addMembership, backendPid, resetDb, signedInUser, waitForBlockedBackend } from "@/test/helpers";
 import { call, hospital, TODAY } from "@/test/hospital";
 
@@ -178,6 +179,55 @@ describe("a patient sent for tests", () => {
     const cancelled = await api("POST", `/encounters/${second.visit}/orders`, doctor, { items: [{ labTestId: mrdt.testId }] }, 201);
     await api("POST", `/order-items/${cancelled.items[0].id}/cancel`, doctor, { reason: "Not needed after all" });
     expect(await refusal(await call("POST", `/queue-entries/${second.entry}/finish`, h.facility.id, doctor, { comeBackWithResults: true }))).toBe("nothing_to_come_back_for");
+  });
+
+  // Each holds its transaction open while the other is sent: the second waits for the visit, and sees what the first did.
+  it.each(["the result", "the finish"] as const)("is never sent to wait for nothing, as the last result and the finish come together, %s first", async (first) => {
+    const { visit, entry } = await withTheDoctor();
+    const order = await api("POST", `/encounters/${visit}/orders`, doctor, { items: [{ labTestId: hb.testId }] }, 201);
+    const { results } = await enter(order, { HB: 13 });
+    let release!: () => void;
+    const mayCommit = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let ready!: () => void;
+    const started = new Promise<void>((resolve) => {
+      ready = resolve;
+    });
+    let holderPid = 0;
+    const holding = runAsFacility(h.facility.id, async (tx) => {
+      try {
+        if (first === "the result")
+          await verifyResult(tx, h.facility.id, results.HB, {}, supervisor.actor);
+        else
+          await finish(tx, h.facility.id, entry, { comeBackWithResults: true }, doctor.actor);
+        holderPid = await backendPid(tx);
+      }
+      finally {
+        ready();
+        await mayCommit;
+      }
+    });
+    await started;
+
+    const second = first === "the result"
+      ? call("POST", `/queue-entries/${entry}/finish`, h.facility.id, doctor, { comeBackWithResults: true })
+      : call("POST", `/lab-results/${results.HB}/verify`, h.facility.id, supervisor, {});
+    try {
+      expect(await waitForBlockedBackend(holderPid)).toBe(true);
+    }
+    finally {
+      release();
+      await Promise.allSettled([holding, second]);
+    }
+    await holding;
+
+    if (first === "the result")
+      expect(await refusal(await second)).toBe("nothing_to_come_back_for");
+    else
+      expect((await second).status).toBe(200);
+    // Still with the doctor, or back at the clinic.
+    expect(await queueOf(visit)).toBe(gopd);
   });
 
   it("does not wait for a test that was cancelled", async () => {
