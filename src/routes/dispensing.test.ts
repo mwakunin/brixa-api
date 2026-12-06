@@ -671,6 +671,8 @@ describe("a prescription opened at the pharmacy", () => {
     const written = ["IBU-400-TAB", "PCM-500-TAB", "AMX-500-CAP", "AL-20/120-TAB", "CRO-1G-INJ"];
     const rx = await prescribed(written.map(drugCode => ({ drugCode, doseAmount: "1", frequency: "bd", durationDays: 3 })));
 
+    // The prescription's own answer, as every read of the visit's orders gives it.
+    expect([...rx.byDrug.keys()]).toEqual(written);
     const list = await (await call("GET", "/pharmacy/worklist", h.facility.id, pharmacist)).json();
     expect(list.waiting[0].medicines.map((m: { drugCode: string }) => m.drugCode)).toEqual(written);
     expect((await opened(rx.orderId)).medicines.map((m: { drugCode: string }) => m.drugCode)).toEqual(written);
