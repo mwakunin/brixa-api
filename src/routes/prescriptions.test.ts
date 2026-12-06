@@ -268,13 +268,19 @@ describe("the drug catalogue", () => {
     expect(await search("ceftriaxone injection")).toEqual(["CRO-1G-INJ"]);
     expect(await search("paracetamol 1000")).toEqual([]);
     expect(await search("paracetamol capsule")).toEqual([]);
+    // A number and its unit match whether written together or apart.
+    expect(await search("paracetamol 500mg")).toEqual(["PCM-500-TAB"]);
     await pool.query("INSERT INTO drug_catalogue (code, generic_name, strength, form, dose_unit, route, loaded_at) VALUES ('AAA-1', 'Aaa/Paracetamol', '1 mg', 'Tablet', 'tablet', 'oral', now())");
     expect(await search("paracetamol")).toEqual(["PCM-120-SUSP", "PCM-500-TAB", "AAA-1"]);
+    await pool.query("INSERT INTO drug_catalogue (code, generic_name, strength, form, dose_unit, route, loaded_at) VALUES ('500', 'Zinc sulfate', '20mg', 'Dispersible tablet', 'tablet', 'oral', now())");
+    expect(await search("zinc 20 mg")).toEqual(["500"]);
+    // A code typed in full comes first, though its name sorts last and other drugs' strengths match it.
+    expect(await search("500")).toEqual(["500", "AMX-500-CAP", "AMC-625-TAB", "PCM-500-TAB"]);
     expect((await call("GET", "/drugs?q=amox", h.facility.id, h.cashier)).status).toBe(403);
 
     const reloaded = (await readFile(SAMPLE, "utf8")).split("\n").filter(l => !l.startsWith("IBU-")).join("\n");
-    // Ibuprofen, and the made-up combination above, are not in it.
-    expect(await loadDrugCatalogue(reloaded)).toEqual({ loaded: 9, retired: 2 });
+    // Ibuprofen, and the made-up drugs above, are not in it.
+    expect(await loadDrugCatalogue(reloaded)).toEqual({ loaded: 9, retired: 3 });
     expect(await search("ibuprofen")).toEqual([]);
   });
 

@@ -70,6 +70,7 @@ describe("previewing an item list", () => {
       "BAD,Bad price,consumable,,piece,0,2.505",
       "CONS,Consultation,drug,PCM-500-TAB,tablet,10,1",
       "MASK,Masks,service,,piece,10,1",
+      "LID-2,Injection Lidocaine 2%,drug,,mL,10,1",
     ));
 
     const { rows } = await res.json();
@@ -85,6 +86,9 @@ describe("previewing an item list", () => {
     ]);
     expect(problems[7]).toEqual(["code CONS is already a consultation item"]);
     expect(problems[8]).toEqual(["category: drug or consumable"]);
+    // A name that starts with its form suggests no drug by the form alone.
+    expect(problems[9]).toEqual(["drug_code: needed for a drug; choose its catalogue drug"]);
+    expect(rows[7].suggestions).toEqual([]);
     expect(rows.every((r: { action: unknown }) => r.action === null)).toBe(true);
   });
 
