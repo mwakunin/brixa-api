@@ -78,12 +78,13 @@ describe("a prescription", () => {
     expect(res.status).toBe(201);
     const order = await res.json();
     expect(order).toMatchObject({ orderedBy: { membershipId: doctor.actor.membershipId }, indication: "Malaria", prescription: { number: `RX-${businessDate().slice(0, 4)}-000001`, voided: false } });
+    // In the order written, as the paper prints them (brixa-web's gap 38), not by code.
     expect(order.items.map((i: { code: string; medication: { quantity: string; route: string } }) => [i.code, i.medication.quantity, i.medication.route])).toEqual([
+      ["PCM-500-TAB", "7.500", "oral"],
       ["AL-20/120-TAB", "24.000", "oral"],
       ["IBU-400-TAB", "10.000", "oral"],
-      ["PCM-500-TAB", "7.500", "oral"],
     ]);
-    expect(order.items[2]).toMatchObject({ kind: "medication", name: "Paracetamol 500 mg Tablet", billableItemId: null, amountCents: null });
+    expect(order.items[0]).toMatchObject({ kind: "medication", name: "Paracetamol 500 mg Tablet", billableItemId: null, amountCents: null });
     expect(await db.select().from(charges)).toEqual([]);
 
     const doc = await printed(order.prescription.documentId);
@@ -94,6 +95,9 @@ describe("a prescription", () => {
       { label: "Prescriber", value: expect.stringMatching(/, KMPDC licence TEST-0001$/) },
     ]));
     expect(doc.content.table!.rows[0]).toEqual(["Paracetamol 500 mg Tablet", "0.5 tablet", "Oral", "Three times daily (TDS)", "5", "7.5 tablet", "After meals"]);
+    expect(doc.content.table!.rows.map(r => r[0])).toEqual(order.items.map((i: { name: string }) => i.name));
+    const read = await (await call("GET", `/encounters/${encounterId}/orders`, h.facility.id, nurse)).json();
+    expect(read.orders[0].items.map((i: { code: string }) => i.code)).toEqual(["PCM-500-TAB", "AL-20/120-TAB", "IBU-400-TAB"]);
     const pdf = await call("GET", `/documents/${doc.id}/pdf`, h.facility.id, nurse);
     expect([pdf.status, pdf.headers.get("content-type")]).toEqual([200, "application/pdf"]);
     expect((await call("GET", `/documents/${doc.id}/pdf`, h.facility.id, h.cashier)).status).toBe(403);
@@ -245,7 +249,7 @@ describe("a prescription", () => {
 });
 
 describe("the drug catalogue", () => {
-  it("is searched by clinical staff by generic name or code, current drugs only", async () => {
+  it("is searched by clinical staff by name, strength and form, or by code, current drugs only", async () => {
     const search = async (q: string, who: StaffMember = nurse) => (await (await call("GET", `/drugs?q=${encodeURIComponent(q)}`, h.facility.id, who)).json()).drugs?.map((d: { code: string }) => d.code);
 
     expect(await search("amox")).toEqual(["AMX-125-SUSP", "AMX-500-CAP", "AMC-625-TAB"]);
@@ -257,6 +261,13 @@ describe("the drug catalogue", () => {
     // A drug named for what was typed comes before a combination that only contains it.
     expect(await search("clav")).toEqual(["AMC-625-TAB"]);
     expect(await search("lumefantrine")).toEqual(["AL-20/120-TAB"]);
+    // Each word matches the name, the strength or the form (brixa-web's gap 22).
+    expect(await search("paracetamol 500")).toEqual(["PCM-500-TAB"]);
+    expect(await search("paracetamol suspension")).toEqual(["PCM-120-SUSP"]);
+    expect(await search("amox 125")).toEqual(["AMX-125-SUSP", "AMC-625-TAB"]);
+    expect(await search("ceftriaxone injection")).toEqual(["CRO-1G-INJ"]);
+    expect(await search("paracetamol 1000")).toEqual([]);
+    expect(await search("paracetamol capsule")).toEqual([]);
     await pool.query("INSERT INTO drug_catalogue (code, generic_name, strength, form, dose_unit, route, loaded_at) VALUES ('AAA-1', 'Aaa/Paracetamol', '1 mg', 'Tablet', 'tablet', 'oral', now())");
     expect(await search("paracetamol")).toEqual(["PCM-120-SUSP", "PCM-500-TAB", "AAA-1"]);
     expect((await call("GET", "/drugs?q=amox", h.facility.id, h.cashier)).status).toBe(403);
@@ -290,11 +301,13 @@ describe("the database's prescription guards", () => {
 
     expect(await refusal("UPDATE order_items SET quantity = 100 WHERE id = $1")).toMatch(/never changes/);
     expect(await refusal("UPDATE order_items SET drug_description = 'Other' WHERE id = $1")).toMatch(/never changes/);
+    // Nor its place among the others: the paper lists it there.
+    expect(await refusal("UPDATE order_items SET position = 1 WHERE id = $1")).toMatch(/never changes/);
     expect(await refusal("DELETE FROM order_items WHERE id = $1")).toMatch(/never deleted/);
     // Nor does an issued prescription take a medicine its printed paper does not list.
     const added = await pool.query(
-      `INSERT INTO order_items (facility_id, order_id, status, drug_code, drug_description, dose_amount, dose_unit, route, frequency, quantity)
-       SELECT facility_id, order_id, 'ordered', 'IBU-400-TAB', 'Ibuprofen 400 mg Tablet', 1, 'tablet', 'oral', 'stat', 1 FROM order_items WHERE id = $1`,
+      `INSERT INTO order_items (facility_id, order_id, position, status, drug_code, drug_description, dose_amount, dose_unit, route, frequency, quantity)
+       SELECT facility_id, order_id, 1, 'ordered', 'IBU-400-TAB', 'Ibuprofen 400 mg Tablet', 1, 'tablet', 'oral', 'stat', 1 FROM order_items WHERE id = $1`,
       [order.items[0].id],
     ).then(() => "accepted", (err: { message: string }) => err.message);
     expect(added).toMatch(/issued prescription/);
@@ -307,15 +320,20 @@ describe("the database's prescription guards", () => {
       "INSERT INTO orders (facility_id, encounter_id, urgency, ordered_by, entered_by, ordered_at) VALUES ($1, $2, 'routine', $3, $3, now()) RETURNING id",
       [h.facility.id, encounterId, doctor.actor.membershipId],
     );
-    const insert = (columns: string, values: string) => pool.query(
-      `INSERT INTO order_items (facility_id, order_id, status, drug_code, drug_description, dose_amount, dose_unit, route, quantity${columns})
-       VALUES ($1, $2, 'ordered', 'AMX-500-CAP', 'Amoxicillin 500 mg Capsule', 1, 'capsule', 'oral', 15${values})`,
-      [h.facility.id, order.id],
+    const insert = (columns: string, values: string, position = 0, drug = "'AMX-500-CAP', 'Amoxicillin 500 mg Capsule'") => pool.query(
+      `INSERT INTO order_items (facility_id, order_id, position, status, drug_code, drug_description, dose_amount, dose_unit, route, quantity${columns})
+       VALUES ($1, $2, $3, 'ordered', ${drug}, 1, 'capsule', 'oral', 15${values})`,
+      [h.facility.id, order.id, position],
     ).then(() => "accepted", (err: { message: string }) => err.message);
 
     expect(await insert(", frequency", ", 'tds'")).toMatch(/order_items_medication_shape/);
     expect(await insert(", frequency, duration_days", ", 'stat', 5")).toMatch(/order_items_medication_shape/);
     expect(await insert("", "")).toMatch(/order_items_medication_shape/);
     expect(await insert(", frequency, duration_days", ", 'tds', 5")).toBe("accepted");
+    // Each item has its own place on its order, from 0.
+    const ibuprofen = "'IBU-400-TAB', 'Ibuprofen 400 mg Tablet'";
+    expect(await insert(", frequency, duration_days", ", 'tds', 5", 0, ibuprofen)).toMatch(/order_items_order_position_key/);
+    expect(await insert(", frequency, duration_days", ", 'tds', 5", -1, ibuprofen)).toMatch(/order_items_position_nonnegative/);
+    expect(await insert(", frequency, duration_days", ", 'tds', 5", 1, ibuprofen)).toBe("accepted");
   });
 });

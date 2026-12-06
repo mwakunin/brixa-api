@@ -45,6 +45,7 @@ export type DispenseErrorCode
     | "prescription_not_found"
     | "visit_closed"
     | "store_needed"
+    | "no_pharmacy"
     | "not_a_pharmacy"
     | "medicine_not_found"
     | "medicine_finished"
@@ -67,6 +68,7 @@ export class DispenseError extends Error {
       prescription_not_found: "No such prescription",
       visit_closed: "This visit is closed; its medicines are no longer dispensed",
       store_needed: "Name the pharmacy to dispense from",
+      no_pharmacy: "This facility has no open pharmacy",
       not_a_pharmacy: "That is not an open pharmacy of this facility",
       medicine_not_found: "That is not a medicine on this prescription",
       medicine_finished: "That medicine has been dispensed, marked not supplied, or cancelled",
@@ -111,13 +113,13 @@ async function lockOpenVisit(tx: AppDb, encounterId: string): Promise<{ kind: st
   return visit;
 }
 
-/** The pharmacy named, or the facility's only one. */
+/** The pharmacy named, or the facility's only open one. */
 async function pharmacyOf(tx: AppDb, storeId: string | undefined): Promise<string> {
   const open = await tx.select({ id: stores.id }).from(stores).where(and(eq(stores.kind, "pharmacy"), eq(stores.isActive, true), storeId ? eq(stores.id, storeId) : undefined)).for("share");
   if (storeId && open.length === 0)
     throw new DispenseError("not_a_pharmacy");
   if (open.length !== 1)
-    throw new DispenseError("store_needed");
+    throw new DispenseError(open.length === 0 ? "no_pharmacy" : "store_needed");
   return open[0].id;
 }
 

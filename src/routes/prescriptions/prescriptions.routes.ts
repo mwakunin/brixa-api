@@ -92,7 +92,7 @@ export const searchDrugs = createRoute({
   method: "get",
   path: "/drugs",
   summary: "Find a drug in the catalogue",
-  description: "Each word typed matches the start of a word in the generic name, or the text the start of a code. Current drugs only, at most 20.",
+  description: "Each word typed matches the start of a word in the generic name, strength or form (`paracetamol 500`), or the text the start of a code. Current drugs only, at most 20.",
   middleware: [drugReaders] as const,
   request: { headers: facilityHeaders, query: SearchQuerySchema },
   responses: {

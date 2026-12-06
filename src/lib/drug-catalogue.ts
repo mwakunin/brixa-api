@@ -50,7 +50,8 @@ export interface DrugMatch {
 }
 
 /**
- * Current drugs whose generic name has a word starting with each word typed,
+ * Current drugs whose generic name, strength or form has a word starting with
+ * each word typed, so "paracetamol 500" finds the tablet (brixa-web's gap 22),
  * or whose code starts with what was typed. At most 20: those whose name
  * starts with the first word typed first, then by name and strength.
  */
@@ -60,6 +61,7 @@ export async function searchDrugs(tx: AppDb, q: string): Promise<DrugMatch[]> {
     return [];
   const typed = q.trim().toUpperCase();
   const codeLike = /^[A-Z0-9][A-Z0-9._/-]*$/.test(typed) ? typed : null;
+  const described = sql`concat_ws(' ', ${drugCatalogue.genericName}, ${drugCatalogue.strength}, ${drugCatalogue.form})`;
 
   return tx
     .select({
@@ -76,7 +78,7 @@ export async function searchDrugs(tx: AppDb, q: string): Promise<DrugMatch[]> {
       isNull(drugCatalogue.retiredAt),
       or(
         // Letters and digits only reach the pattern, so nothing typed is regex syntax.
-        and(...words.map(w => sql`${drugCatalogue.genericName} ~* ${`\\m${w}`}`)),
+        and(...words.map(w => sql`${described} ~* ${`\\m${w}`}`)),
         // `_` is a wildcard to LIKE; a code's underscore must match itself.
         codeLike ? like(drugCatalogue.code, `${codeLike.replaceAll("_", "\\_")}%`) : undefined,
       ),
