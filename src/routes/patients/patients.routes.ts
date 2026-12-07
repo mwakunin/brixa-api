@@ -6,6 +6,7 @@ import { createErrorSchema } from "stoker/openapi/schemas";
 import { businessDate } from "@/lib/dates";
 import { IDENTITY_DOCUMENTS, normalizeIdentifier } from "@/lib/patients";
 import { normalizePhone } from "@/lib/phone";
+import { RECORD_LOCKS } from "@/lib/sensitivity";
 import { ONE_LINE, personNameSchema } from "@/lib/validation";
 import { requireMembershipRole } from "@/middlewares/auth";
 import { rateLimits } from "@/middlewares/rate-limit";
@@ -171,6 +172,8 @@ const PatientRecordSchema = PatientSummarySchema.omit({ opNumber: true, idDocume
   unidentified: z.boolean(),
   /** Whether they want SMS reminders of appointments; null until asked. */
   smsReminders: z.boolean().nullable(),
+  /** The whole record locked by the facility admin: a staff member's, a relative's or a known person's. Its clinical records then open only by breaking the glass. */
+  recordLock: z.enum(RECORD_LOCKS).nullable(),
   registeredAt: z.string(),
   numbers: z.array(z.object({ kind: z.enum(["outpatient", "inpatient"]), number: z.string(), issuedAt: z.string() })),
   identifiers: z.array(z.object({ type: z.enum(IDENTIFIER_TYPES), value: z.string(), addedAt: z.string() })),

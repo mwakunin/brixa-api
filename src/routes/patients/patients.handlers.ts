@@ -44,6 +44,7 @@ function recordJson(r: PatientRecord) {
     noIdReason: r.noIdReason,
     unidentified: r.unidentified,
     smsReminders: r.smsReminders,
+    recordLock: r.recordLock,
     registeredAt: r.registeredAt.toISOString(),
     numbers: r.numbers.map(n => ({ ...n, issuedAt: n.issuedAt.toISOString() })),
     identifiers: r.identifiers.map(i => ({ ...i, addedAt: i.addedAt.toISOString() })),

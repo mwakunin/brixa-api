@@ -24,7 +24,7 @@ import type { SensitiveCategory } from "./sensitivity";
 
 import { recordAudit } from "./audit";
 import { isUniqueViolation } from "./db-errors";
-import { isRestricted, orderGuards, sight } from "./sensitivity";
+import { isRestricted, lockedOf, orderGuards, sight } from "./sensitivity";
 
 /**
  * The results-to-review list (decided 2026-11-17, ROADMAP.md P3): each
@@ -141,9 +141,10 @@ export async function resultsToReview(
   // Across many patients, so no one patient's break-glass grant opens anything here.
   const reader = { membershipId: actor.membershipId, categories: new Set<SensitiveCategory>(member?.categories ?? []), grantId: null };
   const guards = await orderGuards(tx, [...new Set(rows.map(r => r.orderId))]);
+  const locked = await lockedOf(tx, [...new Set([...guards.values()].map(g => g.patientId))]);
   const seen = rows.filter((r) => {
     const order = guards.get(r.orderId)!;
-    return sight(reader, { categories: order.categories, recordedBy: [...order.recordedBy, r.enteredBy, r.verifiedBy] }) === "open";
+    return sight({ ...reader, locked: locked.has(order.patientId) }, { categories: order.categories, recordedBy: [...order.recordedBy, r.enteredBy, r.verifiedBy] }) === "open";
   });
 
   const results = seen.map((r): ToReview => ({

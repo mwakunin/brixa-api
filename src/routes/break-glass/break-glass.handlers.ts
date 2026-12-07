@@ -7,7 +7,7 @@ import type { TenantBindings, TenantRouteHandler } from "@/lib/types";
 
 import * as sensitivity from "@/lib/sensitivity";
 
-import type { BreakGlassRoute, ListBreakGlassRoute, ReviewBreakGlassRoute } from "./break-glass.routes";
+import type { BreakGlassRoute, ListBreakGlassRoute, ReviewBreakGlassRoute, SetRecordLockRoute } from "./break-glass.routes";
 
 function actorOf(c: Context<TenantBindings>) {
   return { userId: c.var.user!.id, membershipId: c.var.membership.id, roles: c.var.membership.roles };
@@ -26,7 +26,7 @@ export const breakGlass: TenantRouteHandler<BreakGlassRoute> = async (c) => {
   const { reason } = c.req.valid("json");
   try {
     const grant = await sensitivity.breakGlass(c.var.db, c.var.facility.id, id, reason, actorOf(c));
-    return c.json({ id: grant.id, patientId: grant.patientId, expiresAt: grant.expiresAt.toISOString() }, HttpStatusCodes.CREATED);
+    return c.json({ id: grant.id, patientId: grant.patientId, expiresAt: grant.expiresAt.toISOString(), encounterId: grant.encounterId }, HttpStatusCodes.CREATED);
   }
   catch (err) {
     const refused = refusal(c, err);
@@ -40,12 +40,13 @@ export const listBreakGlass: TenantRouteHandler<ListBreakGlassRoute> = async (c)
   const filter = c.req.valid("query");
   const listed = await sensitivity.listBreakGlass(c.var.db, c.var.facility.id, actorOf(c), filter);
   return c.json({
-    breakGlass: listed.map(g => ({
+    breakGlass: listed.grants.map(g => ({
       ...g,
       grantedAt: g.grantedAt.toISOString(),
       expiresAt: g.expiresAt.toISOString(),
       review: g.review && { ...g.review, at: g.review.at.toISOString() },
     })),
+    byPerson: listed.byPerson,
   }, HttpStatusCodes.OK);
 };
 
@@ -55,6 +56,21 @@ export const reviewBreakGlass: TenantRouteHandler<ReviewBreakGlassRoute> = async
   try {
     const reviewed = await sensitivity.reviewBreakGlass(c.var.db, c.var.facility.id, id, note ?? null, actorOf(c));
     return c.json({ id: reviewed.id, reviewedAt: reviewed.reviewedAt!.toISOString(), reviewNote: reviewed.reviewNote }, HttpStatusCodes.OK);
+  }
+  catch (err) {
+    const refused = refusal(c, err);
+    if (refused)
+      return refused as never;
+    throw err;
+  }
+};
+
+export const setRecordLock: TenantRouteHandler<SetRecordLockRoute> = async (c) => {
+  const { id } = c.req.valid("param");
+  const { recordLock, reason } = c.req.valid("json");
+  try {
+    const set = await sensitivity.setRecordLock(c.var.db, c.var.facility.id, id, recordLock, reason, actorOf(c));
+    return c.json({ patientId: id, recordLock: set.recordLock, setAt: set.setAt?.toISOString() ?? null }, HttpStatusCodes.OK);
   }
   catch (err) {
     const refused = refusal(c, err);

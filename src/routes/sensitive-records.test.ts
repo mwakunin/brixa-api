@@ -242,7 +242,7 @@ describe("sensitive medicines", () => {
 });
 
 describe("breaking the glass", () => {
-  it("opens the patient's restricted records for 12 hours, audited, and alerts who recorded them", async () => {
+  it("opens the patient's restricted records until the visit closes or for 4 hours, audited, and alerts who recorded them", async () => {
     const c = await clinic();
     const { encounterId, patientId } = await c.visit(c.ccc);
     await c.note(encounterId);
@@ -261,8 +261,9 @@ describe("breaking the glass", () => {
     expect(res.status).toBe(201);
     const grant = await res.json();
     const expires = new Date(grant.expiresAt).getTime();
-    expect(expires).toBeGreaterThanOrEqual(before + 12 * 3_600_000);
-    expect(expires).toBeLessThanOrEqual(after + 12 * 3_600_000);
+    expect(expires).toBeGreaterThanOrEqual(before + 4 * 3_600_000);
+    expect(expires).toBeLessThanOrEqual(after + 4 * 3_600_000);
+    expect(grant.encounterId).toBe(encounterId);
     const seen = await c.read(encounterId, "notes", c.other);
     expect([seen.notes.length, seen.restricted]).toEqual([1, []]);
     const reads = await audits(c, "encounter.viewed", c.other.id);
@@ -271,7 +272,7 @@ describe("breaking the glass", () => {
 
     // The author is alerted; staff who recorded nothing of it are not; the admin sees every one.
     const list = async (who: StaffMember) => (await (await call("GET", "/break-glass", c.facility.id, who)).json()).breakGlass;
-    expect(await list(c.doctor)).toEqual([expect.objectContaining({ id: grant.id, reason: "Collapsed in casualty; needs regimen", grantedTo: { membershipId: c.other.actor.membershipId, name: expect.any(String) }, review: null })]);
+    expect(await list(c.doctor)).toEqual([expect.objectContaining({ id: grant.id, reason: "Collapsed in casualty; needs regimen", grantedTo: { membershipId: c.other.actor.membershipId, name: expect.any(String) }, encounterId, patientLocked: false, review: null })]);
     expect(await list(c.cccNurse)).toEqual([]);
     expect((await list(c.admin)).map((g: { id: string }) => g.id)).toEqual([grant.id]);
     expect((await call("GET", "/break-glass", c.facility.id, c.cashier)).status).toBe(403);
@@ -293,6 +294,66 @@ describe("breaking the glass", () => {
       expiresAt: new Date(Date.now() - 3_600_000),
     });
     expect((await c.read(encounterId, "notes", later)).restricted).toHaveLength(1);
+  });
+
+  it("ends when the visit it was broken in closes, and is renewed with a new reason", async () => {
+    const c = await clinic();
+    const { encounterId, patientId } = await c.visit(null);
+    await c.note(encounterId, { sensitiveCategory: "hiv" });
+    const breakGlass = async (reason: string) => (await call("POST", `/patients/${patientId}/break-glass`, c.facility.id, c.other, { reason })).json();
+    const restricted = async () => (await c.read(encounterId, "notes", c.other)).restricted.length;
+
+    const first = await breakGlass("Collapsed in casualty; needs regimen");
+    expect([first.encounterId, await restricted()]).toEqual([encounterId, 0]);
+    expect((await call("POST", `/encounters/${encounterId}/close`, c.facility.id, c.nurse, {})).status).toBe(200);
+    expect(await restricted()).toBe(1);
+
+    // Broken again with no visit open: for 4 hours.
+    const again = await breakGlass("Lab called with a result to act on");
+    expect([again.encounterId, await restricted()]).toEqual([null, 0]);
+    expect((await audits(c, "patient.break_glass")).map(a => (a.detail as { encounterId: string | null }).encounterId)).toEqual([encounterId, null]);
+  });
+});
+
+describe("a locked record", () => {
+  it("restricts every clinical record of the patient, whatever its category, until the glass is broken", async () => {
+    const c = await clinic();
+    const { encounterId, patientId } = await c.visit(c.gopd);
+    await c.note(encounterId);
+    await c.diagnose(encounterId, "1F40.Z");
+    const mrdt = await c.labTest("MRDT");
+    const { resultId } = await resulted(c, encounterId, mrdt);
+    const lock = (body: unknown, who: StaffMember = c.admin) => call("PUT", `/patients/${patientId}/record-lock`, c.facility.id, who, body);
+
+    expect((await lock({ recordLock: "staff", reason: "A nurse here" }, c.doctor)).status).toBe(403);
+    expect((await lock({ recordLock: "staff" })).status).toBe(422);
+    expect((await lock({ recordLock: "colleague", reason: "A nurse here" })).status).toBe(422);
+    expect(await (await lock({ recordLock: "staff", reason: "A nurse here" })).json()).toEqual({ patientId, recordLock: "staff", setAt: expect.any(String) });
+    expect((await (await call("GET", `/patients/${patientId}`, c.facility.id, c.clerk)).json()).recordLock).toBe("staff");
+    expect((await audits(c, "patient.record_locked"))[0].detail).toEqual({ from: null, to: "staff", reason: "A nurse here" });
+
+    // Every category assigned opens none of it; what they recorded themselves stays theirs.
+    expect((await call("PUT", `/staff/members/${c.other.actor.membershipId}/sensitive-access`, c.facility.id, c.admin, { categories: ["hiv", "mental_health", "gbv", "reproductive_health"] })).status).toBe(200);
+    expect((await c.read(encounterId, "notes", c.other)).restricted).toHaveLength(1);
+    expect(await c.read(encounterId, "diagnoses", c.other)).toEqual({ diagnoses: [], restricted: [{ recordedAt: expect.any(String) }] });
+    const toReview = async (who: StaffMember) => ((await (await call("GET", "/results-to-review?scope=all", c.facility.id, who)).json()).results as { resultId: string }[]).map(r => r.resultId);
+    expect(await toReview(c.other)).toEqual([]);
+    expect(await toReview(c.doctor)).toEqual([resultId]);
+    expect((await c.read(encounterId, "notes", c.doctor)).restricted).toEqual([]);
+
+    const grant = await (await call("POST", `/patients/${patientId}/break-glass`, c.facility.id, c.other, { reason: "Covering the clinic today" })).json();
+    expect((await c.read(encounterId, "notes", c.other)).restricted).toEqual([]);
+    const listed = await (await call("GET", "/break-glass?unreviewed=true", c.facility.id, c.admin)).json();
+    expect(listed.breakGlass).toEqual([expect.objectContaining({ id: grant.id, patientLocked: true })]);
+    expect(listed.byPerson).toEqual([{ membershipId: c.other.actor.membershipId, name: expect.any(String), unreviewed: 1, locked: 1 }]);
+    // Whoever recorded any of it is alerted, as for a category; only the admin has the count.
+    const alerted = await (await call("GET", "/break-glass", c.facility.id, c.doctor)).json();
+    expect([alerted.breakGlass.map((g: { id: string }) => g.id), alerted.byPerson]).toEqual([[grant.id], []]);
+
+    // Unlocked, with a reason: what is in no category is open again.
+    expect((await (await lock({ recordLock: null, reason: "Left the staff" })).json()).recordLock).toBeNull();
+    expect((await c.read(encounterId, "notes", c.cccNurse)).restricted).toEqual([]);
+    expect((await audits(c, "patient.record_unlocked"))[0].detail).toEqual({ from: "staff", to: null, reason: "Left the staff" });
   });
 });
 

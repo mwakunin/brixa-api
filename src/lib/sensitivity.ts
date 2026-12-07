@@ -1,6 +1,6 @@
 import type { SQL } from "drizzle-orm";
 
-import { and, desc, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, count, desc, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import type { AppDb } from "@/db";
@@ -41,12 +41,23 @@ import { recordAudit } from "./audit";
  * or while they hold a break-glass grant for the patient. Anyone else sees a
  * placeholder: that a restricted record exists, and when, never its category.
  *
+ * A patient's whole record may be locked: a staff member's, a relative's or a
+ * known person's (decided in the second staff walkthrough, 2026-12-04). Then
+ * every clinical record is restricted, whatever its category, and the
+ * categories a member was assigned open none of it: only what they recorded
+ * themselves, and a break-glass grant.
+ *
  * Only clinical reads are guarded here; vital signs, allergies, queues,
  * appointments and the bill are not restricted, and the lab's own worklist
  * is the lab's work.
  */
 
-export const SENSITIVE_CATEGORIES = ["hiv", "mental_health", "gbv"] as const;
+/**
+ * The categories, as widened in the second staff walkthrough (2026-12-04):
+ * `hiv` covers STIs and TB, `gbv` child abuse, and `mental_health` substance
+ * use; the app names them so.
+ */
+export const SENSITIVE_CATEGORIES = ["hiv", "mental_health", "gbv", "reproductive_health"] as const;
 export type SensitiveCategory = (typeof SENSITIVE_CATEGORIES)[number];
 
 // A compile error here means the list and the columns' type have drifted apart.
@@ -54,8 +65,16 @@ type ColumnCategory = NonNullable<(typeof servicePoints.$inferSelect)["sensitive
 const _sameCategories: [Exclude<ColumnCategory, SensitiveCategory>, Exclude<SensitiveCategory, ColumnCategory>] extends [never, never] ? true : false = true;
 void _sameCategories;
 
-/** How long breaking the glass opens a patient's restricted records. */
-export const BREAK_GLASS_HOURS = 12;
+/**
+ * How long breaking the glass opens a patient's restricted records at most:
+ * it ends sooner when the visit it was broken in closes (decided in the
+ * second staff walkthrough, 2026-12-04; 12 hours before). Breaking it again,
+ * with a new reason, renews it.
+ */
+export const BREAK_GLASS_HOURS = 4;
+
+export const RECORD_LOCKS = ["staff", "relative", "known_person"] as const;
+export type RecordLock = (typeof RECORD_LOCKS)[number];
 
 /**
  * ICD-11 codes whose diagnoses are restricted, by the start of the code. A
@@ -99,6 +118,8 @@ export interface Reader {
   categories: ReadonlySet<SensitiveCategory>;
   /** Their break-glass grant for this patient, while it lasts. */
   grantId: string | null;
+  /** Whether the patient's whole record is locked. */
+  locked: boolean;
 }
 
 /** A record as this module judges it: the categories it falls in, and who recorded it. */
@@ -110,15 +131,16 @@ export interface Guarded {
 export type Sight = "open" | "via_grant" | "restricted";
 
 /**
- * A member's break-glass grants that count at `at`: not expired, and made
- * since they last came back, if their access had ended. A request under way
- * as it ended may make one after it, so the end is not what it is measured
- * against.
+ * A member's break-glass grants that count at `at`: not expired, the visit it
+ * was broken in still open, and made since they last came back, if their
+ * access had ended. A request under way as it ended may make one after it, so
+ * the end is not what it is measured against.
  */
 export function standingGrant(membershipId: string, at: Date): SQL | undefined {
   return and(
     eq(breakGlassGrants.grantedTo, membershipId),
     gt(breakGlassGrants.expiresAt, at),
+    sql`(${breakGlassGrants.encounterId} IS NULL OR EXISTS (SELECT 1 FROM ${encounters} WHERE ${encounters.id} = ${breakGlassGrants.encounterId} AND ${encounters.status} = 'open'))`,
     sql`NOT EXISTS (SELECT 1 FROM ${memberships} WHERE ${memberships.id} = ${breakGlassGrants.grantedTo} AND ${memberships.returnedAt} > ${breakGlassGrants.grantedAt})`,
   );
 }
@@ -131,14 +153,29 @@ export async function readerOf(tx: AppDb, patientId: string, actor: PatientActor
     .where(and(eq(breakGlassGrants.patientId, patientId), standingGrant(actor.membershipId, at)))
     .orderBy(desc(breakGlassGrants.expiresAt))
     .limit(1);
-  return { membershipId: actor.membershipId, categories: new Set(member?.categories ?? []), grantId: grant?.id ?? null };
+  return { membershipId: actor.membershipId, categories: new Set(member?.categories ?? []), grantId: grant?.id ?? null, locked: await isLocked(tx, patientId) };
+}
+
+/** Whether a patient's whole record is locked. */
+export async function isLocked(tx: AppDb, patientId: string): Promise<boolean> {
+  const [patient] = await tx.select({ lock: patients.recordLock }).from(patients).where(eq(patients.id, patientId)).limit(1);
+  return Boolean(patient?.lock);
+}
+
+/** Those of `patientIds` whose whole record is locked. */
+export async function lockedOf(tx: AppDb, patientIds: readonly string[]): Promise<Set<string>> {
+  if (patientIds.length === 0)
+    return new Set();
+  const rows = await tx.select({ id: patients.id }).from(patients).where(and(inArray(patients.id, [...patientIds]), isNotNull(patients.recordLock)));
+  return new Set(rows.map(r => r.id));
 }
 
 /** Whether `reader` sees a record openly, only through their grant, or not at all. */
 export function sight(reader: Reader, record: Guarded): Sight {
-  if (record.categories.size === 0 || record.recordedBy.includes(reader.membershipId))
+  if (record.recordedBy.includes(reader.membershipId))
     return "open";
-  if ([...record.categories].every(c => reader.categories.has(c)))
+  // A locked record is restricted whatever its categories, and none assigned opens it.
+  if (!reader.locked && [...record.categories].every(c => reader.categories.has(c)))
     return "open";
   return reader.grantId ? "via_grant" : "restricted";
 }
@@ -284,7 +321,7 @@ export async function isRestricted(
   guard: Guarded,
   actor: PatientActor,
 ): Promise<boolean> {
-  if (guard.categories.size === 0)
+  if (guard.categories.size === 0 && !await isLocked(tx, record.patientId))
     return false;
   const reader = await readerOf(tx, record.patientId, actor);
   const seen = sight(reader, guard);
@@ -342,15 +379,16 @@ export async function documentSight(
 /**
  * The members who recorded a patient's restricted records: told when someone
  * breaks the glass on them. Notes, diagnoses, orders, and a sensitive
- * clinic's complaint; a result's owner is the clinician who ordered it.
+ * clinic's complaint; a result's owner is the clinician who ordered it. Of a
+ * locked patient, every one of them is restricted.
  */
-async function ownersOf(tx: AppDb, patientId: string): Promise<Set<string>> {
+async function ownersOf(tx: AppDb, patientId: string, locked: boolean): Promise<Set<string>> {
   const visits = await tx.select({ id: encounters.id, complaintBy: encounters.complaintRecordedBy }).from(encounters).where(eq(encounters.patientId, patientId));
   const ids = visits.map(v => v.id);
   if (ids.length === 0)
     return new Set();
   const clinics = await clinicCategoriesOf(tx, ids);
-  const sensitiveVisit = (id: string) => (clinics.get(id)?.size ?? 0) > 0;
+  const sensitiveVisit = (id: string) => locked || (clinics.get(id)?.size ?? 0) > 0;
   const owners = new Set<string>();
 
   // Today's complaint is hidden with the rest of a sensitive clinic's visit (lib/consultation.ts).
@@ -379,21 +417,28 @@ async function ownersOf(tx: AppDb, patientId: string): Promise<Set<string>> {
   for (const guard of (await orderGuards(tx, ordered.map(o => o.id))).values()) {
     // The ordering clinician; for a walk-in's request, whoever entered it.
     const owner = guard.recordedBy[0] ?? guard.recordedBy[1];
-    if (guard.categories.size > 0 && owner)
+    if ((locked || guard.categories.size > 0) && owner)
       owners.add(owner);
   }
   return owners;
 }
 
 /**
- * Breaks the glass on a patient's restricted records for 12 hours, with a
- * reason, and alerts those who recorded them. Every read in that time is
- * still audited, marked with the grant.
+ * Breaks the glass on a patient's restricted records, with a reason, until
+ * the visit open now closes or for 4 hours, whichever comes first, and alerts
+ * those who recorded them. Every read in that time is still audited, marked
+ * with the grant. Breaking it again renews it, with a new reason.
  */
 export async function breakGlass(tx: AppDb, facilityId: string, patientId: string, reason: string, actor: PatientActor, at = new Date()): Promise<typeof breakGlassGrants.$inferSelect> {
-  const [patient] = await tx.select({ id: patients.id }).from(patients).where(eq(patients.id, patientId)).limit(1);
+  const [patient] = await tx.select({ id: patients.id, lock: patients.recordLock }).from(patients).where(eq(patients.id, patientId)).limit(1);
   if (!patient)
     throw new SensitivityError("patient_not_found");
+  const [visit] = await tx
+    .select({ id: encounters.id })
+    .from(encounters)
+    .where(and(eq(encounters.patientId, patientId), eq(encounters.status, "open")))
+    .orderBy(desc(encounters.startedAt), desc(encounters.id))
+    .limit(1);
 
   const [grant] = await tx.insert(breakGlassGrants).values({
     facilityId,
@@ -402,8 +447,10 @@ export async function breakGlass(tx: AppDb, facilityId: string, patientId: strin
     reason,
     grantedAt: at,
     expiresAt: new Date(at.getTime() + BREAK_GLASS_HOURS * 3_600_000),
+    encounterId: visit?.id ?? null,
+    patientLocked: patient.lock !== null,
   }).returning();
-  const owners = [...await ownersOf(tx, patientId)].filter(id => id !== actor.membershipId);
+  const owners = [...await ownersOf(tx, patientId, grant.patientLocked)].filter(id => id !== actor.membershipId);
   if (owners.length > 0)
     await tx.insert(breakGlassAlerts).values(owners.map(membershipId => ({ facilityId, grantId: grant.id, membershipId })));
 
@@ -413,8 +460,8 @@ export async function breakGlass(tx: AppDb, facilityId: string, patientId: strin
     action: "patient.break_glass",
     entityType: "patient",
     entityId: patientId,
-    summary: `Broke the glass on restricted records for ${BREAK_GLASS_HOURS} hours`,
-    detail: { breakGlassId: grant.id, expiresAt: grant.expiresAt.toISOString(), alerted: owners.length },
+    summary: `Broke the glass on restricted records${grant.patientLocked ? " (a locked record)" : ""} ${visit ? `until the visit closes, at most ${BREAK_GLASS_HOURS} hours` : `for ${BREAK_GLASS_HOURS} hours`}`,
+    detail: { breakGlassId: grant.id, expiresAt: grant.expiresAt.toISOString(), encounterId: grant.encounterId, locked: grant.patientLocked, alerted: owners.length },
   });
   return grant;
 }
@@ -426,21 +473,35 @@ export interface ListedBreakGlass {
   reason: string;
   grantedAt: Date;
   expiresAt: Date;
+  /** The visit it ends with, if before `expiresAt`. */
+  encounterId: string | null;
+  patientLocked: boolean;
   review: { at: Date; by: { membershipId: string; name: string }; note: string | null } | null;
+}
+
+/** Who broke the glass on the openings not yet reviewed, and how often: for the facility admin, most first. */
+export interface OpeningsOf {
+  membershipId: string;
+  name: string;
+  unreviewed: number;
+  /** Of those, on locked records. */
+  locked: number;
 }
 
 const LIST_LIMIT = 100;
 
 /**
  * Break-glass grants, latest first: every one for the facility admin, and for
- * a clinician those that alerted them. Audited.
+ * a clinician those that alerted them. The facility admin also has the
+ * openings not yet reviewed counted by person (`byPerson`), to see a pattern.
+ * Audited.
  */
 export async function listBreakGlass(
   tx: AppDb,
   facilityId: string,
   actor: PatientActor & { roles: readonly MembershipRole[] },
   filter: { unreviewed?: boolean; offset?: number } = {},
-): Promise<ListedBreakGlass[]> {
+): Promise<{ grants: ListedBreakGlass[]; byPerson: OpeningsOf[] }> {
   const grantee = alias(memberships, "grantee");
   const granteeUser = alias(user, "grantee_user");
   const reviewer = alias(memberships, "reviewer");
@@ -472,6 +533,21 @@ export async function listBreakGlass(
     .orderBy(desc(breakGlassGrants.grantedAt), desc(breakGlassGrants.id))
     .limit(LIST_LIMIT)
     .offset(filter.offset ?? 0);
+  const byPerson = admin
+    ? await tx
+        .select({
+          membershipId: breakGlassGrants.grantedTo,
+          name: granteeUser.name,
+          unreviewed: count(),
+          locked: sql<number>`count(*) FILTER (WHERE ${breakGlassGrants.patientLocked})`.mapWith(Number),
+        })
+        .from(breakGlassGrants)
+        .innerJoin(grantee, eq(grantee.id, breakGlassGrants.grantedTo))
+        .innerJoin(granteeUser, eq(granteeUser.id, grantee.userId))
+        .where(isNull(breakGlassGrants.reviewedAt))
+        .groupBy(breakGlassGrants.grantedTo, granteeUser.name)
+        .orderBy(desc(count()), granteeUser.name)
+    : [];
 
   await recordAudit(tx, {
     facilityId,
@@ -481,15 +557,18 @@ export async function listBreakGlass(
     summary: `Listed break-glass grants (${rows.length})`,
     detail: { shown: rows.length, all: admin },
   });
-  return rows.map(({ grant: g, ...r }) => ({
+  const grants = rows.map(({ grant: g, ...r }) => ({
     id: g.id,
     patient: { id: g.patientId, name: [r.givenName, r.middleNames, r.familyName].filter(Boolean).join(" "), opNumber: r.opNumber },
     grantedTo: { membershipId: g.grantedTo, name: r.granteeName },
     reason: g.reason,
     grantedAt: g.grantedAt,
     expiresAt: g.expiresAt,
+    encounterId: g.encounterId,
+    patientLocked: g.patientLocked,
     review: g.reviewedAt ? { at: g.reviewedAt, by: { membershipId: g.reviewedBy!, name: r.reviewerName ?? "" }, note: g.reviewNote } : null,
   }));
+  return { grants, byPerson };
 }
 
 /** The facility admin's review of one break-glass, once. */
@@ -540,4 +619,36 @@ export async function setSensitiveAccess(tx: AppDb, facilityId: string, membersh
     detail: { from: member.categories, to: next },
   });
   return next;
+}
+
+/**
+ * The facility admin locks a patient's whole record, or unlocks it, with a
+ * reason (decided in the second staff walkthrough, 2026-12-04). Audited with
+ * the old lock and the reason; setting what is already set changes nothing.
+ */
+export async function setRecordLock(tx: AppDb, facilityId: string, patientId: string, lock: RecordLock | null, reason: string, actor: PatientActor, at = new Date()): Promise<{ recordLock: RecordLock | null; setAt: Date | null }> {
+  const [patient] = await tx
+    .select({ lock: patients.recordLock, setAt: patients.recordLockSetAt })
+    .from(patients)
+    .where(eq(patients.id, patientId))
+    .for("update")
+    .limit(1);
+  if (!patient)
+    throw new SensitivityError("patient_not_found");
+  if (patient.lock === lock)
+    return { recordLock: patient.lock, setAt: patient.setAt };
+  await tx
+    .update(patients)
+    .set(lock ? { recordLock: lock, recordLockSetAt: at, recordLockSetBy: actor.membershipId } : { recordLock: null, recordLockSetAt: null, recordLockSetBy: null })
+    .where(eq(patients.id, patientId));
+  await recordAudit(tx, {
+    facilityId,
+    actorId: actor.userId,
+    action: lock ? "patient.record_locked" : "patient.record_unlocked",
+    entityType: "patient",
+    entityId: patientId,
+    summary: lock ? "Locked the patient's whole record" : "Unlocked the patient's whole record",
+    detail: { from: patient.lock, to: lock, reason },
+  });
+  return { recordLock: lock, setAt: lock ? at : null };
 }

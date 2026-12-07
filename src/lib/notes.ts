@@ -133,7 +133,7 @@ async function restrictedFor(tx: AppDb, note: NoteRow, actor: PatientActor): Pro
     : note;
   const clinics = (await clinicCategoriesOf(tx, [note.encounterId])).get(note.encounterId);
   const guard = { categories: categoriesOf(clinics, [root.sensitiveCategory]), recordedBy: [root.writtenBy] };
-  return guard.categories.size > 0 && isRestricted(tx, { facilityId: note.facilityId, patientId: (await patientOfEncounter(tx, note.encounterId))!, encounterId: note.encounterId }, guard, actor);
+  return isRestricted(tx, { facilityId: note.facilityId, patientId: (await patientOfEncounter(tx, note.encounterId))!, encounterId: note.encounterId }, guard, actor);
 }
 
 /** Writing or signing a note's content takes a role that writes its kind, held now, not only when the draft was started. */
