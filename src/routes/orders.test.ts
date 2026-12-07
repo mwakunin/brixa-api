@@ -97,9 +97,10 @@ describe("orders", () => {
       requester: null,
       selfRequested: false,
     });
+    // In the order asked for, not by code.
     expect(placed.items).toEqual([
-      expect.objectContaining({ kind: "service", code: "DRESS", status: "ordered", amountCents: 20_000, labTestId: null }),
       expect.objectContaining({ kind: "lab", code: "MRDT", status: "ordered", amountCents: 30_000, labTestId: tests.mrdt, billableItemId: items.mrdt }),
+      expect.objectContaining({ kind: "service", code: "DRESS", status: "ordered", amountCents: 20_000, labTestId: null }),
     ]);
     const charged = await orderCharges(encounterId);
     expect(charged.map(c => [c.amountCents, c.serviceDate, c.capturedBy]).sort()).toEqual([
@@ -212,7 +213,7 @@ describe("an order item", () => {
 
   it("is cancelled by whoever could have placed its order, or the lab for a lab test", async () => {
     const encounterId = await visit();
-    const [dressing, mrdt] = (await (await order(encounterId, { items: [{ labTestId: tests.mrdt }, { billableItemId: items.dressing }] })).json()).items;
+    const [mrdt, dressing] = (await (await order(encounterId, { items: [{ labTestId: tests.mrdt }, { billableItemId: items.dressing }] })).json()).items;
     const walkInVisit = await visit();
     const [walkInTest] = (await (await walkIn(walkInVisit, { selfRequested: true, labTestIds: [tests.mrdt] })).json()).items;
 
@@ -227,7 +228,7 @@ describe("an order item", () => {
 
   it("is marked performed by the clinician who did it, if a service; a lab test is done by collection", async () => {
     const encounterId = await visit();
-    const [dressing, mrdt] = (await (await order(encounterId, { items: [{ labTestId: tests.mrdt }, { billableItemId: items.dressing }] })).json()).items;
+    const [mrdt, dressing] = (await (await order(encounterId, { items: [{ labTestId: tests.mrdt }, { billableItemId: items.dressing }] })).json()).items;
     const nurse = await staff(["ward_nurse"]);
     const done = (id: string, who: StaffMember = nurse) => call("POST", `/order-items/${id}/done`, h.facility.id, who);
 
@@ -235,7 +236,7 @@ describe("an order item", () => {
     const res = await done(dressing.id);
 
     expect(res.status).toBe(200);
-    expect((await res.json()).items[0]).toMatchObject({ status: "done", doneAt: expect.any(String), amountCents: 20_000 });
+    expect((await res.json()).items[1]).toMatchObject({ code: "DRESS", status: "done", doneAt: expect.any(String), amountCents: 20_000 });
     const [row] = await db.select().from(orderItems).where(eq(orderItems.id, dressing.id));
     expect(row.doneBy).toBe(nurse.actor.membershipId);
     expect((await (await done(dressing.id)).json()).code).toBe("not_ordered");

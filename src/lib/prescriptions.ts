@@ -437,9 +437,10 @@ async function writeMedicines(
     enteredBy: actor.membershipId,
     orderedAt: at,
   }).returning();
-  await tx.insert(orderItems).values(lines.map(l => ({
+  await tx.insert(orderItems).values(lines.map((l, position) => ({
     facilityId: order.facilityId,
     orderId: written.id,
+    position,
     drugCode: l.drug.code,
     drugDescription: describeDrug(l.drug),
     doseAmount: l.input.doseAmount,

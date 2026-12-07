@@ -648,4 +648,33 @@ describe("a prescription opened at the pharmacy", () => {
     const main = (await created(await post("/stores", h.admin, { name: "Main store", kind: "main" }))).id;
     expect(await refusal(await open(rx.orderId, pharmacist, `?storeId=${main}`))).toBe("not_a_pharmacy");
   });
+
+  it("says so when the facility has no open pharmacy, rather than asking to name one", async () => {
+    const rx = await prescribed();
+    // Retired by hand: the API keeps a pharmacy that holds stock open.
+    await db.execute(sql`UPDATE stores SET is_active = false WHERE id = ${pharmacy}`);
+    const line = { orderId: rx.orderId, lines: [{ orderItemId: rx.medicines[0], stockItemId: paracetamol }] };
+
+    expect(await refusal(await open(rx.orderId))).toBe("no_pharmacy");
+    expect(await refusal(await prepare(line))).toBe("no_pharmacy");
+    expect(await refusal(await post("/dispenses/quote", pharmacist, line))).toBe("no_pharmacy");
+    const res = await prepare(line);
+    expect((await res.json()).message).toBe("This facility has no open pharmacy");
+    expect(await refusal(await open(rx.orderId, pharmacist, `?storeId=${pharmacy}`))).toBe("not_a_pharmacy");
+    // The list still opens, measuring no shelf.
+    const list = await (await call("GET", "/pharmacy/worklist", h.facility.id, pharmacist)).json();
+    expect([list.stockIn, list.waiting.length]).toEqual([null, 1]);
+  });
+
+  it("lists its medicines in the order they were written, as the list does", async () => {
+    // Neither by code nor by name, and five, so an order by random id matches it once in 120 runs.
+    const written = ["IBU-400-TAB", "PCM-500-TAB", "AMX-500-CAP", "AL-20/120-TAB", "CRO-1G-INJ"];
+    const rx = await prescribed(written.map(drugCode => ({ drugCode, doseAmount: "1", frequency: "bd", durationDays: 3 })));
+
+    // The prescription's own answer, as every read of the visit's orders gives it.
+    expect([...rx.byDrug.keys()]).toEqual(written);
+    const list = await (await call("GET", "/pharmacy/worklist", h.facility.id, pharmacist)).json();
+    expect(list.waiting[0].medicines.map((m: { drugCode: string }) => m.drugCode)).toEqual(written);
+    expect((await opened(rx.orderId)).medicines.map((m: { drugCode: string }) => m.drugCode)).toEqual(written);
+  });
 });

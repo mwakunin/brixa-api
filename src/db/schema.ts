@@ -2190,6 +2190,8 @@ export const orderItems = pgTable("order_items", {
   id: uuid().primaryKey().defaultRandom(),
   facilityId: uuid().notNull().references(() => facilities.id),
   orderId: uuid().notNull(),
+  /** Its place on its order, from 0, as asked for: a prescription's paper lists its medicines in this order. */
+  position: integer().notNull(),
   labTestId: uuid(),
   /** A lab test's specimen type as ordered, frozen with it: the catalogue may change since. */
   specimenType: text().$type<"blood" | "urine" | "stool" | "sputum" | "swab" | "csf" | "body_fluid" | "other">(),
@@ -2228,6 +2230,8 @@ export const orderItems = pgTable("order_items", {
   foreignKey({ name: "order_items_done_by_fk", columns: [t.facilityId, t.doneBy], foreignColumns: [memberships.facilityId, memberships.id] }),
   foreignKey({ name: "order_items_cancelled_by_fk", columns: [t.facilityId, t.cancelledBy], foreignColumns: [memberships.facilityId, memberships.id] }),
   index("order_items_order_index").on(t.facilityId, t.orderId),
+  unique("order_items_order_position_key").on(t.orderId, t.position),
+  check("order_items_position_nonnegative", sql`${t.position} >= 0`),
   // The same test or service once per order; a repeat is a later order.
   uniqueIndex("order_items_lab_test_once").on(t.orderId, t.labTestId).where(sql`${t.labTestId} IS NOT NULL`),
   uniqueIndex("order_items_service_once").on(t.orderId, t.billableItemId).where(sql`${t.billableItemId} IS NOT NULL`),

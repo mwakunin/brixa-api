@@ -50,16 +50,23 @@ export interface DrugMatch {
 }
 
 /**
- * Current drugs whose generic name has a word starting with each word typed,
- * or whose code starts with what was typed. At most 20: those whose name
- * starts with the first word typed first, then by name and strength.
+ * Current drugs whose generic name, strength or form has a word starting with
+ * each word typed, so "paracetamol 500" finds the tablet (brixa-web's gap 22),
+ * or whose code starts with what was typed. A word is a run of letters or of
+ * digits, so "500mg" and "500 mg" find each other. With `nameOnly`, the
+ * generic name alone: an imported item's name may start with its form, which
+ * suggests no drug. At most 20: a code typed in full first, then those whose
+ * name starts with the first word typed, then by name and strength.
  */
-export async function searchDrugs(tx: AppDb, q: string): Promise<DrugMatch[]> {
-  const words = q.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+export async function searchDrugs(tx: AppDb, q: string, { nameOnly = false } = {}): Promise<DrugMatch[]> {
+  const words = q.toLowerCase().match(/\p{L}+|\p{N}+/gu) ?? [];
   if (words.length === 0)
     return [];
   const typed = q.trim().toUpperCase();
   const codeLike = /^[A-Z0-9][A-Z0-9._/-]*$/.test(typed) ? typed : null;
+  const described = nameOnly ? sql`${drugCatalogue.genericName}` : sql`concat_ws(' ', ${drugCatalogue.genericName}, ${drugCatalogue.strength}, ${drugCatalogue.form})`;
+  // A run of letters starts where no letter comes before it, and a run of digits where no digit does.
+  const startOf = (w: string) => `${/^\p{N}/u.test(w) ? "(^|[^[:digit:]])" : "(^|[^[:alpha:]])"}${w}`;
 
   return tx
     .select({
@@ -76,14 +83,21 @@ export async function searchDrugs(tx: AppDb, q: string): Promise<DrugMatch[]> {
       isNull(drugCatalogue.retiredAt),
       or(
         // Letters and digits only reach the pattern, so nothing typed is regex syntax.
-        and(...words.map(w => sql`${drugCatalogue.genericName} ~* ${`\\m${w}`}`)),
+        and(...words.map(w => sql`${described} ~* ${startOf(w)}`)),
         // `_` is a wildcard to LIKE; a code's underscore must match itself.
         codeLike ? like(drugCatalogue.code, `${codeLike.replaceAll("_", "\\_")}%`) : undefined,
       ),
     ))
-    // A name that starts with what was typed first, so "metformin" finds
+    // A code typed in full first, so strengths that match it never crowd it
+    // out. Then a name that starts with what was typed, so "metformin" finds
     // Metformin before the combinations that only contain it.
-    .orderBy(desc(sql`${drugCatalogue.genericName} ~* ${`^${words[0]}`}`), asc(drugCatalogue.genericName), asc(drugCatalogue.strength), asc(drugCatalogue.code))
+    .orderBy(
+      desc(sql`${drugCatalogue.code} = ${codeLike}`),
+      desc(sql`${drugCatalogue.genericName} ~* ${`^${words[0]}`}`),
+      asc(drugCatalogue.genericName),
+      asc(drugCatalogue.strength),
+      asc(drugCatalogue.code),
+    )
     .limit(SEARCH_LIMIT);
 }
 

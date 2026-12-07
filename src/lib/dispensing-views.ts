@@ -100,12 +100,12 @@ async function onShelf(tx: AppDb, storeId: string, drugCodes: string[], today: s
   return shelf;
 }
 
-/** The pharmacy the list's stock is measured in: the one named, or the facility's only open one; null when there are several. */
-async function measuredIn(tx: AppDb, storeId: string | undefined): Promise<{ id: string; name: string } | null> {
+/** The pharmacy named, or the facility's open pharmacies when none is: stock is measured in one of them only. */
+async function openPharmacies(tx: AppDb, storeId: string | undefined): Promise<{ id: string; name: string }[]> {
   const open = await tx.select({ id: stores.id, name: stores.name }).from(stores).where(and(eq(stores.kind, "pharmacy"), eq(stores.isActive, true), storeId ? eq(stores.id, storeId) : undefined));
   if (storeId && open.length === 0)
     throw new DispenseError("not_a_pharmacy");
-  return open.length === 1 ? open[0] : null;
+  return open;
 }
 
 export interface WaitingPrescription {
@@ -158,7 +158,8 @@ async function waiting(tx: AppDb, pharmacyId: string | null, today: string, orde
     .leftJoin(user, eq(user.id, memberships.userId))
     .leftJoin(drugCatalogue, eq(drugCatalogue.code, orderItems.drugCode))
     .where(and(pending, inArray(orders.id, oldest.map(o => o.id))))
-    .orderBy(asc(orders.orderedAt), asc(orders.id), asc(orderItems.id));
+    // Each prescription's medicines as its paper lists them.
+    .orderBy(asc(orders.orderedAt), asc(orders.id), asc(orderItems.position));
 
   const ids = rows.map(r => r.medicine.id);
   const lines = await tx
@@ -206,8 +207,8 @@ async function waiting(tx: AppDb, pharmacyId: string | null, today: string, orde
  * The pharmacy's list: prescriptions with a medicine still to give, and
  * dispenses prepared and not yet collected. Audited, as it names patients.
  * Each medicine is flagged against the shelf of the pharmacy named, or of
- * the facility's only open one; with several and none named, nothing is
- * flagged and `stockIn` is null.
+ * the facility's only open one; with several or none and none named,
+ * nothing is flagged and `stockIn` is null.
  */
 export async function pharmacyWorklist(
   tx: AppDb,
@@ -215,7 +216,8 @@ export async function pharmacyWorklist(
   actor: PatientActor,
   options: { storeId?: string; today?: string } = {},
 ): Promise<{ stockIn: { id: string; name: string } | null; waiting: WaitingPrescription[]; prepared: ShownDispense[] }> {
-  const stockIn = await measuredIn(tx, options.storeId);
+  const open = await openPharmacies(tx, options.storeId);
+  const stockIn = open.length === 1 ? open[0] : null;
   const list = await waiting(tx, stockIn?.id ?? null, options.today ?? businessDate());
   const preparedIds = await tx.select({ id: dispenses.id }).from(dispenses).where(eq(dispenses.status, "prepared")).orderBy(asc(dispenses.preparedAt)).limit(WORKLIST_LIMIT);
   const prepared = await dispensesShown(tx, preparedIds.map(d => d.id));
@@ -318,9 +320,10 @@ export async function pharmacyPrescription(
   options: { storeId?: string; today?: string } = {},
 ): Promise<PrescriptionToFill> {
   const today = options.today ?? businessDate();
-  const store = await measuredIn(tx, options.storeId);
-  if (!store)
-    throw new DispenseError("store_needed");
+  const open = await openPharmacies(tx, options.storeId);
+  if (open.length !== 1)
+    throw new DispenseError(open.length === 0 ? "no_pharmacy" : "store_needed");
+  const store = open[0];
   const [prescription] = await waiting(tx, store.id, today, orderId);
   if (!prescription)
     throw new DispenseError("prescription_not_found");

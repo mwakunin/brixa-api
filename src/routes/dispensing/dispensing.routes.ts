@@ -92,7 +92,7 @@ const WorklistSchema = z.object({
   })),
   /** Prepared, not yet collected: handed over, or cancelled to put the stock back. */
   prepared: z.array(DispenseSchema),
-  /** The pharmacy whose shelf the flags measure; null when the facility has several and none was named, so nothing is flagged. */
+  /** The pharmacy whose shelf the flags measure; null when the facility has several open, or none, and none was named, so nothing is flagged. */
   stockIn: z.object({ id: z.uuid(), name: z.string() }).nullable(),
 });
 
@@ -227,7 +227,7 @@ export const getPrescription = createRoute({
   request: { headers: facilityHeaders, params: IdParamsSchema, query: WorklistQuerySchema },
   responses: {
     [HttpStatusCodes.OK]: jsonContent(PrescriptionSchema, "The prescription"),
-    [HttpStatusCodes.CONFLICT]: jsonContent(RefusalSchema, "Several pharmacies and none named (`store_needed`), or not an open pharmacy of this facility (`not_a_pharmacy`)"),
+    [HttpStatusCodes.CONFLICT]: jsonContent(RefusalSchema, "None named, and the facility has no open pharmacy (`no_pharmacy`) or several (`store_needed`); or the store named is not an open pharmacy of this facility (`not_a_pharmacy`)"),
     [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(IdParamsSchema), "Not an id"),
     ...clinicalResponses,
   },

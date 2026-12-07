@@ -156,10 +156,11 @@ async function resolveItems(tx: AppDb, items: ItemInput[]): Promise<Resolved[]> 
 
 /** Writes an order's items, each charged as it is written. */
 async function writeItems(tx: AppDb, facilityId: string, order: { encounterId: string; orderId: string; at: Date }, resolved: Resolved[], actor: PatientActor): Promise<void> {
-  for (const item of resolved) {
+  for (const [position, item] of resolved.entries()) {
     const [row] = await tx.insert(orderItems).values({
       facilityId,
       orderId: order.orderId,
+      position,
       labTestId: "labTestId" in item.input ? item.input.labTestId : null,
       specimenType: item.specimenType,
       billableItemId: "billableItemId" in item.input ? item.input.billableItemId : null,
@@ -466,7 +467,8 @@ export async function ordersOf(tx: AppDb, encounterId: string, filter: { orderId
     .leftJoin(labItem, eq(labItem.id, labTests.billableItemId))
     .leftJoin(charges, and(eq(charges.orderItemId, orderItems.id), sql`${charges.cancelledAt} IS NULL`))
     .where(inArray(orderItems.orderId, rows.map(r => r.order.id)))
-    .orderBy(sql`coalesce(${billableItems.code}, ${labItem.code}, ${orderItems.drugCode})`, asc(orderItems.id));
+    // Each order's items as asked for: a prescription as its paper lists them.
+    .orderBy(asc(orderItems.orderId), asc(orderItems.position));
 
   const itemsOf = Map.groupBy(items, i => i.item.orderId);
   return rows.map(({ order: o, enteredByName, documentNumber, documentVoidedAt }) => {

@@ -277,7 +277,7 @@ async function suggestDrugs(tx: AppDb, planned: { planned: PlannedRow; parsed: P
   for (const p of unmatched) {
     const word = searchWordOf(p.parsed.name);
     if (word)
-      p.planned.suggestions = (await searchDrugs(tx, word)).slice(0, SUGGESTIONS).map(d => ({ code: d.code, genericName: d.genericName, strength: d.strength, form: d.form }));
+      p.planned.suggestions = (await searchDrugs(tx, word, { nameOnly: true })).slice(0, SUGGESTIONS).map(d => ({ code: d.code, genericName: d.genericName, strength: d.strength, form: d.form }));
   }
 }
 

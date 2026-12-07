@@ -6,7 +6,7 @@ What the API needs from Google Cloud before it can run in production. The code r
 
 ## 1. Cloud Run service
 
-- **Image:** the `Dockerfile` in this repository. Run migrations as a separate release step from the same image (`node ./dist/src/db/migrate.js`), never at container start.
+- **Image:** the `Dockerfile` in this repository. Run migrations as a separate release step from the same image (`node ./dist/src/db/migrate.js`), never at container start. The old revision serves until the new one replaces it, and may fail meanwhile on a table the migrations changed (a column it does not write is now required), so release outside clinic hours.
 - **Startup and readiness probe:** an HTTP probe on `/health`. It answers 503 until every database connection works and the role check has passed. The default TCP probe passes as soon as the port opens, and requests would then meet the startup gate's 503.
 - **Secrets** come from Secret Manager, never from the image: `BETTER_AUTH_SECRET`, the three database URLs, `REDIS_URL`, `RESEND_API_KEY`.
 - **`BETTER_AUTH_SECRET` is not only for signing cookies.** It also encrypts every person's authenticator secret and backup codes. Replaced outright, every member of staff is locked out of two-step sign-in, and all of them must be reset by Brixa support. Changing it takes a code change, to Better Auth's versioned secrets: the new value goes first in the versioned list, which makes it the active one, and the current value must stay as the single `secret` for as long as anything encrypted under it remains, since Better Auth decrypts unversioned data with that value alone, not with the list. The active value also signs every session cookie, so from that deploy the cookies signed with the old one no longer count: plan for every member of staff to sign in again, with their code. Keeping the old value for decrypting does not keep those sessions. Something stays encrypted under it until its owner sets up two-step sign-in again. Test the change on staging first.
@@ -215,8 +215,8 @@ alias dc='docker compose --env-file /etc/brixa/compose.env -f /opt/brixa/compose
    ```
 
    The settings in `/etc/brixa` are this VM's own, with its secrets and the tags set in step 1, so an example is never copied over one. When a release adds a setting, its notes name it, and it is added to the file by hand.
-3. Migrate with the new image: `dc run --rm api node ./dist/src/db/migrate.js`.
-4. `dc up -d`. It restarts every service whose image or settings changed. The API and the app restart in seconds. On one VM, that is a short outage, so release outside clinic hours.
+3. Stop the API, then migrate with the new image: `dc stop api && dc run --rm api node ./dist/src/db/migrate.js`. The running API is the old release, which may not write what the migrated tables need (a column they now require), and the migrations hold the tables they change locked until the last one ends. A job that falls due meanwhile waits up to five minutes for the API to be back, as after a reboot, and otherwise fails, to be run again by hand (§6's alerts).
+4. `dc up -d`. It starts the API with its new image, and restarts every other service whose image or settings changed. The API and the app restart in seconds. On one VM, from step 3 to here is a short outage, so release outside clinic hours.
 5. If the `Caddyfile` changed: `dc up -d --force-recreate caddy`. Caddy reads its file only when it starts, and step 4 does not restart it for a changed file. It has no admin API to reload through, because on the host's network any process on the VM could use one to change where traffic goes. The same goes for `garage.toml`: `dc up -d --force-recreate garage`.
 
 ### Backups
