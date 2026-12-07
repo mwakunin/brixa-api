@@ -7,8 +7,10 @@ import { CLINICAL_ROLES } from "@/lib/professions";
 import { COLLECTING_STAFF, LAB_STAFF } from "@/lib/specimens";
 import { ONE_LINE, restrictedSchema } from "@/lib/validation";
 import { requireClinicalRole, requireMembershipRole } from "@/middlewares/auth";
+import { rateLimits } from "@/middlewares/rate-limit";
 import { clinicalResponses, facilityHeaders, tenantResponses } from "@/routes/facility/facility.routes";
 import { LabNumberSchema } from "@/routes/lab-tests/lab-tests.routes";
+import { tooManyRequests } from "@/routes/patients/patients.routes";
 
 /**
  * The lab's specimens: the worklist, taking a specimen (the lab, or a nurse),
@@ -223,6 +225,30 @@ export const viewWorklist = createRoute({
   },
 });
 
+const SpecimenSearchSchema = z.object({
+  q: z.string().trim().min(2).max(100).openapi({ description: "A lab number, or the patient's OP or IP number or names" }),
+});
+
+export const searchSpecimens = createRoute({
+  tags,
+  method: "get",
+  path: "/lab/specimens",
+  summary: "Find a specimen",
+  description:
+    "From any day, so a result can be corrected once the worklist no longer "
+    + "shows it: by its lab number, which comes first, or by the patient's OP "
+    + "or IP number or names. Newest first, at most 20. Each search is audited, "
+    + "and rate limited per person together with the patient search.",
+  middleware: [labOnly, rateLimits.patientSearch()] as const,
+  request: { headers: facilityHeaders, query: SpecimenSearchSchema },
+  responses: {
+    [HttpStatusCodes.OK]: jsonContent(z.object({ specimens: z.array(SpecimenSchema) }), "Matches"),
+    [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(SpecimenSearchSchema), "Search too short"),
+    [HttpStatusCodes.TOO_MANY_REQUESTS]: tooManyRequests,
+    ...clinicalResponses,
+  },
+});
+
 export const collectSpecimen = createRoute({
   tags,
   method: "post",
@@ -384,6 +410,7 @@ export const readOrderReport = createRoute({
 });
 
 export type ViewWorklistRoute = typeof viewWorklist;
+export type SearchSpecimensRoute = typeof searchSpecimens;
 export type EnterResultRoute = typeof enterResult;
 export type ReleaseResultRoute = typeof releaseResult;
 export type VerifyResultRoute = typeof verifyResult;

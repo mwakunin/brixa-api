@@ -446,6 +446,7 @@ export const auditLog = pgTable("audit_log", {
     | "specimen.received"
     | "specimen.rejected"
     | "lab.worklist_viewed"
+    | "lab.specimens_searched"
     | "lab_result.entered"
     | "lab_result.released"
     | "lab_result.verified"

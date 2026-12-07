@@ -11,7 +11,7 @@ import * as results from "@/lib/lab-results";
 import * as lab from "@/lib/specimens";
 import { restrictedJson } from "@/lib/validation";
 
-import type { CollectSpecimenRoute, EnterResultRoute, ListResultsRoute, ReadOrderReportRoute, ReceiveSpecimenRoute, RecollectSpecimenRoute, RejectSpecimenRoute, ReleaseResultRoute, ResultSchema, VerifyResultRoute, ViewWorklistRoute } from "./lab.routes";
+import type { CollectSpecimenRoute, EnterResultRoute, ListResultsRoute, ReadOrderReportRoute, ReceiveSpecimenRoute, RecollectSpecimenRoute, RejectSpecimenRoute, ReleaseResultRoute, ResultSchema, SearchSpecimensRoute, VerifyResultRoute, ViewWorklistRoute } from "./lab.routes";
 
 function actorOf(c: Context<TenantBindings>): OrderActor {
   return { userId: c.var.user!.id, membershipId: c.var.membership.id, roles: c.var.membership.roles };
@@ -98,6 +98,12 @@ export const viewWorklist: TenantRouteHandler<ViewWorklistRoute> = async (c) => 
     inLab: list.inLab.map(specimenJson),
     toVerify: list.toVerify.map(resultJson),
   }, HttpStatusCodes.OK);
+};
+
+export const searchSpecimens: TenantRouteHandler<SearchSpecimensRoute> = async (c) => {
+  const { q } = c.req.valid("query");
+  const found = await lab.searchSpecimens(c.var.db, c.var.facility.id, q, actorOf(c));
+  return c.json({ specimens: found.map(specimenJson) }, HttpStatusCodes.OK);
 };
 
 export const enterResult: TenantRouteHandler<EnterResultRoute> = async (c) => {

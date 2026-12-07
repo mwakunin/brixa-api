@@ -275,7 +275,7 @@ export async function registerPatient(
 // ---------------------------------------------------------------------------
 
 /** LIKE treats `%`, `_` and `\` as syntax; a name typed with one means it literally. */
-function likePrefix(token: string): string {
+export function likePrefix(token: string): string {
   return `${token.replace(/[\\%_]/g, c => `\\${c}`)}%`;
 }
 

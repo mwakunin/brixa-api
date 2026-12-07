@@ -191,7 +191,7 @@ const SearchQuerySchema = z.object({
   q: z.string().trim().min(2).max(100).openapi({ description: "An OP or IP number, phone, ID number, or names" }),
 });
 
-const tooManyRequests = jsonContent(
+export const tooManyRequests = jsonContent(
   z.object({ message: z.string(), retryAfterSeconds: z.number().int().positive() }),
   "Too many searches",
 );
