@@ -21,8 +21,9 @@ export const listToReview: TenantRouteHandler<ListToReviewRoute> = async (c) => 
 
 export const markReviewed: TenantRouteHandler<MarkReviewedRoute> = async (c) => {
   const { id } = c.req.valid("param");
+  const body = c.req.valid("json");
   try {
-    const reviewed = await reviews.markReviewed(c.var.db, c.var.facility.id, id, actorOf(c));
+    const reviewed = await reviews.markReviewed(c.var.db, c.var.facility.id, id, body, actorOf(c));
     return c.json({ ...reviewed, reviewedAt: reviewed.reviewedAt.toISOString() }, HttpStatusCodes.CREATED);
   }
   catch (err) {

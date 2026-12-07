@@ -138,6 +138,14 @@ describe("a specimen", () => {
     expect((await (await collect(orderId, { specimenType: "blood" })).json()).tests).toEqual([expect.objectContaining({ code: "MRDT" })]);
   });
 
+  it("is rejected for each reason the second staff walkthrough added", async () => {
+    for (const reason of ["request_mismatch", "no_request_form", "lipaemic_or_icteric", "contaminated", "wrong_timing"]) {
+      const { orderId } = await orderedVisit();
+      const specimen = await (await collect(orderId, { specimenType: "blood" })).json();
+      expect(await (await act(specimen.id, "reject", labTech, { reason })).json()).toMatchObject({ status: "rejected", rejectionReason: reason });
+    }
+  });
+
   it("is rejected for a listed reason, keeps its number, and is recollected on a new one", async () => {
     const { orderId } = await orderedVisit();
     const first = await (await collect(orderId, { specimenType: "blood" })).json();

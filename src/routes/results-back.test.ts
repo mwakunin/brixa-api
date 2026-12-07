@@ -3,12 +3,13 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import type { Hospital, StaffMember } from "@/test/hospital";
 
+import app from "@/app";
 import db from "@/db";
-import { auditLog } from "@/db/schema";
+import { auditLog, labResultReviews } from "@/db/schema";
 import { runAsFacility } from "@/db/tenant-transaction";
 import { enterResult, verifyResult } from "@/lib/lab-results";
 import { finish } from "@/lib/queues";
-import { addMembership, backendPid, resetDb, signedInUser, waitForBlockedBackend } from "@/test/helpers";
+import { addMembership, backendPid, facilityHeaders, nextIp, resetDb, signedInUser, waitForBlockedBackend } from "@/test/helpers";
 import { call, hospital, TODAY } from "@/test/hospital";
 
 /**
@@ -420,14 +421,14 @@ describe("the results-to-review list", () => {
     expect((await listed(otherDoctor)).results).toEqual([]);
     expect((await listed(otherDoctor, "?scope=all")).results).toHaveLength(3);
 
-    expect(await api("POST", `/lab-results/${abnormal.resultId}/reviewed`, doctor, undefined, 201)).toMatchObject({ resultId: abnormal.resultId, reviewedBy: { membershipId: doctor.actor.membershipId } });
-    expect(await refusal(await call("POST", `/lab-results/${abnormal.resultId}/reviewed`, h.facility.id, otherDoctor))).toBe("already_reviewed");
+    expect(await api("POST", `/lab-results/${abnormal.resultId}/reviewed`, doctor, {}, 201)).toMatchObject({ resultId: abnormal.resultId, reviewedBy: { membershipId: doctor.actor.membershipId } });
+    expect(await refusal(await call("POST", `/lab-results/${abnormal.resultId}/reviewed`, h.facility.id, otherDoctor, {}))).toBe("already_reviewed");
     expect((await listed(doctor)).results.map((r: { resultId: string }) => r.resultId)).toEqual([critical.resultId, normal.resultId]);
 
     // A correction is a new result, to review again.
     const item = abnormal.order.items[0];
     const corrected = await api("POST", `/specimens/${abnormal.specimenId}/results`, labTech, { orderItemId: item.id, values: [{ analyteId: mrdt.analyteId, value: "Negative" }], correctionReason: "Read the wrong cassette" }, 201);
-    expect(await refusal(await call("POST", `/lab-results/${corrected.id}/reviewed`, h.facility.id, doctor))).toBe("not_reviewable");
+    expect(await refusal(await call("POST", `/lab-results/${corrected.id}/reviewed`, h.facility.id, doctor, {}))).toBe("not_reviewable");
     await api("POST", `/lab-results/${corrected.id}/verify`, supervisor, {});
     // Negative now, so normal, and the newest.
     expect((await listed(doctor)).results.map((r: { resultId: string }) => r.resultId)).toEqual([critical.resultId, normal.resultId, corrected.id]);
@@ -437,6 +438,50 @@ describe("the results-to-review list", () => {
     expect(reads[0]).toMatchObject({ actorId: doctor.id, detail: expect.objectContaining({ scope: "mine", patients: expect.arrayContaining([expect.any(String)]) }) });
     const [reviewed] = await db.select().from(auditLog).where(eq(auditLog.action, "lab_result.reviewed"));
     expect(reviewed).toMatchObject({ actorId: doctor.id, detail: { resultId: abnormal.resultId } });
+  });
+
+  it("says which results were corrected, and why", async () => {
+    const { order, specimenId, resultId } = await resulted(doctor, "MRDT", "Positive");
+    const other = await resulted(doctor, "MRDT", "Negative");
+    await api("POST", `/lab-results/${resultId}/reviewed`, doctor, {}, 201);
+    const corrected = await api("POST", `/specimens/${specimenId}/results`, labTech, { orderItemId: order.items[0].id, values: [{ analyteId: mrdt.analyteId, value: "Negative" }], correctionReason: "Read the wrong cassette" }, 201);
+    await api("POST", `/lab-results/${corrected.id}/verify`, supervisor, {});
+
+    const { results } = await listed(doctor);
+    expect(results).toEqual([
+      expect.objectContaining({ resultId: other.resultId, correctionReason: null }),
+      expect.objectContaining({ resultId: corrected.id, correctionReason: "Read the wrong cassette" }),
+    ]);
+  });
+
+  it("asks what was done about a result that is not normal, once the patient has gone home", async () => {
+    const normal = await resulted(doctor, "MRDT", "Negative");
+    const abnormal = await resulted(doctor, "MRDT", "Positive");
+    const critical = await resulted(doctor, "HB", 5);
+    const stillHere = await resulted(doctor, "MRDT", "Positive");
+    for (const gone of [normal, abnormal, critical])
+      await api("POST", `/encounters/${gone.visit}/close`, h.nurse, {});
+    // With no body, no content type either: as the app sends it.
+    const review = (resultId: string, body?: unknown) => body === undefined
+      ? app.request(`/lab-results/${resultId}/reviewed`, { method: "POST", headers: { ...facilityHeaders(h.facility.id, doctor), "x-forwarded-for": nextIp() } })
+      : call("POST", `/lab-results/${resultId}/reviewed`, h.facility.id, doctor, body);
+
+    expect((await listed(doctor)).results.find((r: { resultId: string }) => r.resultId === abnormal.resultId)).toMatchObject({ visitOpen: false });
+    expect(await refusal(await review(abnormal.resultId))).toBe("action_needed");
+    expect(await refusal(await review(critical.resultId, {}))).toBe("action_needed");
+    // Something else needs a note, and only the listed answers are taken.
+    expect((await review(abnormal.resultId, { action: "other" })).status).toBe(422);
+    expect((await review(abnormal.resultId, { action: "phoned" })).status).toBe(422);
+    expect(await api("POST", `/lab-results/${abnormal.resultId}/reviewed`, doctor, { action: "called_back" }, 201)).toMatchObject({ action: "called_back", note: null });
+    expect(await api("POST", `/lab-results/${critical.resultId}/reviewed`, doctor, { action: "other", note: "Referred to the county hospital" }, 201)).toMatchObject({ action: "other", note: "Referred to the county hospital" });
+    // A normal result, and a patient still here, need no answer.
+    expect(await api("POST", `/lab-results/${normal.resultId}/reviewed`, doctor, {}, 201)).toMatchObject({ action: null, note: null });
+    await api("POST", `/lab-results/${stillHere.resultId}/reviewed`, doctor, {}, 201);
+
+    const [kept] = await db.select().from(labResultReviews).where(eq(labResultReviews.labResultId, critical.resultId));
+    expect(kept).toMatchObject({ action: "other", note: "Referred to the county hospital" });
+    const audited = await db.select().from(auditLog).where(eq(auditLog.action, "lab_result.reviewed"));
+    expect(audited.map(a => a.detail)).toContainEqual({ resultId: abnormal.resultId, action: "called_back" });
   });
 
   it("waits, as a result is reviewed, for a correction of it being written, then refuses it", async () => {
@@ -462,7 +507,7 @@ describe("the results-to-review list", () => {
     });
     await started;
 
-    const reviewing = call("POST", `/lab-results/${resultId}/reviewed`, h.facility.id, doctor);
+    const reviewing = call("POST", `/lab-results/${resultId}/reviewed`, h.facility.id, doctor, {});
     try {
       expect(await waitForBlockedBackend(holderPid)).toBe(true);
     }
@@ -480,7 +525,7 @@ describe("the results-to-review list", () => {
 
     for (const who of [labTech, h.clerk, h.cashier]) {
       expect((await call("GET", "/results-to-review", h.facility.id, who)).status).toBe(403);
-      expect((await call("POST", `/lab-results/${resultId}/reviewed`, h.facility.id, who)).status).toBe(403);
+      expect((await call("POST", `/lab-results/${resultId}/reviewed`, h.facility.id, who, {})).status).toBe(403);
     }
   });
 
@@ -496,6 +541,6 @@ describe("the results-to-review list", () => {
     expect((await listed(doctor)).results.map((r: { resultId: string }) => r.resultId)).toEqual([sensitive.resultId]);
     const all = await listed(otherDoctor, "?scope=all");
     expect(all).toEqual({ results: [], restricted: 1 });
-    expect((await call("POST", `/lab-results/${sensitive.resultId}/reviewed`, h.facility.id, otherDoctor)).status).toBe(404);
+    expect((await call("POST", `/lab-results/${sensitive.resultId}/reviewed`, h.facility.id, otherDoctor, {})).status).toBe(404);
   });
 });

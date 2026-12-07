@@ -2295,7 +2295,7 @@ export const specimens = pgTable("specimens", {
   receivedBy: uuid(),
   rejectedAt: timestamp({ withTimezone: true }),
   rejectedBy: uuid(),
-  rejectionReason: text().$type<"haemolysed" | "clotted" | "insufficient" | "wrong_container" | "mislabelled" | "leaked" | "too_old" | "other">(),
+  rejectionReason: text().$type<"haemolysed" | "clotted" | "insufficient" | "wrong_container" | "mislabelled" | "leaked" | "too_old" | "request_mismatch" | "no_request_form" | "lipaemic_or_icteric" | "contaminated" | "wrong_timing" | "other">(),
   rejectionNote: text(),
   /** The rejected specimen this one was taken again for. */
   recollectionOf: uuid(),
@@ -2326,6 +2326,11 @@ export const specimens = pgTable("specimens", {
     "mislabelled",
     "leaked",
     "too_old",
+    "request_mismatch",
+    "no_request_form",
+    "lipaemic_or_icteric",
+    "contaminated",
+    "wrong_timing",
     "other",
   ]),
   check(
@@ -2500,8 +2505,13 @@ export const labResultReviews = pgTable("lab_result_reviews", {
   labResultId: uuid().notNull(),
   reviewedBy: uuid().notNull(),
   reviewedAt: timestamp({ withTimezone: true }).notNull(),
+  /** What was done about it: asked for an abnormal result once the patient has gone home (gap 36). */
+  action: text().$type<"called_back" | "advised_by_phone" | "no_action_needed" | "other">(),
+  note: text(),
 }, t => [
   unique("lab_result_reviews_facility_id_id_key").on(t.facilityId, t.id),
+  oneOf("lab_result_reviews_action_known", t.action, ["called_back", "advised_by_phone", "no_action_needed", "other"]),
+  check("lab_result_reviews_other_noted", sql`${t.action} IS DISTINCT FROM 'other' OR ${t.note} IS NOT NULL`),
   unique("lab_result_reviews_result_key").on(t.labResultId),
   foreignKey({ name: "lab_result_reviews_result_fk", columns: [t.facilityId, t.labResultId], foreignColumns: [labResults.facilityId, labResults.id] }),
   foreignKey({ name: "lab_result_reviews_reviewed_by_fk", columns: [t.facilityId, t.reviewedBy], foreignColumns: [memberships.facilityId, memberships.id] }),

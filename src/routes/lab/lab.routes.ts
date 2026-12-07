@@ -25,7 +25,7 @@ const RefusalSchema = z.object({ message: z.string(), code: z.string() });
 const IdParamsSchema = z.object({ id: z.uuid() });
 
 const SPECIMEN_TYPES = ["blood", "urine", "stool", "sputum", "swab", "csf", "body_fluid", "other"] as const;
-const REJECTION_REASONS = ["haemolysed", "clotted", "insufficient", "wrong_container", "mislabelled", "leaked", "too_old", "other"] as const;
+const REJECTION_REASONS = ["haemolysed", "clotted", "insufficient", "wrong_container", "mislabelled", "leaked", "too_old", "request_mismatch", "no_request_form", "lipaemic_or_icteric", "contaminated", "wrong_timing", "other"] as const;
 
 const PatientSchema = z.object({
   id: z.uuid(),

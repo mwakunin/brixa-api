@@ -36,7 +36,11 @@ import { isRestricted, orderGuards, sight } from "./sensitivity";
 /** The most one read lists: `offset` shows the next. */
 export const REVIEW_PAGE = 100;
 
-export type ReviewErrorCode = "not_found" | "not_reviewable" | "already_reviewed";
+export type ReviewErrorCode = "not_found" | "not_reviewable" | "already_reviewed" | "action_needed";
+
+/** What was done about a result, said when it is marked reviewed (gap 36). */
+export const REVIEW_ACTIONS = ["called_back", "advised_by_phone", "no_action_needed", "other"] as const;
+export type ReviewAction = (typeof REVIEW_ACTIONS)[number];
 
 export class ReviewError extends Error {
   constructor(readonly code: ReviewErrorCode) {
@@ -44,6 +48,7 @@ export class ReviewError extends Error {
       not_found: "No such result",
       not_reviewable: "Only a result the lab has released or verified is reviewed",
       already_reviewed: "This result has been reviewed already",
+      action_needed: "Say what was done: this result is not normal, and the patient has gone home",
     }[code]);
     this.name = "ReviewError";
   }
@@ -57,6 +62,8 @@ export interface ToReview {
   abnormal: boolean;
   /** When the lab released or verified it, whichever came first. */
   resultedAt: Date;
+  /** It replaces a result already sent, for this reason (gap 40). */
+  correctionReason: string | null;
   test: { code: string; name: string };
   patient: { id: string; name: string; opNumber: string | null };
   encounterId: string;
@@ -79,6 +86,7 @@ function unreviewed(tx: AppDb, mine: string | null, offset: number) {
       hasCritical: labResults.hasCritical,
       abnormal,
       resultedAt,
+      correctionReason: labResults.correctionReason,
       enteredBy: labResults.enteredBy,
       verifiedBy: labResults.verifiedBy,
       code: billableItems.code,
@@ -144,6 +152,7 @@ export async function resultsToReview(
     hasCritical: r.hasCritical,
     abnormal: r.abnormal,
     resultedAt: new Date(r.resultedAt),
+    correctionReason: r.correctionReason,
     test: { code: r.code, name: r.name },
     patient: { id: r.patientId, name: [r.givenName, r.middleNames, r.familyName].filter(Boolean).join(" "), opNumber: r.opNumber },
     encounterId: r.encounterId,
@@ -166,15 +175,19 @@ export async function resultsToReview(
 /**
  * Marks a released or verified result reviewed, once: it leaves every
  * results-to-review list. A sensitive one is reviewed only by someone who
- * may see it, through their break-glass grant if need be.
+ * may see it, through their break-glass grant if need be. What was done
+ * about it is asked for once the patient has gone home (the visit closed)
+ * and the result is not normal; a patient still here is seen about it
+ * (decided in the second walkthrough, 2026-12-03 and 04, gap 36).
  */
 export async function markReviewed(
   tx: AppDb,
   facilityId: string,
   resultId: string,
+  input: { action?: ReviewAction; note?: string },
   actor: PatientActor,
   at = new Date(),
-): Promise<{ resultId: string; reviewedBy: { membershipId: string; name: string }; reviewedAt: Date }> {
+): Promise<{ resultId: string; reviewedBy: { membershipId: string; name: string }; reviewedAt: Date; action: ReviewAction | null; note: string | null }> {
   const [result] = await tx
     .select({ id: labResults.id, status: labResults.status, specimenId: labResults.specimenId, enteredBy: labResults.enteredBy, verifiedBy: labResults.verifiedBy, orderId: specimens.orderId })
     .from(labResults)
@@ -191,9 +204,21 @@ export async function markReviewed(
     throw new ReviewError("not_found");
   if (result.status !== "released" && result.status !== "verified")
     throw new ReviewError("not_reviewable");
+  if (!input.action) {
+    const [state] = await tx
+      .select({ abnormal, visitOpen: sql<boolean>`${encounters.status} = 'open'` })
+      .from(labResults)
+      .innerJoin(encounters, eq(encounters.id, order.encounterId))
+      .where(eq(labResults.id, result.id))
+      .limit(1);
+    if (state.abnormal && !state.visitOpen)
+      throw new ReviewError("action_needed");
+  }
 
+  const action = input.action ?? null;
+  const note = input.note ?? null;
   try {
-    await tx.insert(labResultReviews).values({ facilityId, labResultId: result.id, reviewedBy: actor.membershipId, reviewedAt: at });
+    await tx.insert(labResultReviews).values({ facilityId, labResultId: result.id, reviewedBy: actor.membershipId, reviewedAt: at, action, note });
   }
   catch (err) {
     if (isUniqueViolation(err))
@@ -207,8 +232,8 @@ export async function markReviewed(
     entityType: "specimen",
     entityId: result.specimenId,
     summary: "Reviewed a result",
-    detail: { resultId: result.id },
+    detail: { resultId: result.id, ...(action ? { action } : {}) },
   });
   const [me] = await tx.select({ name: user.name }).from(memberships).innerJoin(user, eq(user.id, memberships.userId)).where(eq(memberships.id, actor.membershipId)).limit(1);
-  return { resultId: result.id, reviewedBy: { membershipId: actor.membershipId, name: me?.name ?? "" }, reviewedAt: at };
+  return { resultId: result.id, reviewedBy: { membershipId: actor.membershipId, name: me?.name ?? "" }, reviewedAt: at, action, note };
 }
