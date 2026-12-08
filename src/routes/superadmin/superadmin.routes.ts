@@ -15,6 +15,9 @@ import { rateLimits } from "@/middlewares/rate-limit";
 const tags = ["Superadmin"];
 const superadminOnly = [requireAuth, requireRole("superadmin")];
 
+/** A prefix's letters and digits, uppercase: how a typed number is matched against it. */
+const prefixCore = (prefix: string) => prefix.toUpperCase().replace(/[^A-Z0-9]/g, "");
+
 /** Matches the `number_series_prefix_shape` CHECK. */
 const prefixSchema = z.string().trim().regex(/^[A-Z0-9/-]{1,12}$/i, "Letters, digits, / or -, at most 12");
 
@@ -33,12 +36,19 @@ export const CreateFacilitySchema = z.object({
     inpatientPrefix: prefixSchema.default("IP"),
     nextOutpatientNumber: z.number().int().min(1).max(100_000_000).default(1),
     nextInpatientNumber: z.number().int().min(1).max(100_000_000).default(1),
+    /** The pre-printed numbers given on paper while the system is down, which the API never issues. */
+    paperNumberPrefix: prefixSchema.default("PO"),
   }).default({
     outpatientPrefix: "OP",
     inpatientPrefix: "IP",
     nextOutpatientNumber: 1,
     nextInpatientNumber: 1,
-  }),
+    paperNumberPrefix: "PO",
+  }).refine(
+    // Told apart however typed: a paper number is matched by its letters and digits alone.
+    n => ![n.outpatientPrefix, n.inpatientPrefix].some(p => prefixCore(p) === prefixCore(n.paperNumberPrefix)),
+    { message: "The paper numbers' prefix must differ from the OP and IP prefixes", path: ["paperNumberPrefix"] },
+  ),
   /** The first facility admin, who is emailed an invitation. */
   admin: z.object({
     name: personNameSchema,

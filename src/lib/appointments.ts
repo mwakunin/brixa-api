@@ -15,6 +15,7 @@ import { recordAudit } from "./audit";
 import { addDays, businessDate, businessTimeOfDay } from "./dates";
 import { isUniqueViolation, pgConstraintName } from "./db-errors";
 import { openEncounter } from "./encounters";
+import { refuseMarkedRecord } from "./patients";
 import { defaultTriagePoint, joinLocked, liveEntryOf, QueueError } from "./queues";
 import { patientColumns, patientOf } from "./worklist-patient";
 
@@ -200,6 +201,7 @@ export async function bookAppointment(tx: AppDb, facilityId: string, input: Book
     .limit(1);
   if (!patient)
     throw new AppointmentError("patient_not_found");
+  await refuseMarkedRecord(tx, input.patientId);
   await clinic(tx, input.servicePointId);
   if (input.clinicianId)
     await mustBeClinician(tx, input.clinicianId);

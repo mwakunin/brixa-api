@@ -203,6 +203,13 @@ export const facilities = pgTable("facilities", {
    * on the superadmin plane, since an unregistered one fails every message.
    */
   smsSenderId: text(),
+  /**
+   * The prefix of the pre-printed numbers given on paper while the system is
+   * down, PO0001 onwards (gap 52). The API never issues one: a patient
+   * registered on paper is entered with theirs, which becomes their OP number.
+   * Chosen at onboarding, unlike the facility's OP and IP prefixes.
+   */
+  paperNumberPrefix: text().default("PO").notNull(),
   createdAt: createdAt(),
 }, t => [
   // `suspended` is what stops a facility's requests; a status this table does
@@ -213,6 +220,7 @@ export const facilities = pgTable("facilities", {
   check("facilities_address_length", sql`${t.address} IS NULL OR char_length(${t.address}) BETWEEN 1 AND 200`),
   // An alphanumeric sender is at most 11 characters.
   check("facilities_sms_sender_id_shape", sql`${t.smsSenderId} IS NULL OR ${t.smsSenderId} ~ '^[A-Za-z0-9][A-Za-z0-9 ]{0,10}$'`),
+  check("facilities_paper_number_prefix_shape", sql`${t.paperNumberPrefix} ~ '^[A-Za-z0-9/-]{1,12}$'`),
 ]);
 
 /**
@@ -463,6 +471,9 @@ export const auditLog = pgTable("audit_log", {
     | "patient.break_glass"
     | "patient.record_locked"
     | "patient.record_unlocked"
+    | "patient.marked_same_person"
+    | "patient.same_person_undone"
+    | "patient.same_person_listed"
     | "break_glass.listed"
     | "break_glass.reviewed"
     | "membership.sensitive_access_changed"
@@ -910,6 +921,22 @@ export const patients = pgTable("patients", {
   recordLock: text().$type<"staff" | "relative" | "known_person">(),
   recordLockSetAt: timestamp({ withTimezone: true }),
   recordLockSetBy: uuid(),
+  /**
+   * Where they live, as they say it: a village, estate or landmark (gap 53 of
+   * the second staff walkthrough, 2026-12-07). One optional line, shown with
+   * each search result to tell apart patients with the same name; never searched.
+   */
+  residence: text(),
+  /**
+   * Registered twice (gap 42): this record is the same person as the one kept,
+   * the older of the two. Searches still find it, saying which record is kept;
+   * no new visit or booking starts on it. Always points at an unmarked record.
+   * Who marked it and when; undone with a reason, audited. Joining the two
+   * comes later.
+   */
+  sameAsPatientId: uuid(),
+  sameAsMarkedAt: timestamp({ withTimezone: true }),
+  sameAsMarkedBy: uuid(),
   registeredAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
   /** The membership that registered them. */
   registeredBy: uuid().notNull(),
@@ -940,6 +967,23 @@ export const patients = pgTable("patients", {
     sql`num_nonnulls(${t.recordLock}, ${t.recordLockSetAt}, ${t.recordLockSetBy}) IN (0, 3)`,
   ),
   oneOf("patients_record_lock_known", t.recordLock, ["staff", "relative", "known_person"]),
+  check("patients_residence_length", sql`${t.residence} IS NULL OR char_length(${t.residence}) BETWEEN 1 AND 100`),
+  foreignKey({
+    name: "patients_same_as_fk",
+    columns: [t.facilityId, t.sameAsPatientId],
+    foreignColumns: [t.facilityId, t.id],
+  }),
+  foreignKey({
+    name: "patients_same_as_marked_by_fk",
+    columns: [t.facilityId, t.sameAsMarkedBy],
+    foreignColumns: [memberships.facilityId, memberships.id],
+  }),
+  check(
+    "patients_same_as_recorded",
+    sql`num_nonnulls(${t.sameAsPatientId}, ${t.sameAsMarkedAt}, ${t.sameAsMarkedBy}) IN (0, 3)`,
+  ),
+  check("patients_same_as_another", sql`${t.sameAsPatientId} IS DISTINCT FROM ${t.id}`),
+  index("patients_same_as_index").on(t.sameAsPatientId).where(sql`${t.sameAsPatientId} IS NOT NULL`),
   index("patients_family_name_index").on(t.facilityId, sql`lower(${t.familyName})`),
   index("patients_phone_index").on(t.facilityId, t.phone),
   oneOf("patients_sex_known", t.sex, ["male", "female", "intersex"]),

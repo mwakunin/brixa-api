@@ -154,6 +154,21 @@ Decided 2026-11-04 with the product owner:
   - **Corrected in place, never deleted.** Each correction is audited with its fields' old and new values (`patient.contact_updated`), and each addition as `patient.contact_added`. The runtime role holds `SELECT`, `INSERT` and a column-level `UPDATE` on the contact's details; whose contact it is, who added it and when never change.
   - Next of kin for adults uses the same table when a facility asks for it.
 
+### 5.3 As built: what the second staff walkthrough asked of the front desk (2026-12-07)
+
+- **Where a patient lives** (`patients.residence`, gap 53): one optional line of at most 100 characters, as they say it (a village, estate or landmark), given at registration and corrected like the other details, each change audited with the old and new. It is never searched. Each search result and duplicate candidate carries it, with `dobIsEstimated`, so two patients with the same name and no phone or ID are told apart, and an estimated age reads "about".
+- **Numbers given on paper during a blackout** (gap 52): new patients registered on paper while the system is down take numbers from a pre-printed series, PO0001 onwards, and are entered afterwards with theirs (`paperNumber` at registration).
+  - **It is their OP number:** a `patient_numbers` row of kind `outpatient`, found by search like any other. None is issued, and the OP series does not move.
+  - **One spelling, accepted once.** Spaces, case and the prefix's punctuation do not matter, and the digits are padded as the facility's OP numbers are, so `po 12` is `PO0012`. Another patient's number is refused (`paper_number_taken`) by `patient_numbers`' unique number; anything else is not one (422).
+  - **The prefix** is `facilities.paper_number_prefix`, `PO` by default, chosen at onboarding like the OP and IP prefixes, and refused there when its letters and digits are an OP or IP prefix's. `GET /facility` says it.
+  - The API never issues one, and never adds one to a patient already registered.
+- **A patient registered twice** (gap 42): marked as the same person as another on day one; joining the two comes later, within the first month.
+  - **The older record is kept**, by registration, whichever the clerk starts from (`POST /patients/{id}/same-person`). The other carries `same_as_patient_id`, who marked it and when (all or none, `patients_same_as_recorded`), never itself.
+  - **A mark always points at an unmarked record.** A record already marked stands for the one it is marked to, and records marked as the same person as one now marked move along to the one kept, so a search leads straight there. Marks change one at a time at a facility (an advisory lock). Two records already marked to one another are refused (`already_same`).
+  - **Searches still find a marked record**, with `sameAs`: the kept record's id and number. So does its record. No new visit, emergency attendance or booking starts on it (`same_person`, naming the kept record); a visit already open carries on, and so does checking in to it.
+  - **Undone** with a reason (`POST /patients/{id}/same-person/undo`). Records that moved along to the kept one stay with it.
+  - **Who:** the roles that register patients mark and undo; the facility admin lists the marks, oldest first (`GET /patients/same-person`). All three are audited, the list as a read.
+
 ---
 
 ## 6. Issuing numbers
@@ -192,7 +207,7 @@ Rules and reasoning:
 - **Issued numbers are frozen text.** Never rebuild a number from the current prefix.
 - **Prefix changes apply going forward.** The counter keeps counting, so the numeric part never repeats within a series.
 - **Onboarding needs a start value.** A hospital moving from a paper register continues from its current number. Import legacy numbers as-is (free text), and set the counter above the highest legacy number so generated numbers cannot collide.
-- **Merging duplicate patients.** Set `merged_into_id` on the duplicate; never delete. The duplicate's numbers keep resolving by following the pointer, and numbers are never reused.
+- **Merging duplicate patients.** A record registered twice is first marked as the same person as the one kept (§5.3); joining the two, later, never deletes either. The duplicate's numbers keep resolving by following the pointer, and numbers are never reused.
 - **Sequential means guessable.** Never put a patient number in a URL or treat it as a secret. URLs use the UUID; the number is for humans and search. Access is protected by RLS, roles, and the audit log (including reads).
 - **Register the series at facility onboarding.** Create the OP and IP series when a facility is created, with the facility's chosen prefixes.
 

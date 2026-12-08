@@ -7,6 +7,7 @@ import { ONE_LINE } from "@/lib/validation";
 import { requireMembershipRole } from "@/middlewares/auth";
 import { VISIT_STAFF } from "@/routes/encounters/encounters.routes";
 import { facilityHeaders, keyReused, tenantResponses } from "@/routes/facility/facility.routes";
+import { SamePersonRefusalSchema } from "@/routes/patients/patients.routes";
 import { QUEUE_STAFF } from "@/routes/queues/queues.routes";
 
 /**
@@ -117,6 +118,14 @@ const refusals = {
   [HttpStatusCodes.CONFLICT]: jsonContent(RefusalSchema, "Not possible as things stand"),
 };
 
+/** Booking and opening a visit are refused on a record marked as the same person as another. */
+const startRefusals = {
+  [HttpStatusCodes.CONFLICT]: jsonContent(
+    z.union([SamePersonRefusalSchema, RefusalSchema]),
+    "Not possible as things stand; `same_person` names the record kept of a patient registered twice",
+  ),
+};
+
 export const bookAppointment = createRoute({
   tags,
   method: "post",
@@ -131,7 +140,7 @@ export const bookAppointment = createRoute({
   request: { headers: facilityHeaders, body: jsonContentRequired(BookBodySchema, "The booking") },
   responses: {
     [HttpStatusCodes.CREATED]: jsonContent(AppointmentSchema, "Booked"),
-    ...refusals,
+    ...startRefusals,
     [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(BookBodySchema), "Invalid booking"),
     ...tenantResponses,
   },
@@ -203,7 +212,7 @@ export const checkIn = createRoute({
       z.object({ appointment: AppointmentSchema, encounterId: z.uuid(), openedVisit: z.boolean() }),
       "Checked in",
     ),
-    ...refusals,
+    ...startRefusals,
     [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(CheckInBodySchema), "Invalid request"),
     ...tenantResponses,
   },

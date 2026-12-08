@@ -75,6 +75,8 @@ const FacilitySchema = MyFacilitySchema.extend({
   address: z.string().nullable(),
   /** The sender its SMS go out under; null for the platform account's default. */
   smsSenderId: z.string().nullable(),
+  /** The prefix of the pre-printed numbers given on paper while the system is down: PO0001 onwards. */
+  paperNumberPrefix: z.string(),
 });
 
 const UpdateBodySchema = z.strictObject({

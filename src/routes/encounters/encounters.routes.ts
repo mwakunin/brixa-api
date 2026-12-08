@@ -6,6 +6,7 @@ import { createErrorSchema } from "stoker/openapi/schemas";
 import { ONE_LINE } from "@/lib/validation";
 import { requireMembershipRole } from "@/middlewares/auth";
 import { facilityHeaders, tenantResponses } from "@/routes/facility/facility.routes";
+import { SamePersonRefusalSchema } from "@/routes/patients/patients.routes";
 
 /**
  * Visits and admissions. Front desk and clinical staff open and close them;
@@ -120,7 +121,10 @@ export const openEncounter = createRoute({
   responses: {
     [HttpStatusCodes.CREATED]: jsonContent(EncounterSchema, "Opened"),
     [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(OpenBodySchema), "Invalid request"),
-    ...refusals,
+    [HttpStatusCodes.CONFLICT]: jsonContent(
+      z.union([SamePersonRefusalSchema, RefusalSchema]),
+      "Not possible as things stand; `same_person` names the record kept of a patient registered twice",
+    ),
     ...tenantResponses,
   },
 });

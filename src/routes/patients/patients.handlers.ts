@@ -15,8 +15,11 @@ import type {
   AddContactRoute,
   AddIdentifierRoute,
   GetPatientRoute,
+  ListSamePersonRoute,
+  MarkSamePersonRoute,
   RegisterPatientRoute,
   SearchPatientsRoute,
+  UndoSamePersonRoute,
   UpdateContactRoute,
   UpdatePatientRoute,
 } from "./patients.routes";
@@ -40,6 +43,8 @@ function recordJson(r: PatientRecord) {
     age: ageInYears(r.dateOfBirth),
     dobIsEstimated: r.dobIsEstimated,
     phone: r.phone,
+    residence: r.residence,
+    sameAs: r.sameAs,
     noPhoneReason: r.noPhoneReason,
     noIdReason: r.noIdReason,
     unidentified: r.unidentified,
@@ -66,17 +71,27 @@ const RULES: Record<string, string> = {
   patients_phone_or_reason: "Give a phone number, or the reason there is none",
 };
 
+/** The field each refusal that is a validation issue is about. */
+const FIELD_OF: Partial<Record<patients.PatientError["code"], string>> = {
+  id_required: "noIdReason",
+  paper_number_invalid: "paperNumber",
+  same_record: "otherPatientId",
+};
+
 /** A refusal the route declares, or null to let the error through. */
 function refusal(c: Context<TenantBindings>, err: unknown) {
   if (err instanceof patients.PatientError) {
     if (err.code === "not_found")
       return c.json({ message: HttpStatusPhrases.NOT_FOUND }, HttpStatusCodes.NOT_FOUND);
-    if (err.code === "id_required") {
+    const field = FIELD_OF[err.code];
+    if (field) {
       return c.json({
         success: false as const,
-        error: { name: "ValidationError", issues: [{ code: "custom" as const, path: ["noIdReason"], message: err.message }] },
+        error: { name: "ValidationError", issues: [{ code: "custom" as const, path: [field], message: err.message }] },
       }, HttpStatusCodes.UNPROCESSABLE_ENTITY);
     }
+    if (err.code !== "possible_duplicate")
+      return c.json({ message: err.message, code: err.code }, HttpStatusCodes.CONFLICT);
     return c.json({
       code: "possible_duplicate" as const,
       message: err.message,
@@ -112,6 +127,8 @@ export const registerPatient: TenantRouteHandler<RegisterPatientRoute> = async (
       identifiers: body.identifiers,
       noIdReason: body.noIdReason ?? null,
       unidentified: body.unidentified,
+      residence: body.residence,
+      paperNumber: body.paperNumber,
       contacts: body.contacts.map(contact => contactInput(contact)),
       confirmNotDuplicate: body.confirmNotDuplicate,
     }, actorOf(c));
@@ -223,4 +240,48 @@ export const updateContact: TenantRouteHandler<UpdateContactRoute> = async (c) =
       return refused as never;
     throw err;
   }
+};
+
+export const markSamePerson: TenantRouteHandler<MarkSamePersonRoute> = async (c) => {
+  const { id } = c.req.valid("param");
+  const { otherPatientId } = c.req.valid("json");
+
+  try {
+    return c.json(await patients.markSamePerson(c.var.db, c.var.facility.id, id, otherPatientId, actorOf(c)), HttpStatusCodes.OK);
+  }
+  catch (err) {
+    const refused = refusal(c, err);
+    if (refused)
+      return refused as never;
+    throw err;
+  }
+};
+
+export const undoSamePerson: TenantRouteHandler<UndoSamePersonRoute> = async (c) => {
+  const { id } = c.req.valid("param");
+  const { reason } = c.req.valid("json");
+
+  try {
+    const record = await patients.undoSamePerson(c.var.db, c.var.facility.id, id, reason, actorOf(c));
+    return c.json(recordJson(record), HttpStatusCodes.OK);
+  }
+  catch (err) {
+    const refused = refusal(c, err);
+    if (refused)
+      return refused as never;
+    throw err;
+  }
+};
+
+export const listSamePerson: TenantRouteHandler<ListSamePersonRoute> = async (c) => {
+  const { offset } = c.req.valid("query");
+  const marks = await patients.listSamePerson(c.var.db, c.var.facility.id, actorOf(c), offset);
+  return c.json({
+    marks: marks.map(m => ({
+      patient: summaryJson(m.patient),
+      kept: summaryJson(m.kept),
+      markedAt: m.markedAt.toISOString(),
+      markedBy: m.markedBy,
+    })),
+  }, HttpStatusCodes.OK);
 };

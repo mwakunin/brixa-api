@@ -36,6 +36,7 @@ export const createFacility: AppRouteHandler<CreateFacilityRoute> = async (c) =>
           kephLevel: body.kephLevel,
           county: body.county ?? null,
           status: "active",
+          paperNumberPrefix: body.numbering.paperNumberPrefix.toUpperCase(),
         })
         .returning();
 

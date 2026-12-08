@@ -8,6 +8,7 @@ import type { PatientActor } from "@/lib/patients";
 import type { TenantBindings, TenantRouteHandler } from "@/lib/types";
 
 import * as encounters from "@/lib/encounters";
+import { SamePersonError } from "@/lib/patients";
 import { QueueError } from "@/lib/queues";
 import { queueRefusal } from "@/routes/queues/queues.handlers";
 
@@ -66,6 +67,8 @@ function refusal(c: Context<TenantBindings>, err: unknown) {
   const queued = queueRefusal(c, err);
   if (queued)
     return queued;
+  if (err instanceof SamePersonError)
+    return c.json({ message: err.message, code: err.code, keptPatient: err.kept }, HttpStatusCodes.CONFLICT);
   if (!(err instanceof encounters.EncounterError))
     return null;
   if (NOT_FOUND.has(err.code))

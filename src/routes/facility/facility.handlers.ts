@@ -29,6 +29,7 @@ async function facilityRow(tx: AppDb) {
       phone: facilities.phone,
       address: facilities.address,
       smsSenderId: facilities.smsSenderId,
+      paperNumberPrefix: facilities.paperNumberPrefix,
     })
     .from(facilities);
   return row;

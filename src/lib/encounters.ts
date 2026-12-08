@@ -15,6 +15,7 @@ import { hasStandingNotes } from "./notes";
 import { issueNumber } from "./number-series";
 import { hasStandingObservations } from "./observations";
 import { hasStandingOrders } from "./orders";
+import { refuseMarkedRecord } from "./patients";
 import { attendingOfEach, defaultFirstPoint, endLiveEntry, joinLocked, liveEntryOf, liveEntryOfEach } from "./queues";
 import { closedVisit } from "./visit-closed";
 import { bedOccupied, bedWithWard } from "./wards";
@@ -142,6 +143,7 @@ export async function openEncounter(
   at = new Date(),
 ): Promise<EncounterRow> {
   await patientExists(tx, input.patientId);
+  await refuseMarkedRecord(tx, input.patientId);
 
   let encounter: EncounterRow;
   try {
