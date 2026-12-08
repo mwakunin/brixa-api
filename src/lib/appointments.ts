@@ -14,7 +14,7 @@ import { queueReminder } from "./appointment-reminders";
 import { recordAudit } from "./audit";
 import { addDays, businessDate, businessTimeOfDay, startOfBusinessDay } from "./dates";
 import { isUniqueViolation, pgConstraintName } from "./db-errors";
-import { openEncounter } from "./encounters";
+import { lockOpenVisit, openEncounter } from "./encounters";
 import { refuseMarkedRecord } from "./patients";
 import { defaultTriagePoint, joinLocked, liveEntryOf, QueueError } from "./queues";
 import { patientColumns, patientOf } from "./worklist-patient";
@@ -130,14 +130,19 @@ function checkWhen(date: string, time: string | null, at: Date): void {
     throw new AppointmentError("too_far_ahead");
 }
 
-/** The encounter the patient is in now, newest first: a follow-up is booked during it. */
+/**
+ * The encounter the patient is in now, newest first: a follow-up is booked
+ * during it. Held as the booking will hold it, before the patient's lock,
+ * the order triage takes them in.
+ */
 async function openEncounterOf(tx: AppDb, patientId: string): Promise<string | null> {
   const [open] = await tx
     .select({ id: encounters.id })
     .from(encounters)
     .where(and(eq(encounters.patientId, patientId), eq(encounters.status, "open")))
     .orderBy(desc(encounters.startedAt))
-    .limit(1);
+    .limit(1)
+    .for("key share");
   return open?.id ?? null;
 }
 
@@ -201,6 +206,7 @@ export async function bookAppointment(tx: AppDb, facilityId: string, input: Book
     .limit(1);
   if (!patient)
     throw new AppointmentError("patient_not_found");
+  const bookedDuring = await openEncounterOf(tx, input.patientId);
   await refuseMarkedRecord(tx, input.patientId);
   await clinic(tx, input.servicePointId);
   if (input.clinicianId)
@@ -222,7 +228,7 @@ export async function bookAppointment(tx: AppDb, facilityId: string, input: Book
       scheduledTime: toColumn(input.time),
       bookedAt: at,
       bookedBy: actor.membershipId,
-      bookedDuring: await openEncounterOf(tx, input.patientId),
+      bookedDuring,
     }).returning();
   }
   catch (err) {
@@ -334,6 +340,8 @@ export async function checkIn(
     throw new AppointmentError("not_booked");
   if (current.scheduledOn !== businessDate(at))
     throw new AppointmentError("not_today");
+  // The patient's open visit first, the order triage takes them in.
+  await lockOpenVisit(tx, current.patientId);
   // Two of the patient's appointments checked in at once queue here, so the
   // second finds the visit the first opened rather than opening another. Not
   // FOR UPDATE, which would block every row inserted for the patient meanwhile.

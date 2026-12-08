@@ -151,9 +151,11 @@ export async function openEncounter(
   at = new Date(),
 ): Promise<EncounterRow> {
   await patientExists(tx, input.patientId);
+  // The open visit's lock before the patient's, the order triage takes them in.
+  const earlier = input.kind === "opd" ? await lockOpenVisit(tx, input.patientId) : undefined;
   await refuseMarkedRecord(tx, input.patientId);
-  if (input.kind === "opd")
-    await closeEarlierVisit(tx, facilityId, input.patientId, actor, at);
+  if (earlier && earlier.startedAt < startOfBusinessDay(businessDate(at)))
+    await closeByItself(tx, facilityId, earlier.id, new Date(), actor, "Closed by itself as the patient began a new visit: it was open from an earlier day");
 
   let encounter: EncounterRow;
   try {
@@ -315,20 +317,20 @@ export async function closeStaleVisit(tx: AppDb, facilityId: string, id: string)
 }
 
 /**
- * The patient's open outpatient visit from an earlier day, closed as a new
- * one begins (see `openEncounter`). `at`, when the new one was asked for,
- * says which day it begins; the closure is timed once the visit is locked, so
- * nothing done in it while this waited is backdated.
+ * The patient's open outpatient visit, locked before the patient is, the
+ * order triage takes them in (`openEncounter`, checking in a booking).
+ * `openEncounter` closes it when it is from an earlier day than the new one,
+ * timed once it is locked, so nothing done in it while this waited is
+ * backdated.
  */
-async function closeEarlierVisit(tx: AppDb, facilityId: string, patientId: string, actor: PatientActor, at: Date) {
+export async function lockOpenVisit(tx: AppDb, patientId: string): Promise<{ id: string; startedAt: Date } | undefined> {
   const [open] = await tx
     .select({ id: encounters.id, startedAt: encounters.startedAt })
     .from(encounters)
     .where(and(eq(encounters.patientId, patientId), eq(encounters.kind, "opd"), eq(encounters.status, "open")))
     .for("update")
     .limit(1);
-  if (open && open.startedAt < startOfBusinessDay(businessDate(at)))
-    await closeByItself(tx, facilityId, open.id, new Date(), actor, "Closed by itself as the patient began a new visit: it was open from an earlier day");
+  return open;
 }
 
 /**

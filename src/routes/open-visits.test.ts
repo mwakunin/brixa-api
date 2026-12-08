@@ -6,12 +6,13 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { Hospital, StaffMember } from "@/test/hospital";
 
 import db, { pool } from "@/db";
-import { auditLog, charges, encounters, orderItems, queueEntries } from "@/db/schema";
+import { auditLog, charges, encounters, orderItems, patients, queueEntries } from "@/db/schema";
 import { runAsFacility } from "@/db/tenant-transaction";
 import { SCHEDULED_JOBS } from "@/jobs/scheduled";
 import { closeStaleVisits } from "@/jobs/visits";
 import { loadDrugCatalogue } from "@/lib/drug-catalogue-load";
 import { loadIcd11 } from "@/lib/icd11-load";
+import { standingOf } from "@/lib/open-visits";
 import { addMembership, backendPid, resetDb, signedInUser, waitForBlockedBackend } from "@/test/helpers";
 import { call, hospital, TODAY } from "@/test/hospital";
 
@@ -145,6 +146,22 @@ describe("a patient who has gone", () => {
     expect((await diagnosedThenEnded("entered_in_error")).status).toBe(200);
   });
 
+  it("counts a diagnosis made before the call and confirmed or ended since as seeing the patient", async () => {
+    await loadIcd11(await readFile(path.resolve(import.meta.dirname, "../test/fixtures/icd11-mms-sample.txt"), "utf8"));
+    async function diagnosedThenCalled(since?: (diagnosisId: string) => Promise<Response>) {
+      const v = await visit({ queueAt: clinic });
+      const diagnosis = await (await call("POST", `/encounters/${v.encounterId}/diagnoses`, h.facility.id, doctor, { code: "1F40.Z", certainty: "provisional" })).json();
+      await call("POST", `/queue-entries/${v.entryId}/serve`, h.facility.id, doctor);
+      if (since)
+        expect((await since(diagnosis.id)).status).toBe(200);
+      return leftUnseen(v.encounterId, doctor);
+    }
+
+    expect(await code(await diagnosedThenCalled(id => call("POST", `/diagnoses/${id}/confirm`, h.facility.id, doctor)))).toEqual([409, "seen_already"]);
+    expect(await code(await diagnosedThenCalled(id => call("POST", `/diagnoses/${id}/end`, h.facility.id, doctor, { reason: "ruled_out" })))).toEqual([409, "seen_already"]);
+    expect((await diagnosedThenCalled()).status).toBe(200);
+  });
+
   it("leaves the visit open while money is owed on it, and says how much", async () => {
     const v = await visit();
     await owe(v.encounterId);
@@ -212,6 +229,16 @@ describe("the visits still open", () => {
 });
 
 describe("a visit closing by itself", () => {
+  it("reads the standing of more open visits than one statement may name", async () => {
+    const v = await visit();
+    const many = [...Array.from({ length: 33_000 }, () => crypto.randomUUID()), v.encounterId];
+
+    const standing = await runAsFacility(h.facility.id, tx => standingOf(tx, many));
+
+    expect(standing.size).toBe(1);
+    expect(standing.get(v.encounterId)).toMatchObject({ state: "waiting", owedCents: 0 });
+  });
+
   it("closes 24 hours after it opened with nothing left, marking a patient still waiting as having left", async () => {
     const old = await visit({ queueAt: clinic });
     const recent = await visit({ queueAt: clinic });
@@ -252,6 +279,56 @@ describe("a visit closing by itself", () => {
 });
 
 describe("a new visit", () => {
+  it.each([
+    ["a new visit opened", async (patientId: string) => () => call("POST", "/encounters", h.facility.id, frontDesk, { patientId, kind: "opd" })],
+    ["a booking checked in", async (patientId: string) => {
+      const booked = await call("POST", "/appointments", h.facility.id, frontDesk, { patientId, servicePointId: clinic, date: TODAY, smsReminders: false });
+      expect(booked.status).toBe(201);
+      const booking = await booked.json();
+      return () => call("POST", `/appointments/${booking.id}/check-in`, h.facility.id, frontDesk, {});
+    }],
+    ["a follow-up booked during it", async (patientId: string) => () =>
+      call("POST", "/appointments", h.facility.id, frontDesk, { patientId, servicePointId: clinic, date: TODAY, smsReminders: false })],
+  ])("takes the visit's lock before the patient's, as triage does, so the two never deadlock: %s", async (_, prepare) => {
+    const old = await visit();
+    await openedAgo(old.encounterId, 48);
+    const begin = await prepare(old.patientId);
+    let go!: () => void;
+    let ready!: () => void;
+    const mayGo = new Promise<void>((resolve) => {
+      go = resolve;
+    });
+    const started = new Promise<void>((resolve) => {
+      ready = resolve;
+    });
+    let holderPid = 0;
+    // Triage's order: the visit, then the patient (allergies).
+    const triage = runAsFacility(h.facility.id, async (tx) => {
+      try {
+        await tx.select({ id: encounters.id }).from(encounters).where(eq(encounters.id, old.encounterId)).for("update");
+        holderPid = await backendPid(tx);
+      }
+      finally {
+        ready();
+      }
+      await mayGo;
+      await tx.select({ id: patients.id }).from(patients).where(eq(patients.id, old.patientId)).for("update");
+    });
+    await started;
+
+    const opened = begin();
+    try {
+      expect(await waitForBlockedBackend(holderPid)).toBe(true);
+    }
+    finally {
+      go();
+    }
+
+    const [triaged] = await Promise.allSettled([triage]);
+    expect(triaged.status).toBe("fulfilled");
+    expect((await opened).status).toBeLessThan(300);
+  });
+
   it("closes the patient's open visit from an earlier day, whatever is left in it; one from today still blocks it", async () => {
     const old = await visit();
     const order = await orderTest(old.encounterId);

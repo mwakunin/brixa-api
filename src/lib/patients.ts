@@ -758,18 +758,25 @@ export class SamePersonError extends Error {
 
 /**
  * Refuses new work on a record marked as the same person as another. A visit
- * already open carries on. Read under a share lock: a mark being made is
- * waited for, and refuses this; one begun after waits for this to commit.
+ * already open carries on. Read under the patient's lock: a mark being made
+ * is waited for, and refuses this; one begun after waits for this to commit.
+ * A lock that waits for itself, so two bookings for one patient queue here
+ * rather than both reaching their reminders' answer and deadlocking there.
  */
 export async function refuseMarkedRecord(tx: AppDb, patientId: string): Promise<void> {
-  const [patient] = await tx.select({ sameAs: patients.sameAsPatientId }).from(patients).where(eq(patients.id, patientId)).for("share").limit(1);
+  const [patient] = await tx.select({ sameAs: patients.sameAsPatientId }).from(patients).where(eq(patients.id, patientId)).for("no key update").limit(1);
   if (patient?.sameAs)
     throw new SamePersonError(await keptRecord(tx, patient.sameAs));
 }
 
-/** Marks change one at a time at a facility, so each reads the marks the last one left. */
-async function lockMarks(tx: AppDb, facilityId: string) {
-  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`same_person:${facilityId}`}, 0))`);
+/**
+ * Marks change one at a time at a facility, so each reads the marks the last
+ * one left; the list reads them between changes (`shared`), so a record and
+ * the one kept agree.
+ */
+async function lockMarks(tx: AppDb, facilityId: string, shared = false) {
+  const key = sql`hashtextextended(${`same_person:${facilityId}`}, 0)`;
+  await tx.execute(shared ? sql`SELECT pg_advisory_xact_lock_shared(${key})` : sql`SELECT pg_advisory_xact_lock(${key})`);
 }
 
 /**
@@ -873,6 +880,7 @@ export const MARKS_PAGE = 50;
  * the administrator who will join them; audited as a read (rule 9).
  */
 export async function listSamePerson(tx: AppDb, facilityId: string, actor: PatientActor, offset = 0): Promise<SamePersonMark[]> {
+  await lockMarks(tx, facilityId, true);
   const rows = await tx
     .select({ id: patients.id, keptId: patients.sameAsPatientId, markedAt: patients.sameAsMarkedAt, markedBy: user.name })
     .from(patients)

@@ -7,7 +7,6 @@ import type { LiveEntry } from "./queues";
 
 import { recordAudit } from "./audit";
 import { moneyDueSql } from "./cashier";
-import { liveEntryOfEach } from "./queues";
 
 /**
  * Where an open outpatient visit stands (gap 44, decided 2026-12-08): the
@@ -58,16 +57,28 @@ interface StandingRow extends Record<string, unknown> {
   seen_at: Date | string | null;
   waiting_fee_cents: string;
   due_cents: string;
+  /** The live queue entry, built as JSON, so its instants are text. */
+  live: { entryId: string; servicePointId: string; servicePointName: string; status: LiveEntry["status"]; joinedAt: string; servingAt: string | null } | null;
 }
+
+/** Visits read in one statement: each is named twice, far below Postgres's 65,535 parameters. */
+const STANDING_BATCH = 1000;
 
 /**
  * Where each of these open visits stands, read under whatever locks the
- * caller holds. What is due and the fee taken off it are read in one
- * statement, so they agree.
+ * caller holds, a thousand at a time. A visit's queue, work, fee and what is
+ * due are read in one statement, so they agree.
  */
 export async function standingOf(tx: AppDb, encounterIds: string[]): Promise<Map<string, VisitStanding>> {
-  if (encounterIds.length === 0)
-    return new Map();
+  const standing = new Map<string, VisitStanding>();
+  for (let i = 0; i < encounterIds.length; i += STANDING_BATCH) {
+    for (const [id, s] of await standingOfBatch(tx, encounterIds.slice(i, i + STANDING_BATCH)))
+      standing.set(id, s);
+  }
+  return standing;
+}
+
+async function standingOfBatch(tx: AppDb, encounterIds: string[]): Promise<Map<string, VisitStanding>> {
   const { rows } = await tx.execute<StandingRow>(sql`
     SELECT e.id,
       count(i.id) FILTER (WHERE i.lab_test_id IS NOT NULL AND i.status = 'ordered') AS tests_to_collect,
@@ -87,7 +98,12 @@ export async function standingOf(tx: AppDb, encounterIds: string[]): Promise<Map
             JOIN invoice_lines il ON il.id = ca.invoice_line_id
             JOIN invoices v ON v.id = il.invoice_id
             WHERE ca.charge_id = c.id AND v.status <> 'void')) AS waiting_fee_cents,
-      coalesce(due.cents, 0) AS due_cents
+      coalesce(due.cents, 0) AS due_cents,
+      (SELECT json_build_object('entryId', q.id, 'servicePointId', q.service_point_id, 'servicePointName', sp.name,
+          'status', q.status, 'joinedAt', q.joined_at, 'servingAt', q.serving_at)
+        FROM queue_entries q JOIN service_points sp ON sp.id = q.service_point_id
+        WHERE q.encounter_id = e.id AND q.status IN ('waiting', 'serving')
+        LIMIT 1) AS live
     FROM encounters e
     LEFT JOIN (${moneyDueSql(encounterIds)}) due ON due.encounter_id = e.id
     LEFT JOIN orders o ON o.encounter_id = e.id
@@ -95,8 +111,6 @@ export async function standingOf(tx: AppDb, encounterIds: string[]): Promise<Map
     WHERE e.id IN (${sql.join(encounterIds.map(id => sql`${id}::uuid`), sql`, `)})
     GROUP BY e.id, due.cents
   `);
-  const live = await liveEntryOfEach(tx, encounterIds);
-
   return new Map(rows.map((r) => {
     const unfinished = {
       testsToCollect: Number(r.tests_to_collect),
@@ -104,7 +118,7 @@ export async function standingOf(tx: AppDb, encounterIds: string[]): Promise<Map
       medicinesToGive: Number(r.medicines_to_give),
       servicesToDo: Number(r.services_to_do),
     };
-    const queue = live.get(r.id) ?? null;
+    const queue = r.live && { ...r.live, joinedAt: new Date(r.live.joinedAt), servingAt: r.live.servingAt === null ? null : new Date(r.live.servingAt) };
     const owedCents = Math.max(Number(r.due_cents) - Number(r.waiting_fee_cents), 0);
     const state: VisitState = queue?.status === "serving" || owedCents > 0 || Object.values(unfinished).some(n => n > 0)
       ? "unfinished"

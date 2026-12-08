@@ -1,15 +1,17 @@
 import { and, eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 
+import type { AppDb } from "@/db";
 import type { MembershipRole } from "@/lib/types";
 
 import app from "@/app";
 import db from "@/db";
 import { auditLog, memberships } from "@/db/schema";
 import { runAsFacility } from "@/db/tenant-transaction";
+import { setSmsReminders } from "@/lib/appointments";
 import { addDays, businessDate, dateOfBirthForAge } from "@/lib/dates";
 import { registerSeries } from "@/lib/number-series";
-import { addIdentifier, markSamePerson } from "@/lib/patients";
+import { addIdentifier, markSamePerson, refuseMarkedRecord } from "@/lib/patients";
 import { backendPid, facilityHeaders, makeFacility, nextIp, resetDb, signedInUserAt, waitForBlockedBackend } from "@/test/helpers";
 
 type Person = Awaited<ReturnType<typeof signedInUserAt>>;
@@ -747,6 +749,78 @@ describe("a patient registered twice", () => {
     expect(refused.status).toBe(409);
     expect(await refused.json()).toMatchObject({ code: "same_person", keptPatient: { id: older } });
     expect((await (await call("GET", `/encounters/${visit.id}`, facility.id, clerk)).json()).status).toBe("open");
+  });
+
+  /** Runs `first` in a transaction that waits, once it has run, until `go` is called; then `then`. */
+  function held(first: (tx: AppDb) => Promise<unknown>, then: (tx: AppDb) => Promise<unknown> = async () => {}) {
+    let go!: () => void;
+    let ready!: () => void;
+    const mayGo = new Promise<void>((resolve) => {
+      go = resolve;
+    });
+    const started = new Promise<void>((resolve) => {
+      ready = resolve;
+    });
+    let pid = 0;
+    const done = runAsFacility(facility.id, async (tx) => {
+      try {
+        await first(tx);
+        pid = await backendPid(tx);
+      }
+      finally {
+        ready();
+      }
+      await mayGo;
+      await then(tx);
+    });
+    return { started, done, go, pid: () => pid };
+  }
+
+  async function clerkActor() {
+    const [membership] = await db.select({ id: memberships.id }).from(memberships).where(and(eq(memberships.userId, clerk.id), eq(memberships.facilityId, facility.id)));
+    return { userId: clerk.id, membershipId: membership.id };
+  }
+
+  it("books two of a patient's appointments at once one after the other, never deadlocked", async () => {
+    const patient = await registered("Amina");
+    const gopd = (await (await call("POST", "/service-points", facility.id, admin, { name: "General OPD", kind: "consultation" })).json()).id;
+    const actor = await clerkActor();
+    // A first booking, held between its mark check and its reminders' answer.
+    const first = held(tx => refuseMarkedRecord(tx, patient), tx => setSmsReminders(tx, facility.id, patient, false, actor));
+    await first.started;
+
+    const second = call("POST", "/appointments", facility.id, clerk, { patientId: patient, servicePointId: gopd, date: businessDate(), smsReminders: false });
+    try {
+      expect(await waitForBlockedBackend(first.pid())).toBe(true);
+    }
+    finally {
+      first.go();
+    }
+
+    const [booked] = await Promise.allSettled([first.done]);
+    expect(booked.status).toBe("fulfilled");
+    expect((await second).status).toBe(201);
+  });
+
+  it("lists the marks once a mark being made is made, so a record and the one kept never disagree", async () => {
+    const older = await registered("Amina");
+    const newer = await registered("Aminah");
+    const actor = await clerkActor();
+    const marking = held(tx => markSamePerson(tx, facility.id, newer, older, actor));
+    await marking.started;
+
+    const listed = call("GET", "/patients/same-person", facility.id, admin);
+    try {
+      expect(await waitForBlockedBackend(marking.pid())).toBe(true);
+    }
+    finally {
+      marking.go();
+      await marking.done;
+    }
+
+    expect((await (await listed).json()).marks).toEqual([
+      expect.objectContaining({ patient: expect.objectContaining({ id: newer }), kept: expect.objectContaining({ id: older }) }),
+    ]);
   });
 
   it("waits for a mark being made, so a visit asked for meanwhile is refused", async () => {
