@@ -68,6 +68,12 @@ export const printedContentSchema = z.object({
   /** Right-aligned under the table: subtotal, paid, balance. */
   totals: z.array(lineSchema).max(10).default([]),
   notes: z.array(z.string().max(NOTE_LENGTH)).max(MAX_NOTES).default([]),
+  /**
+   * Lines left blank, to sign or fill in by hand, each over its label: a
+   * patient's signature on a refund (gap 49). Absent from documents issued
+   * before (2026-12-08), since stored content is not parsed again.
+   */
+  blanks: z.array(label).max(6).optional(),
 });
 
 export type PrintedContent = z.input<typeof printedContentSchema>;

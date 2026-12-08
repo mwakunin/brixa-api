@@ -396,6 +396,7 @@ export const auditLog = pgTable("audit_log", {
     | "allocation.reversed"
     | "account.viewed"
     | "payment.viewed"
+    | "payment.searched"
     | "refund.requested"
     | "refund.approved"
     | "refund.rejected"

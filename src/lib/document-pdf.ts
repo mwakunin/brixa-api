@@ -1,4 +1,4 @@
-import type { Content, TDocumentDefinitions } from "pdfmake/interfaces";
+import type { Column, Content, TDocumentDefinitions } from "pdfmake/interfaces";
 
 import type { documents } from "@/db/schema";
 
@@ -21,6 +21,8 @@ type IssuedDocument = typeof documents.$inferSelect;
 
 const QR_SIZE = 64;
 const MARGIN = 40;
+/** A blank line's width: two fit across an A4 page between the margins. */
+const BLANK_WIDTH = 220;
 
 const styles = {
   issuer: { fontSize: 16, bold: true },
@@ -85,6 +87,24 @@ function totalsBlock(totals: DocumentContent["totals"]): Content[] {
   }];
 }
 
+/** Lines to sign or write on, two to a row, each over its label, kept whole on one page. */
+function blanksBlock(blanks: DocumentContent["blanks"]): Content[] {
+  if (!blanks?.length)
+    return [];
+
+  const blank = (label: string): Column => ({
+    width: BLANK_WIDTH,
+    stack: [
+      { canvas: [{ type: "line", x1: 0, y1: 0, x2: BLANK_WIDTH, y2: 0, lineWidth: 0.5 }], margin: [0, 32, 0, 4] },
+      { text: label, style: "label" },
+    ],
+  });
+  const rows: Content[] = [];
+  for (let i = 0; i < blanks.length; i += 2)
+    rows.push({ columns: blanks.slice(i, i + 2).map(blank), columnGap: 32 });
+  return [{ stack: rows, unbreakable: true, margin: [0, 4, 0, 12] }];
+}
+
 function voidBlock(doc: IssuedDocument): Content[] {
   if (!doc.voidedAt)
     return [];
@@ -140,6 +160,7 @@ export function documentDefinition(doc: IssuedDocument): TDocumentDefinitions {
       ...tableBlock(content.table),
       ...totalsBlock(content.totals),
       ...content.notes.map((note): Content => ({ text: note, style: "muted", margin: [0, 0, 0, 4] })),
+      ...blanksBlock(content.blanks),
       ...voidBlock(doc),
     ],
     footer: footerFor(verificationUrl(doc.verificationCode)),

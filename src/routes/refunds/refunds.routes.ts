@@ -33,18 +33,23 @@ const RefundSchema = z.object({
   paymentId: z.uuid(),
   /** The receipt of the payment it returns. */
   receiptNumber: z.string(),
+  /** The patient refunded, with their outpatient number; none on a payer's account. */
+  patient: z.object({ id: z.uuid(), name: z.string(), opNumber: z.string().nullable() }).nullable(),
   /** Its own document (to print, `/documents/{id}/pdf`) and number, once paid out. */
   documentId: z.uuid().nullable(),
   number: z.string().nullable(),
   amountCents: z.number().int(),
   reason: z.string(),
   status: StatusSchema,
-  /** Memberships. */
+  /** Memberships, with their people's names. */
   requestedBy: z.uuid(),
+  requestedByName: z.string().nullable(),
   requestedAt: z.string(),
   decidedBy: z.uuid().nullable(),
+  decidedByName: z.string().nullable(),
   decidedAt: z.string().nullable(),
   paidBy: z.uuid().nullable(),
+  paidByName: z.string().nullable(),
   paidAt: z.string().nullable(),
   method: MethodSchema.nullable(),
   reference: z.string().nullable(),

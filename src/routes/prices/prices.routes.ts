@@ -68,7 +68,12 @@ const ChangeSchema = z.object({
   status: z.enum(STATUSES),
   effectiveFrom: z.string(),
   reason: z.string(),
+  /** Memberships, with their people's names. */
+  requestedBy: z.uuid(),
+  requestedByName: z.string().nullable(),
   requestedAt: z.string(),
+  decidedBy: z.uuid().nullable(),
+  decidedByName: z.string().nullable(),
   decidedAt: z.string().nullable(),
   lines: z.array(z.object({ billableItemId: z.uuid(), code: z.string(), name: z.string(), unitPriceCents: z.number().int() })),
 });

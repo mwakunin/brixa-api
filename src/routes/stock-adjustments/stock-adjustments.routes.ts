@@ -30,7 +30,12 @@ const AdjustmentSchema = z.object({
   kind: z.enum(KINDS),
   reason: z.string(),
   status: z.enum(STATUSES),
+  /** Memberships, with their people's names. */
+  requestedBy: z.uuid(),
+  requestedByName: z.string().nullable(),
   requestedAt: z.string(),
+  decidedBy: z.uuid().nullable(),
+  decidedByName: z.string().nullable(),
   decidedAt: z.string().nullable(),
   /** Signed, at the batches' cost: below zero a loss. */
   valueCents: z.number(),

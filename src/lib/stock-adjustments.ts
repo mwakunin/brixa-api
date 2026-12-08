@@ -10,6 +10,7 @@ import type { PatientActor } from "./patients";
 import { recordAudit } from "./audit";
 import { businessDate } from "./dates";
 import { mayGiveControlled } from "./dispensing";
+import { memberNames, nameIn } from "./member-names";
 import { lockBatches } from "./stock-levels";
 
 /**
@@ -226,7 +227,12 @@ export interface ShownStockAdjustment {
   kind: StockAdjustmentKind;
   reason: string;
   status: StockAdjustmentStatus;
+  /** Memberships, each with their person's name (gap 32). */
+  requestedBy: string;
+  requestedByName: string | null;
   requestedAt: Date;
+  decidedBy: string | null;
+  decidedByName: string | null;
   decidedAt: Date | null;
   /** Signed: below zero a loss, at the batches' cost. */
   valueCents: number;
@@ -251,9 +257,24 @@ export async function listStockAdjustments(tx: AppDb, filter: { status?: StockAd
     .where(inArray(stockAdjustmentLines.adjustmentId, adjustments.map(a => a.id)))
     .orderBy(asc(billableItems.code));
   const linesOf = Map.groupBy(lines, l => l.adjustmentId);
+  const names = await memberNames(tx, adjustments.flatMap(a => [a.requestedBy, a.decidedBy]));
   return adjustments.map((a) => {
     const own = (linesOf.get(a.id) ?? []).map(({ adjustmentId: _, ...l }) => l);
-    return { id: a.id, storeId: a.storeId, kind: a.kind, reason: a.reason, status: a.status, requestedAt: a.requestedAt, decidedAt: a.decidedAt, valueCents: own.reduce((sum, l) => sum + l.valueCents, 0), lines: own };
+    return {
+      id: a.id,
+      storeId: a.storeId,
+      kind: a.kind,
+      reason: a.reason,
+      status: a.status,
+      requestedBy: a.requestedBy,
+      requestedByName: nameIn(names, a.requestedBy),
+      requestedAt: a.requestedAt,
+      decidedBy: a.decidedBy,
+      decidedByName: nameIn(names, a.decidedBy),
+      decidedAt: a.decidedAt,
+      valueCents: own.reduce((sum, l) => sum + l.valueCents, 0),
+      lines: own,
+    };
   });
 }
 

@@ -9,6 +9,7 @@ import { runAsFacility } from "@/db/tenant-transaction";
 import { approveAdjustment, requestAdjustment } from "@/lib/adjustments";
 import { allocate } from "@/lib/allocations";
 import { finaliseInvoice } from "@/lib/billing";
+import { addDays } from "@/lib/dates";
 import { FIELD_LENGTH } from "@/lib/document-content";
 import { admitPatient, dischargePatient } from "@/lib/encounters";
 import { billsPaidFor, recordPayment } from "@/lib/payments";
@@ -92,6 +93,10 @@ describe("cashier shifts", () => {
     expect((await call("GET", `/cashier-shifts/${shift.id}`, h.facility.id, h.cashier)).status).toBe(404);
     expect((await call("GET", `/cashier-shifts/${shift.id}`, h.facility.id, h.auditor)).status).toBe(200);
     expect((await call("GET", "/cashier-shifts", h.facility.id, h.cashier)).status).toBe(403);
+    // Finance's list names each shift's cashier (gap 32).
+    await db.update(user).set({ name: "Baraka Mwangi" }).where(eq(user.id, h.finance.id));
+    expect((await (await call("GET", "/cashier-shifts", h.facility.id, h.auditor)).json()).shifts).toMatchObject([{ id: shift.id, cashierName: "Baraka Mwangi" }]);
+    expect(await (await call("GET", `/cashier-shifts/${shift.id}`, h.facility.id, h.auditor)).json()).toMatchObject({ cashierName: "Baraka Mwangi" });
   });
 });
 
@@ -363,6 +368,76 @@ describe("payments", () => {
     const [look] = await db.select().from(auditLog).where(eq(auditLog.action, "payment.viewed"));
     expect(look).toMatchObject({ actorId: h.auditor.id, entityId: payment.id });
     expect((await call("POST", `/payments/${payment.id}/reverse`, elsewhere.facility.id, elsewhere.finance, { reason: "Test" })).status).toBe(404);
+  });
+});
+
+describe("finding a payment (gap 35)", () => {
+  beforeEach(async () => {
+    await openShift();
+    await db.update(user).set({ name: "Akinyi Otieno" }).where(eq(user.id, h.cashier.id));
+  });
+
+  const find = (query: string, as: Person = h.cashier) => call("GET", `/payments?${query}`, h.facility.id, as);
+  const found = async (query: string) => (await (await find(query)).json()).payments as { id: string }[];
+  const opNumberOf = async (patientId: string) =>
+    (await (await call("GET", `/patients/${patientId}`, h.facility.id, h.nurse)).json()).numbers[0].number as string;
+
+  it("by its receipt number, its reference, or the patient's number, newest first, naming the patient and who took it", async () => {
+    const { patientId } = await billed();
+    const cash = await (await pay({ patientId, method: "cash", amountCents: 60_000 })).json();
+    const card = await (await pay({ patientId, method: "card", amountCents: 20_000, reference: "AUTH 1234" })).json();
+    const other = await (await pay({ patientId: await h.patient(), method: "cash", amountCents: 1_000 })).json();
+    const opNumber = await opNumberOf(patientId);
+
+    const byReceipt = await find(`q=${encodeURIComponent(` ${cash.receiptNumber.toLowerCase()} `)}`);
+    expect(byReceipt.status).toBe(200);
+    expect((await byReceipt.json()).payments).toEqual([{
+      id: cash.id,
+      receiptNumber: cash.receiptNumber,
+      documentId: cash.documentId,
+      method: "cash",
+      amountCents: 60_000,
+      reference: null,
+      receivedAt: cash.receivedAt,
+      receivedBy: h.cashier.actor.membershipId,
+      receivedByName: "Akinyi Otieno",
+      encounterId: null,
+      patient: { id: patientId, name: "Test Patient", opNumber },
+      reversedAt: null,
+    }]);
+    // The M-Pesa code is a payment's reference, as a card slip's is.
+    expect((await found("q=auth%201234")).map(p => p.id)).toEqual([card.id]);
+    expect((await found(`q=${opNumber.toLowerCase()}`)).map(p => p.id)).toEqual([card.id, cash.id]);
+    expect((await found(`q=${opNumber}`)).map(p => p.id)).not.toContain(other.id);
+
+    const [entry] = await db.select().from(auditLog).where(eq(auditLog.action, "payment.searched"));
+    expect(entry).toMatchObject({ actorId: h.cashier.id, entityType: "payment", detail: { query: cash.receiptNumber.toLowerCase(), on: null, results: 1 } });
+  });
+
+  it("by the patient's names only with the day it was paid, and marks one reversed", async () => {
+    const { patientId } = await billed();
+    const cash = await (await pay({ patientId, method: "cash", amountCents: 60_000 })).json();
+    await call("POST", `/payments/${cash.id}/reverse`, h.facility.id, h.finance, { reason: "Wrong patient" });
+
+    expect(await found("q=test%20pat")).toEqual([]);
+    expect(await found(`q=test%20pat&on=${TODAY}`)).toMatchObject([{ id: cash.id, reversedAt: expect.any(String) }]);
+    expect(await found(`q=test%20pat&on=${addDays(TODAY, -1)}`)).toEqual([]);
+    // The day narrows a number too.
+    expect(await found(`q=${cash.receiptNumber}&on=${addDays(TODAY, -1)}`)).toEqual([]);
+  });
+
+  it("is kept to those who read receipts, and refuses a search too short or a day that is not one", async () => {
+    expect((await find("q=RCT-1", h.nurse)).status).toBe(403);
+    expect((await find("q=RCT-1", h.auditor)).status).toBe(200);
+    expect((await find("q=R")).status).toBe(422);
+    expect((await find("q=Test&on=yesterday")).status).toBe(422);
+  });
+
+  it("opened, names the patient and who took it", async () => {
+    const { patientId } = await billed();
+    const cash = await (await pay({ patientId, method: "cash", amountCents: 1_000 })).json();
+    expect(cash).toMatchObject({ receivedByName: "Akinyi Otieno", patient: { id: patientId, name: "Test Patient", opNumber: await opNumberOf(patientId) } });
+    expect(await (await call("GET", `/payments/${cash.id}`, h.facility.id, h.auditor)).json()).toMatchObject({ receivedByName: "Akinyi Otieno" });
   });
 });
 

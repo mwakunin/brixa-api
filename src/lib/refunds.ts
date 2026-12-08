@@ -1,9 +1,9 @@
-import { and, desc, eq, isNull } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import type { AppDb } from "@/db";
 
-import { accounts, cashierShifts, documents, payments, refunds } from "@/db/schema";
+import { accounts, cashierShifts, documents, patientNumbers, patients, payments, refunds } from "@/db/schema";
 
 import type { PrintedContent } from "./document-content";
 import type { PatientActor } from "./patients";
@@ -12,6 +12,7 @@ import { unallocatedCents } from "./allocations";
 import { recordAudit } from "./audit";
 import { billedFields } from "./billing";
 import { issueDocument, voidDocument } from "./documents";
+import { memberNames, nameIn } from "./member-names";
 import { formatKes } from "./money";
 
 /**
@@ -187,8 +188,9 @@ export async function withdrawRefund(tx: AppDb, facilityId: string, id: string, 
   });
 }
 
-/** What a refund prints, frozen when it is paid out (rule 7). */
-async function printedRefund(tx: AppDb, refund: RefundRow, payout: { method: RefundMethod; reference: string | null }): Promise<PrintedContent> {
+/** What a refund prints, frozen when it is paid out (rule 7): who approved it, who paid it out, and a line for the patient to sign. */
+async function printedRefund(tx: AppDb, refund: RefundRow, payout: { method: RefundMethod; reference: string | null }, paidBy: string): Promise<PrintedContent> {
+  const names = await memberNames(tx, [refund.decidedBy, paidBy]);
   const [account] = await tx.select({ patientId: accounts.patientId }).from(accounts).where(eq(accounts.id, refund.accountId)).limit(1);
   const [receipt] = await tx
     .select({ number: documents.number })
@@ -203,10 +205,15 @@ async function printedRefund(tx: AppDb, refund: RefundRow, payout: { method: Ref
       ...(await billedFields(tx, refund.accountId, account.patientId!)).map(f => f.label === "Bill to" ? { label: "Paid to", value: f.value } : f),
       { label: "Refund of", value: `Receipt ${receipt.number}` },
       { label: "Reason", value: refund.reason },
-      { label: "Paid by", value: METHODS[payout.method] },
+      // "Method", as the receipt's "Paid by" would read as the person below.
+      { label: "Method", value: METHODS[payout.method] },
       ...(payout.reference ? [{ label: "Reference", value: payout.reference }] : []),
+      { label: "Approved by", value: nameIn(names, refund.decidedBy) ?? "" },
+      { label: "Paid out by", value: nameIn(names, paidBy) ?? "" },
     ],
     totals: [{ label: "Amount refunded", value: formatKes(refund.amountCents) }],
+    // The patient signs for the money (gap 49).
+    blanks: ["Patient's signature"],
   };
 }
 
@@ -248,7 +255,7 @@ export async function payRefund(
   const document = await issueDocument(tx, {
     facilityId,
     kind: "refund",
-    content: await printedRefund(tx, refund, { method: input.method, reference }),
+    content: await printedRefund(tx, refund, { method: input.method, reference }, actor.membershipId),
     issuedBy: actor,
     at,
   });
@@ -309,17 +316,23 @@ export interface ListedRefund {
   paymentId: string;
   /** The receipt of the payment refunded. */
   receiptNumber: string;
+  /** The patient refunded, with their outpatient number; none on a payer's account. */
+  patient: { id: string; name: string; opNumber: string | null } | null;
   /** The refund's own document and number, once paid out. */
   documentId: string | null;
   number: string | null;
   amountCents: number;
   reason: string;
   status: RefundStatus;
+  /** Memberships, each with their person's name (gap 32). */
   requestedBy: string;
+  requestedByName: string | null;
   requestedAt: Date;
   decidedBy: string | null;
+  decidedByName: string | null;
   decidedAt: Date | null;
   paidBy: string | null;
+  paidByName: string | null;
   paidAt: Date | null;
   method: RefundMethod | null;
   reference: string | null;
@@ -329,15 +342,19 @@ export interface ListedRefund {
 
 /**
  * Refunds, newest first: the approver's queue at `pending`; with `toPay`, the
- * cashier's (approved, not paid out, not reversed). Names no patient.
+ * cashier's (approved, not paid out, not reversed). Each names the patient
+ * and who asked, decided and paid it out (gap 32).
  */
 export async function listRefunds(tx: AppDb, filter: { status?: RefundStatus; toPay?: boolean; id?: string } = {}): Promise<ListedRefund[]> {
   const receipt = alias(documents, "receipt");
-  return tx
+  const rows = await tx
     .select({
       id: refunds.id,
       paymentId: refunds.paymentId,
       receiptNumber: receipt.number,
+      patientId: patients.id,
+      patientName: sql<string>`concat_ws(' ', ${patients.givenName}, ${patients.middleNames}, ${patients.familyName})`,
+      opNumber: patientNumbers.number,
       documentId: refunds.documentId,
       number: documents.number,
       amountCents: refunds.amountCents,
@@ -357,6 +374,9 @@ export async function listRefunds(tx: AppDb, filter: { status?: RefundStatus; to
     .from(refunds)
     .innerJoin(payments, eq(payments.id, refunds.paymentId))
     .innerJoin(receipt, eq(receipt.id, payments.documentId))
+    .innerJoin(accounts, eq(accounts.id, refunds.accountId))
+    .leftJoin(patients, eq(patients.id, accounts.patientId))
+    .leftJoin(patientNumbers, and(eq(patientNumbers.patientId, patients.id), eq(patientNumbers.kind, "outpatient")))
     .leftJoin(documents, eq(documents.id, refunds.documentId))
     .where(and(
       filter.status ? eq(refunds.status, filter.status) : undefined,
@@ -365,4 +385,12 @@ export async function listRefunds(tx: AppDb, filter: { status?: RefundStatus; to
     ))
     .orderBy(desc(refunds.requestedAt), desc(refunds.id))
     .limit(100);
+  const names = await memberNames(tx, rows.flatMap(r => [r.requestedBy, r.decidedBy, r.paidBy]));
+  return rows.map(({ patientId, patientName, opNumber, ...row }) => ({
+    ...row,
+    patient: patientId ? { id: patientId, name: patientName, opNumber } : null,
+    requestedByName: nameIn(names, row.requestedBy),
+    decidedByName: nameIn(names, row.decidedBy),
+    paidByName: nameIn(names, row.paidBy),
+  }));
 }

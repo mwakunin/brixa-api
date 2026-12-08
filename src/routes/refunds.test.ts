@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { Hospital, Person } from "@/test/hospital";
 
 import db, { pool } from "@/db";
-import { auditLog, documents, refunds } from "@/db/schema";
+import { auditLog, documents, refunds, user } from "@/db/schema";
 import { runAsFacility } from "@/db/tenant-transaction";
 import { allocate } from "@/lib/allocations";
 import { recordPayment } from "@/lib/payments";
@@ -74,6 +74,8 @@ async function billed(patientId: string) {
 describe("refunds", () => {
   it("are asked for, approved by finance, paid out from the drawer, and numbered then", async () => {
     const credit = await deposit();
+    await db.update(user).set({ name: "Baraka Mwangi" }).where(eq(user.id, h.finance.id));
+    await db.update(user).set({ name: "Akinyi Otieno" }).where(eq(user.id, h.cashier.id));
 
     const asked = await ask(credit.id);
     expect(asked.status).toBe(201);
@@ -101,9 +103,13 @@ describe("refunds", () => {
         { label: "Paid to", value: "Test Patient" },
         { label: "Refund of", value: `Receipt RCT-${year()}-000001` },
         { label: "Reason", value: "Cover came through" },
-        { label: "Paid by", value: "Cash" },
+        { label: "Method", value: "Cash" },
+        { label: "Approved by", value: "Baraka Mwangi" },
+        { label: "Paid out by", value: "Akinyi Otieno" },
       ]),
       totals: [{ label: "Amount refunded", value: "KES 600.00" }],
+      // The patient signs for it (gap 49).
+      blanks: ["Patient's signature"],
     });
   });
 
@@ -222,12 +228,20 @@ describe("refunds", () => {
     expect(await refusal(await decide(pending.id, "approve"))).toEqual([409, "payment_reversed"]);
   });
 
-  it("are listed to those who handle money, audited, and not found from elsewhere", async () => {
+  it("are listed to those who handle money, naming the patient and each person, audited, and not found from elsewhere", async () => {
     const credit = await deposit();
     const refund = await (await ask(credit.id)).json();
+    await db.update(user).set({ name: "Zawadi Clerk" }).where(eq(user.id, h.clerk.id));
 
     const listed = await (await call("GET", "/refunds?status=pending", h.facility.id, h.finance)).json();
     expect(listed.refunds.map((r: { id: string }) => r.id)).toEqual([refund.id]);
+    const opNumber = (await (await call("GET", `/patients/${refund.patient.id}`, h.facility.id, h.nurse)).json()).numbers[0].number;
+    expect(listed.refunds[0]).toMatchObject({
+      patient: { name: "Test Patient", opNumber },
+      requestedByName: "Zawadi Clerk",
+      decidedByName: null,
+      paidByName: null,
+    });
     const [entry] = await db.select().from(auditLog).where(eq(auditLog.action, "refund.listed"));
     expect(entry).toMatchObject({ actorId: h.finance.id, detail: { status: "pending", ids: [refund.id] } });
     expect((await call("GET", "/refunds", h.facility.id, h.nurse)).status).toBe(403);

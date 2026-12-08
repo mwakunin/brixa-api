@@ -17,6 +17,7 @@ import type {
   RecordPaymentRoute,
   ReverseAllocationRoute,
   ReversePaymentRoute,
+  SearchPaymentsRoute,
 } from "./payments.routes";
 
 function actorOf(c: Context<TenantBindings>): PatientActor {
@@ -31,6 +32,7 @@ function paymentJson(p: PaymentDetail) {
   return {
     id: p.id,
     accountId: p.accountId,
+    patient: p.patient,
     method: p.method,
     amountCents: p.amountCents,
     reference: p.reference,
@@ -40,6 +42,7 @@ function paymentJson(p: PaymentDetail) {
     documentId: p.documentId,
     receivedAt: p.receivedAt.toISOString(),
     receivedBy: p.receivedBy,
+    receivedByName: p.receivedByName,
     reversedAt: iso(p.reversedAt),
     reversalReason: p.reversalReason,
     unallocatedCents: p.unallocatedCents,
@@ -74,6 +77,26 @@ async function answer<S extends 200 | 201>(c: Context<TenantBindings>, status: S
 export const recordPayment: TenantRouteHandler<RecordPaymentRoute> = async (c) => {
   const body = c.req.valid("json");
   return answer(c, HttpStatusCodes.CREATED, () => payments.recordPayment(c.var.db, c.var.facility.id, body, actorOf(c))) as never;
+};
+
+export const searchPayments: TenantRouteHandler<SearchPaymentsRoute> = async (c) => {
+  const found = await payments.searchPayments(c.var.db, c.var.facility.id, c.req.valid("query"), actorOf(c));
+  return c.json({
+    payments: found.map(p => ({
+      id: p.id,
+      receiptNumber: p.receiptNumber,
+      documentId: p.documentId,
+      method: p.method,
+      amountCents: p.amountCents,
+      reference: p.reference,
+      receivedAt: p.receivedAt.toISOString(),
+      receivedBy: p.receivedBy,
+      receivedByName: p.receivedByName,
+      encounterId: p.encounterId,
+      patient: p.patient,
+      reversedAt: iso(p.reversedAt),
+    })),
+  }, HttpStatusCodes.OK);
 };
 
 export const getPayment: TenantRouteHandler<GetPaymentRoute> = async (c) => {

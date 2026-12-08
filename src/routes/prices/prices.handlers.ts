@@ -32,7 +32,11 @@ function changeJson(change: Change) {
     status: change.status,
     effectiveFrom: change.effectiveFrom,
     reason: change.reason,
+    requestedBy: change.requestedBy,
+    requestedByName: change.requestedByName,
     requestedAt: change.requestedAt.toISOString(),
+    decidedBy: change.decidedBy,
+    decidedByName: change.decidedByName,
     decidedAt: change.decidedAt?.toISOString() ?? null,
     lines: change.lines.map(({ priceChangeId: _p, ...line }) => line),
   };

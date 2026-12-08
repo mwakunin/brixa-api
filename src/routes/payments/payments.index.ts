@@ -9,6 +9,7 @@ const router = createTenantRouter();
 router.use(withFacility);
 
 router.openapi(routes.recordPayment, handlers.recordPayment);
+router.openapi(routes.searchPayments, handlers.searchPayments);
 router.openapi(routes.getPayment, handlers.getPayment);
 router.openapi(routes.reversePayment, handlers.reversePayment);
 router.openapi(routes.allocatePayment, handlers.allocatePayment);

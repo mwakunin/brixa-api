@@ -1,8 +1,10 @@
-import { and, asc, desc, eq, isNull, sql } from "drizzle-orm";
+import type { SQL } from "drizzle-orm";
+
+import { and, asc, desc, eq, exists, gte, isNull, lt, or, sql } from "drizzle-orm";
 
 import type { AppDb } from "@/db";
 
-import { accounts, admissions, allocations, cashierShifts, documents, encounters, invoices, memberships, mpesaTransactions, patients, payments, refunds, user } from "@/db/schema";
+import { accounts, admissions, allocations, cashierShifts, documents, encounters, invoices, memberships, mpesaTransactions, patientNumbers, patients, payments, refunds, user } from "@/db/schema";
 
 import type { PrintedContent } from "./document-content";
 import type { PatientActor } from "./patients";
@@ -11,11 +13,14 @@ import type { RefundStatus } from "./refunds";
 import { allocate, unallocatedCents } from "./allocations";
 import { recordAudit } from "./audit";
 import { billedFields, ensureAccount, linesOf } from "./billing";
+import { addDays, startOfBusinessDay } from "./dates";
 import { isUniqueViolation } from "./db-errors";
 import { FIELD_LENGTH } from "./document-content";
 import { issueDocument, voidDocument } from "./documents";
 import { balanceCents } from "./invoice-balance";
+import { memberNames, nameIn } from "./member-names";
 import { formatKes, printedQuantity } from "./money";
+import { likePrefix } from "./patients";
 
 /**
  * Cashier shifts and payments (SCHEMA.md §7.4).
@@ -102,6 +107,8 @@ export async function openShift(tx: AppDb, facilityId: string, openingFloatCents
 }
 
 export interface ShiftSummary extends ShiftRow {
+  /** The cashier's name (gap 32). */
+  cashierName: string | null;
   cashCents: number;
   cardCents: number;
   paymentCount: number;
@@ -146,6 +153,7 @@ export async function shiftSummary(tx: AppDb, shiftId: string): Promise<ShiftSum
   const expectedCashCents = shift.openingFloatCents + of("cash").cents - out("cash").cents;
   return {
     ...shift,
+    cashierName: nameIn(await memberNames(tx, [shift.cashierId]), shift.cashierId),
     cashCents: of("cash").cents,
     cardCents: of("card").cents,
     paymentCount: of("cash").count + of("card").count,
@@ -507,8 +515,18 @@ export interface PaymentRefund {
   reversedAt: Date | null;
 }
 
+/** The patient a payment's account is, with their outpatient number; none for a payer's account. */
+export interface PaymentPatient {
+  id: string;
+  name: string;
+  opNumber: string | null;
+}
+
 export interface PaymentDetail extends PaymentRow {
   receiptNumber: string;
+  patient: PaymentPatient | null;
+  /** Who took it; null for M-Pesa the system matched by itself. */
+  receivedByName: string | null;
   /** What is left as credit; nothing on a reversed payment. */
   unallocatedCents: number;
   allocations: PaymentAllocation[];
@@ -517,12 +535,7 @@ export interface PaymentDetail extends PaymentRow {
 
 /** A payment, its receipt number, where it went (bills and refunds), and what is left of it. */
 export async function paymentDetail(tx: AppDb, paymentId: string): Promise<PaymentDetail> {
-  const [row] = await tx
-    .select({ payment: payments, receiptNumber: documents.number })
-    .from(payments)
-    .innerJoin(documents, eq(documents.id, payments.documentId))
-    .where(eq(payments.id, paymentId))
-    .limit(1);
+  const [row] = await paymentRows(tx, eq(payments.id, paymentId), 1);
   if (!row)
     throw new PaymentError("payment_not_found");
 
@@ -558,6 +571,8 @@ export async function paymentDetail(tx: AppDb, paymentId: string): Promise<Payme
   return {
     ...row.payment,
     receiptNumber: row.receiptNumber,
+    patient: row.patient,
+    receivedByName: row.receivedByName,
     unallocatedCents: row.payment.reversedAt ? 0 : await unallocatedCents(tx, row.payment),
     allocations: applied,
     refunds: refunded,
@@ -576,6 +591,91 @@ export async function viewPayment(tx: AppDb, facilityId: string, paymentId: stri
     summary: `Opened payment ${detail.receiptNumber}`,
   });
   return detail;
+}
+
+/** Payments with their receipt numbers, patients and takers, newest first. */
+async function paymentRows(tx: AppDb, where: SQL | undefined, limit: number) {
+  const rows = await tx
+    .select({
+      payment: payments,
+      receiptNumber: documents.number,
+      patientId: patients.id,
+      patientName: sql<string>`concat_ws(' ', ${patients.givenName}, ${patients.middleNames}, ${patients.familyName})`,
+      opNumber: patientNumbers.number,
+    })
+    .from(payments)
+    .innerJoin(documents, eq(documents.id, payments.documentId))
+    .innerJoin(accounts, eq(accounts.id, payments.accountId))
+    .leftJoin(patients, eq(patients.id, accounts.patientId))
+    .leftJoin(patientNumbers, and(eq(patientNumbers.patientId, patients.id), eq(patientNumbers.kind, "outpatient")))
+    .where(where)
+    .orderBy(desc(payments.receivedAt), desc(payments.id))
+    .limit(limit);
+  const names = await memberNames(tx, rows.map(r => r.payment.receivedBy));
+  return rows.map(r => ({
+    payment: r.payment,
+    receiptNumber: r.receiptNumber,
+    patient: r.patientId ? { id: r.patientId, name: r.patientName, opNumber: r.opNumber } : null,
+    receivedByName: nameIn(names, r.payment.receivedBy),
+  }));
+}
+
+export interface FoundPayment extends PaymentRow {
+  receiptNumber: string;
+  patient: PaymentPatient | null;
+  receivedByName: string | null;
+}
+
+/**
+ * Finds payments (gap 35): by the receipt's number, the payment's reference
+ * (an M-Pesa code, a card slip's or bank transfer's), or the patient's
+ * number, each whole and in any case; or by the patient's names, each word
+ * the start of one, only with the day it was paid (`on`), since a name alone
+ * finds too many. `on` narrows any search to that Kenyan day. At most 20,
+ * newest first, reversed ones too. Audited with the query, as a patient
+ * search is: it is a read of patients' money.
+ */
+export async function searchPayments(
+  tx: AppDb,
+  facilityId: string,
+  search: { q: string; on?: string },
+  actor: PatientActor,
+): Promise<FoundPayment[]> {
+  const q = search.q.trim();
+  const upper = q.toUpperCase();
+  const matches: SQL[] = [
+    sql`upper(${documents.number}) = ${upper}`,
+    sql`upper(${payments.reference}) = ${upper}`,
+    exists(tx.select({ one: sql`1` }).from(patientNumbers).where(and(
+      eq(patientNumbers.patientId, accounts.patientId),
+      sql`upper(${patientNumbers.number}) = ${upper}`,
+    ))),
+  ];
+  if (search.on) {
+    // Four words, as the patient search takes.
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 4);
+    matches.push(and(...words.map(word => or(
+      sql`lower(${patients.givenName}) LIKE ${likePrefix(word)}`,
+      sql`lower(${patients.middleNames}) LIKE ${likePrefix(word)}`,
+      sql`lower(${patients.familyName}) LIKE ${likePrefix(word)}`,
+    )))!);
+  }
+  const day = search.on
+    ? and(gte(payments.receivedAt, startOfBusinessDay(search.on)), lt(payments.receivedAt, startOfBusinessDay(addDays(search.on, 1))))
+    : undefined;
+
+  const rows = await paymentRows(tx, and(or(...matches), day), 20);
+
+  await recordAudit(tx, {
+    facilityId,
+    actorId: actor.userId,
+    action: "payment.searched",
+    entityType: "payment",
+    summary: `Searched payments (${rows.length} found)`,
+    detail: { query: q, on: search.on ?? null, results: rows.length },
+  });
+
+  return rows.map(r => ({ ...r.payment, receiptNumber: r.receiptNumber, patient: r.patient, receivedByName: r.receivedByName }));
 }
 
 /** A payment with credit left on it. */

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import app from "@/app";
 import db, { pool } from "@/db";
-import { auditLog } from "@/db/schema";
+import { auditLog, user } from "@/db/schema";
 import { runAsFacility } from "@/db/tenant-transaction";
 import { businessDate } from "@/lib/dates";
 import { cashPriceList, resolvePrice } from "@/lib/prices";
@@ -131,6 +131,17 @@ describe("the catalogue and its prices", () => {
     expect((await call("POST", `/price-changes/${second.id}/withdraw`, facility.id, finance)).status).toBe(409);
     expect((await (await call("POST", `/price-changes/${second.id}/withdraw`, facility.id, admin)).json()).status).toBe("withdrawn");
     expect(await cashPriceToday()).toBeNull();
+  });
+
+  it("are listed naming who asked and who decided (gap 32)", async () => {
+    await db.update(user).set({ name: "Imani Admin" }).where(eq(user.id, admin.id));
+    await db.update(user).set({ name: "Baraka Mwangi" }).where(eq(user.id, finance.id));
+    const asked = await (await request([{ billableItemId: itemId, unitPriceCents: 1 }])).json();
+    expect(asked).toMatchObject({ requestedBy: expect.any(String), requestedByName: "Imani Admin", decidedBy: null, decidedByName: null });
+    await call("POST", `/price-changes/${asked.id}/reject`, facility.id, finance);
+
+    const { changes } = await (await call("GET", "/price-changes", facility.id, finance)).json();
+    expect(changes).toMatchObject([{ id: asked.id, requestedByName: "Imani Admin", decidedBy: expect.any(String), decidedByName: "Baraka Mwangi" }]);
   });
 
   it("carries a whole tariff in one request", async () => {

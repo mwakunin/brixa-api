@@ -28,8 +28,9 @@ const WholeShillings = z.number().int().min(0).max(2_000_000_000).refine(c => c 
 
 export const ShiftSchema = z.object({
   id: z.uuid(),
-  /** The cashier's membership. */
+  /** The cashier's membership, and their name. */
   cashierId: z.uuid(),
+  cashierName: z.string().nullable(),
   openedAt: z.string(),
   openingFloatCents: z.number().int(),
   closedAt: z.string().nullable(),

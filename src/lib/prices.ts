@@ -9,6 +9,7 @@ import type { PatientActor } from "./patients";
 import { recordAudit } from "./audit";
 import { businessDate } from "./dates";
 import { isUniqueViolation } from "./db-errors";
+import { memberNames, nameIn } from "./member-names";
 
 /**
  * The item catalogue and its prices (SCHEMA.md §7.2).
@@ -339,10 +340,13 @@ export interface PriceChangeLine {
 }
 
 export interface ListedPriceChange extends PriceChangeRow {
+  /** Who asked and who decided, by name (gap 32). */
+  requestedByName: string | null;
+  decidedByName: string | null;
   lines: PriceChangeLine[];
 }
 
-/** Price changes, newest first, each with its lines: all, one status's, or one. */
+/** Price changes, newest first, each with its lines and who asked and decided: all, one status's, or one. */
 export async function listPriceChanges(
   tx: AppDb,
   filter: { status?: PriceChangeRow["status"]; id?: string } = {},
@@ -372,5 +376,11 @@ export async function listPriceChanges(
     .where(inArray(priceChangeLines.priceChangeId, changes.map(c => c.id)))
     .orderBy(asc(billableItems.code));
 
-  return changes.map(c => ({ ...c, lines: lines.filter(l => l.priceChangeId === c.id) }));
+  const names = await memberNames(tx, changes.flatMap(c => [c.requestedBy, c.decidedBy]));
+  return changes.map(c => ({
+    ...c,
+    requestedByName: nameIn(names, c.requestedBy),
+    decidedByName: nameIn(names, c.decidedBy),
+    lines: lines.filter(l => l.priceChangeId === c.id),
+  }));
 }
