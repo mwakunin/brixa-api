@@ -4,7 +4,7 @@ import { jsonContent, jsonContentRequired } from "stoker/openapi/helpers";
 import { createErrorSchema } from "stoker/openapi/schemas";
 
 import { ONE_LINE, rejectBodySchema, rejectionSchema } from "@/lib/validation";
-import { requireMembershipRole } from "@/middlewares/auth";
+import { requireApprover, requireMembershipRole, requireRoleOrStandIn } from "@/middlewares/auth";
 import { facilityHeaders, keyReused, tenantResponses } from "@/routes/facility/facility.routes";
 
 /**
@@ -16,6 +16,8 @@ const tags = ["Prices"];
 
 export const PRICE_KEEPERS = ["facility_admin", "finance_manager"] as const;
 const keepersOnly = requireMembershipRole(...PRICE_KEEPERS);
+const deciders = requireApprover("price_change", ...PRICE_KEEPERS);
+const changeReaders = requireRoleOrStandIn(...PRICE_KEEPERS);
 
 const RefusalSchema = z.object({ message: z.string(), code: z.string() });
 const CATEGORIES = ["consultation", "bed_day", "lab", "imaging", "procedure", "drug", "consumable", "service", "other"] as const;
@@ -134,7 +136,7 @@ export const listChanges = createRoute({
   path: "/price-changes",
   summary: "Price change requests, newest first",
   description: "At most 100. Pending requests are few in practice; approve or reject them from here.",
-  middleware: [keepersOnly] as const,
+  middleware: [changeReaders] as const,
   request: { headers: facilityHeaders, query: ListQuerySchema },
   responses: {
     [HttpStatusCodes.OK]: jsonContent(z.object({ changes: z.array(ChangeSchema) }), "Changes"),
@@ -161,14 +163,14 @@ export const requestChange = createRoute({
   },
 });
 
-function decision(path: string, summary: string, description: string) {
+function decision(path: string, summary: string, description: string, middleware: typeof keepersOnly) {
   return createRoute({
     tags,
     method: "post",
     path,
     summary,
     description,
-    middleware: [keepersOnly] as const,
+    middleware: [middleware] as const,
     request: { headers: facilityHeaders, params: IdParamsSchema },
     responses: {
       [HttpStatusCodes.OK]: jsonContent(ChangeSchema, "Decided"),
@@ -183,6 +185,7 @@ export const approveChange = decision(
   "/price-changes/{id}/approve",
   "Approve a price change",
   "By someone other than its requester. Applies the new prices from the effective day.",
+  deciders,
 );
 export const rejectChange = createRoute({
   tags,
@@ -190,7 +193,7 @@ export const rejectChange = createRoute({
   path: "/price-changes/{id}/reject",
   summary: "Reject a price change",
   description: "By someone other than its requester, with why: one of four reasons, `other` with a note. The requester sees it.",
-  middleware: [keepersOnly] as const,
+  middleware: [deciders] as const,
   request: { headers: facilityHeaders, params: IdParamsSchema, body: jsonContentRequired(rejectBodySchema, "Why") },
   responses: {
     [HttpStatusCodes.OK]: jsonContent(ChangeSchema, "Rejected"),
@@ -199,7 +202,7 @@ export const rejectChange = createRoute({
     ...tenantResponses,
   },
 });
-export const withdrawChange = decision("/price-changes/{id}/withdraw", "Withdraw a price change", "By its requester, while pending.");
+export const withdrawChange = decision("/price-changes/{id}/withdraw", "Withdraw a price change", "By its requester, while pending.", keepersOnly);
 
 export type ListItemsRoute = typeof listItems;
 export type SetPrintedNameRoute = typeof setPrintedName;

@@ -416,6 +416,9 @@ export const auditLog = pgTable("audit_log", {
     | "payment.reversal_rejected"
     | "payment.reversal_withdrawn"
     | "payment.reversals_listed"
+    | "stand_in.named"
+    | "stand_in.ended"
+    | "approval.listed"
     | "refund.requested"
     | "refund.approved"
     | "refund.rejected"
@@ -4137,6 +4140,60 @@ export const paymentReversals = pgTable("payment_reversals", {
   rejectionCheck("payment_reversals", t),
 ]);
 
+/**
+ * A stand-in (gap 47, decided 2026-12-08): someone the facility admin names
+ * to decide, from one day to another, what finance or the in-charge (the
+ * facility admin) decides in Approvals, and nothing else of theirs. At most
+ * 31 days; it ends by itself after its last day, or earlier when ended.
+ * Never one's own naming.
+ */
+export const standIns = pgTable("stand_ins", {
+  id: uuid().primaryKey().defaultRandom(),
+  facilityId: uuid().notNull().references(() => facilities.id),
+  /** Who stands in. */
+  membershipId: uuid().notNull(),
+  /** Whose decisions they make. */
+  forRole: text().$type<"finance_manager" | "facility_admin">().notNull(),
+  /** Kenyan days, the last included. */
+  startsOn: date({ mode: "string" }).notNull(),
+  endsOn: date({ mode: "string" }).notNull(),
+  namedBy: uuid().notNull(),
+  namedAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
+  /** Ended before its last day. */
+  endedAt: timestamp({ withTimezone: true }),
+  endedBy: uuid(),
+}, t => [
+  unique("stand_ins_facility_id_id_key").on(t.facilityId, t.id),
+  foreignKey({ name: "stand_ins_membership_fk", columns: [t.facilityId, t.membershipId], foreignColumns: [memberships.facilityId, memberships.id] }),
+  foreignKey({ name: "stand_ins_named_by_fk", columns: [t.facilityId, t.namedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
+  foreignKey({ name: "stand_ins_ended_by_fk", columns: [t.facilityId, t.endedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
+  // The look-up every decision by someone without the role makes.
+  index("stand_ins_membership_idx").on(t.facilityId, t.membershipId, t.endsOn),
+  oneOf("stand_ins_for_role_known", t.forRole, ["finance_manager", "facility_admin"]),
+  check("stand_ins_days", sql`${t.endsOn} >= ${t.startsOn} AND ${t.endsOn} - ${t.startsOn} <= 30`),
+  check("stand_ins_not_own", sql`${t.membershipId} <> ${t.namedBy}`),
+  check("stand_ins_ended", sql`(${t.endedAt} IS NULL) = (${t.endedBy} IS NULL)`),
+]);
+
+/**
+ * A decision made by a stand-in (gap 47): which request, so Approvals says
+ * "standing in". Written with the decision, never changed.
+ */
+export const standInActs = pgTable("stand_in_acts", {
+  id: uuid().primaryKey().defaultRandom(),
+  facilityId: uuid().notNull().references(() => facilities.id),
+  standInId: uuid().notNull(),
+  /** The request decided: its table, and its id. */
+  entityType: text().$type<"invoice_adjustment" | "adjustment_reversal" | "refund" | "payment_reversal" | "price_change" | "stock_adjustment" | "break_glass">().notNull(),
+  entityId: uuid().notNull(),
+  actedAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
+}, t => [
+  foreignKey({ name: "stand_in_acts_stand_in_fk", columns: [t.facilityId, t.standInId], foreignColumns: [standIns.facilityId, standIns.id] }),
+  // A request is decided once.
+  uniqueIndex("stand_in_acts_entity_key").on(t.entityId),
+  oneOf("stand_in_acts_entity_type_known", t.entityType, ["invoice_adjustment", "adjustment_reversal", "refund", "payment_reversal", "price_change", "stock_adjustment", "break_glass"]),
+]);
+
 /** What a membership may hold: taken from the column, never restated. */
 export type MembershipRole = (typeof memberships.$inferSelect)["roles"][number];
 
@@ -4211,6 +4268,8 @@ export const TENANT_TABLES = [
   "allocations",
   "refunds",
   "payment_reversals",
+  "stand_ins",
+  "stand_in_acts",
   "mpesa_settings",
   "mpesa_transactions",
   "mpesa_stk_requests",

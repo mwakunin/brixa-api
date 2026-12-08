@@ -29,8 +29,8 @@ describe("the facility picker, /me/facilities", () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({
       facilities: [
-        { id: amani.id, name: "Amani Hospital", status: "active", membershipId: await membershipAt(amani.id), roles: ["clinical_officer", "facility_admin"] },
-        { id: zawadi.id, name: "Zawadi Hospital", status: "active", membershipId: await membershipAt(zawadi.id), roles: ["doctor"] },
+        { id: amani.id, name: "Amani Hospital", status: "active", membershipId: await membershipAt(amani.id), roles: ["clinical_officer", "facility_admin"], standingIn: [] },
+        { id: zawadi.id, name: "Zawadi Hospital", status: "active", membershipId: await membershipAt(zawadi.id), roles: ["doctor"], standingIn: [] },
       ],
     });
   });

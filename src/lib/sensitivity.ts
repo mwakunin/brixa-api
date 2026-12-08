@@ -96,11 +96,12 @@ export function categoryOfCode(code: string): SensitiveCategory | null {
 }
 
 export class SensitivityError extends Error {
-  constructor(readonly code: "patient_not_found" | "grant_not_found" | "already_reviewed" | "member_not_found") {
+  constructor(readonly code: "patient_not_found" | "grant_not_found" | "already_reviewed" | "own_grant" | "member_not_found") {
     super({
       patient_not_found: "No such patient",
       grant_not_found: "No such break-glass",
       already_reviewed: "This break-glass has already been reviewed",
+      own_grant: "Someone other than the person who broke the glass must review it",
       member_not_found: "No such member",
     }[code]);
     this.name = "SensitivityError";
@@ -578,6 +579,9 @@ export async function reviewBreakGlass(tx: AppDb, facilityId: string, id: string
     throw new SensitivityError("grant_not_found");
   if (grant.reviewedAt)
     throw new SensitivityError("already_reviewed");
+  // Never one's own, as nothing in Approvals is (gap 32).
+  if (grant.grantedTo === actor.membershipId)
+    throw new SensitivityError("own_grant");
   const [reviewed] = await tx
     .update(breakGlassGrants)
     .set({ reviewedAt: at, reviewedBy: actor.membershipId, reviewNote: note })

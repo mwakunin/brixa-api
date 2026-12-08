@@ -10,7 +10,7 @@ import { CLINICAL_ROLES } from "@/lib/professions";
 import { recordRefusal } from "@/lib/refusal-audit";
 import { RECORD_LOCKS } from "@/lib/sensitivity";
 import { ONE_LINE } from "@/lib/validation";
-import { requireClinicalRole, requireMembershipRole } from "@/middlewares/auth";
+import { requireApprover, requireClinicalRole, requireMembershipRole } from "@/middlewares/auth";
 import { clinicalResponses, facilityHeaders, keyReused, tenantResponses } from "@/routes/facility/facility.routes";
 
 /**
@@ -48,6 +48,7 @@ const clinicians = createMiddleware<TenantBindings>(async (c, next) => {
 });
 const alerted = requireMembershipRole("facility_admin", ...CLINICAL_ROLES);
 const adminOnly = requireMembershipRole("facility_admin");
+const reviewers = requireApprover("break_glass", "facility_admin");
 
 const IdParamsSchema = z.object({ id: z.uuid() });
 const RefusalSchema = z.object({ message: z.string(), code: z.string() });
@@ -141,12 +142,12 @@ export const reviewBreakGlass = createRoute({
   method: "post",
   path: "/break-glass/{id}/review",
   summary: "Review a break-glass",
-  description: "The facility admin's review, once, with a note if wanted.",
-  middleware: [adminOnly] as const,
+  description: "The facility admin's review, once, with a note if wanted; or their stand-in's (gap 47). Never of one's own.",
+  middleware: [reviewers] as const,
   request: { headers: facilityHeaders, params: IdParamsSchema, body: jsonContentRequired(ReviewBodySchema, "The review") },
   responses: {
     [HttpStatusCodes.OK]: jsonContent(z.object({ id: z.uuid(), reviewedAt: z.string(), reviewNote: z.string().nullable() }), "Reviewed"),
-    [HttpStatusCodes.CONFLICT]: jsonContent(RefusalSchema, "Already reviewed"),
+    [HttpStatusCodes.CONFLICT]: jsonContent(RefusalSchema, "Already reviewed, or one's own"),
     [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(ReviewBodySchema), "Invalid request"),
     ...tenantResponses,
   },

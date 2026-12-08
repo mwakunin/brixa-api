@@ -6,6 +6,7 @@ import createApp from "@/lib/create-app";
 import adjustments from "@/routes/adjustments/adjustments.index";
 import allergies from "@/routes/allergies/allergies.index";
 import appointments from "@/routes/appointments/appointments.index";
+import approvals from "@/routes/approvals/approvals.index";
 import breakGlass from "@/routes/break-glass/break-glass.index";
 import charges from "@/routes/charges/charges.index";
 import consultation from "@/routes/consultation/consultation.index";
@@ -41,6 +42,7 @@ import resultReviews from "@/routes/result-reviews/result-reviews.index";
 import sensitiveDrugs from "@/routes/sensitive-drugs/sensitive-drugs.index";
 import shifts from "@/routes/shifts/shifts.index";
 import staff from "@/routes/staff/staff.index";
+import standIns from "@/routes/stand-ins/stand-ins.index";
 import stockAdjustments from "@/routes/stock-adjustments/stock-adjustments.index";
 import stockAlerts from "@/routes/stock-alerts/stock-alerts.index";
 import stockItems from "@/routes/stock-items/stock-items.index";
@@ -101,6 +103,7 @@ const developmentRoutes = env.STORAGE_DRIVER === "local" ? [localFiles] : [];
 const tenantRoutes = [
   facility,
   staff,
+  standIns,
   documents,
   patients,
   encounters,
@@ -137,6 +140,7 @@ const tenantRoutes = [
   payments,
   paymentReversals,
   refunds,
+  approvals,
   mpesa,
 ] as unknown as readonly AppOpenAPI[];
 

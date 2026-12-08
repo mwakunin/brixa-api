@@ -5,7 +5,7 @@ import { createErrorSchema } from "stoker/openapi/schemas";
 
 import { DOCUMENT_READERS } from "@/lib/documents";
 import { ONE_LINE, rejectBodySchema, rejectionSchema } from "@/lib/validation";
-import { requireMembershipRole } from "@/middlewares/auth";
+import { requireApprover, requireMembershipRole } from "@/middlewares/auth";
 import { facilityHeaders, tenantResponses } from "@/routes/facility/facility.routes";
 import { BILLERS, FINANCE } from "@/routes/invoices/invoices.routes";
 
@@ -17,7 +17,8 @@ import { BILLERS, FINANCE } from "@/routes/invoices/invoices.routes";
 const tags = ["Adjustments"];
 
 const billersOnly = requireMembershipRole(...BILLERS);
-const financeOnly = requireMembershipRole(...FINANCE);
+const adjustmentDeciders = requireApprover("invoice_adjustment", ...FINANCE);
+const reversalDeciders = requireApprover("adjustment_reversal", ...FINANCE);
 const readersOnly = requireMembershipRole(...DOCUMENT_READERS.invoice);
 
 const RefusalSchema = z.object({ message: z.string(), code: z.string() });
@@ -108,7 +109,7 @@ export const approveAdjustment = createRoute({
   path: "/adjustments/{id}/approve",
   summary: "Approve an adjustment",
   description: "By someone other than the requester. A credit note is numbered and printed now.",
-  middleware: [financeOnly] as const,
+  middleware: [adjustmentDeciders] as const,
   request: { headers: facilityHeaders, params: IdParamsSchema },
   responses: decisionResponses,
 });
@@ -119,7 +120,7 @@ export const rejectAdjustment = createRoute({
   path: "/adjustments/{id}/reject",
   summary: "Reject an adjustment",
   description: "By someone other than the requester, with why: one of four reasons, `other` with a note. The requester sees it.",
-  middleware: [financeOnly] as const,
+  middleware: [adjustmentDeciders] as const,
   request: { headers: facilityHeaders, params: IdParamsSchema, body: jsonContentRequired(rejectBodySchema, "Why") },
   responses: {
     ...decisionResponses,
@@ -203,7 +204,7 @@ export const listReversals = createRoute({
   },
 });
 
-function reversalAction(action: "approve" | "withdraw", summary: string, middleware: typeof financeOnly) {
+function reversalAction(action: "approve" | "withdraw", summary: string, middleware: typeof billersOnly) {
   return createRoute({
     tags,
     method: "post",
@@ -215,14 +216,14 @@ function reversalAction(action: "approve" | "withdraw", summary: string, middlew
   });
 }
 
-export const approveReversal = reversalAction("approve", "Approve reversing an adjustment", financeOnly);
+export const approveReversal = reversalAction("approve", "Approve reversing an adjustment", reversalDeciders);
 export const rejectReversal = createRoute({
   tags,
   method: "post",
   path: "/adjustment-reversals/{id}/reject",
   summary: "Reject reversing an adjustment",
   description: "By someone other than the asker, with why, as an adjustment is rejected.",
-  middleware: [financeOnly] as const,
+  middleware: [reversalDeciders] as const,
   request: { headers: facilityHeaders, params: IdParamsSchema, body: jsonContentRequired(rejectBodySchema, "Why") },
   responses: {
     ...reversalResponses,

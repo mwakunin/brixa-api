@@ -5,7 +5,7 @@ import { createErrorSchema } from "stoker/openapi/schemas";
 
 import { DOCUMENT_READERS } from "@/lib/documents";
 import { ONE_LINE, rejectBodySchema, rejectionSchema } from "@/lib/validation";
-import { requireMembershipRole } from "@/middlewares/auth";
+import { requireApprover, requireMembershipRole } from "@/middlewares/auth";
 import { facilityHeaders, tenantResponses } from "@/routes/facility/facility.routes";
 import { BILLERS, FINANCE } from "@/routes/invoices/invoices.routes";
 import { CASHIERS } from "@/routes/shifts/shifts.routes";
@@ -19,6 +19,7 @@ const tags = ["Refunds"];
 
 const billersOnly = requireMembershipRole(...BILLERS);
 const financeOnly = requireMembershipRole(...FINANCE);
+const refundDeciders = requireApprover("refund", ...FINANCE);
 const cashiersOnly = requireMembershipRole(...CASHIERS);
 const readersOnly = requireMembershipRole(...DOCUMENT_READERS.refund);
 
@@ -124,7 +125,7 @@ export const approveRefund = createRoute({
   path: "/refunds/{id}/approve",
   summary: "Approve a refund",
   description: "By someone other than the requester. Holds its share of the payment from now on.",
-  middleware: [financeOnly] as const,
+  middleware: [refundDeciders] as const,
   request: { headers: facilityHeaders, params: IdParamsSchema },
   responses: actionResponses,
 });
@@ -135,7 +136,7 @@ export const rejectRefund = createRoute({
   path: "/refunds/{id}/reject",
   summary: "Reject a refund",
   description: "By someone other than the requester, with why: one of four reasons, `other` with a note. The requester sees it.",
-  middleware: [financeOnly] as const,
+  middleware: [refundDeciders] as const,
   request: { headers: facilityHeaders, params: IdParamsSchema, body: jsonContentRequired(rejectBodySchema, "Why") },
   responses: {
     ...actionResponses,

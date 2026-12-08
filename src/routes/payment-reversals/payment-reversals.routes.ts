@@ -6,7 +6,7 @@ import { createErrorSchema } from "stoker/openapi/schemas";
 import { DOCUMENT_READERS } from "@/lib/documents";
 import { PAYMENT_REVERSAL_REASONS } from "@/lib/payment-reversals";
 import { ONE_LINE, rejectBodySchema, rejectionSchema } from "@/lib/validation";
-import { requireMembershipRole } from "@/middlewares/auth";
+import { requireApprover, requireMembershipRole } from "@/middlewares/auth";
 import { facilityHeaders, tenantResponses } from "@/routes/facility/facility.routes";
 import { BILLERS, FINANCE } from "@/routes/invoices/invoices.routes";
 import { PaymentPatientSchema } from "@/routes/payments/payments.routes";
@@ -19,7 +19,7 @@ import { PaymentPatientSchema } from "@/routes/payments/payments.routes";
 const tags = ["Payments"];
 
 const billersOnly = requireMembershipRole(...BILLERS);
-const financeOnly = requireMembershipRole(...FINANCE);
+const deciders = requireApprover("payment_reversal", ...FINANCE);
 const readersOnly = requireMembershipRole(...DOCUMENT_READERS.receipt);
 
 const RefusalSchema = z.object({ message: z.string(), code: z.string() });
@@ -109,7 +109,7 @@ export const approveReversal = createRoute({
   path: "/payment-reversals/{id}/approve",
   summary: "Approve reversing a payment",
   description: "Reverses it now, as `/payments/{id}/reverse` does, with the request's reason: not by the asker, nor by whoever took it.",
-  middleware: [financeOnly] as const,
+  middleware: [deciders] as const,
   request: { headers: facilityHeaders, params: IdParamsSchema },
   responses: decisionResponses,
 });
@@ -120,7 +120,7 @@ export const rejectReversal = createRoute({
   path: "/payment-reversals/{id}/reject",
   summary: "Reject reversing a payment",
   description: "Not by the asker, nor by whoever took it, with why: one of four reasons, `other` with a note. The asker sees it.",
-  middleware: [financeOnly] as const,
+  middleware: [deciders] as const,
   request: { headers: facilityHeaders, params: IdParamsSchema, body: jsonContentRequired(rejectBodySchema, "Why") },
   responses: {
     ...decisionResponses,

@@ -6,7 +6,7 @@ import { createErrorSchema } from "stoker/openapi/schemas";
 import { STOCK_READERS } from "@/lib/goods-received";
 import { SHORTFALL_APPROVERS, TRANSFER_STAFF } from "@/lib/transfers";
 import { ONE_LINE, rejectBodySchema, rejectionSchema } from "@/lib/validation";
-import { requireMembershipRole } from "@/middlewares/auth";
+import { requireApprover, requireMembershipRole, requireRoleOrStandIn } from "@/middlewares/auth";
 import { facilityHeaders, tenantResponses } from "@/routes/facility/facility.routes";
 
 /**
@@ -16,8 +16,8 @@ import { facilityHeaders, tenantResponses } from "@/routes/facility/facility.rou
  */
 const tags = ["Stock adjustments"];
 const staff = requireMembershipRole(...TRANSFER_STAFF);
-const approvers = requireMembershipRole(...SHORTFALL_APPROVERS);
-const readers = requireMembershipRole(...STOCK_READERS);
+const approvers = requireApprover("stock_adjustment", ...SHORTFALL_APPROVERS);
+const readers = requireRoleOrStandIn(...STOCK_READERS);
 
 const RefusalSchema = z.object({ message: z.string(), code: z.string(), line: z.number().optional() });
 const IdParamsSchema = z.object({ id: z.uuid() });
