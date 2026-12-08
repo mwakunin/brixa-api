@@ -539,12 +539,13 @@ export async function markLeft(tx: AppDb, facilityId: string, encounterId: strin
 /**
  * Whether vital signs, a note, a diagnosis, or an order still standing
  * (made, or done, since) was recorded on the visit since `since`. A diagnosis made, confirmed or ruled
- * out since was work with the patient; one entered in error was not.
+ * out since was work with the patient; one entered in error was not. A note
+ * written or signed since counts: signing sets `signed_at` alone.
  */
 async function recordedSince(tx: AppDb, encounterId: string, since: Date): Promise<boolean> {
   const { rows } = await tx.execute<{ recorded: boolean }>(sql`
     SELECT EXISTS (SELECT 1 FROM observations WHERE encounter_id = ${encounterId} AND entered_in_error_at IS NULL AND recorded_at >= ${since})
-      OR EXISTS (SELECT 1 FROM clinical_notes WHERE encounter_id = ${encounterId} AND updated_at >= ${since}
+      OR EXISTS (SELECT 1 FROM clinical_notes WHERE encounter_id = ${encounterId} AND (updated_at >= ${since} OR signed_at >= ${since})
         AND (status = 'draft' OR (status = 'signed' AND entered_in_error_at IS NULL)))
       OR EXISTS (SELECT 1 FROM diagnoses WHERE encounter_id = ${encounterId} AND end_reason IS DISTINCT FROM 'entered_in_error'
         AND (diagnosed_at >= ${since} OR confirmed_at >= ${since} OR ended_at >= ${since}))

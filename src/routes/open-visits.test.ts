@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -177,6 +177,62 @@ describe("a patient who has gone", () => {
 
     expect(await code(await orderedThenCalled(true))).toEqual([409, "seen_already"]);
     expect((await orderedThenCalled(false)).status).toBe(200);
+  });
+
+  it("counts a note begun before the call and signed since as seeing the patient", async () => {
+    async function draftedThenCalled(signSince: boolean) {
+      const v = await visit({ queueAt: clinic });
+      const note = await (await call("POST", `/encounters/${v.encounterId}/notes`, h.facility.id, doctor, { kind: "consultation", plan: "Review in two weeks" })).json();
+      await call("POST", `/queue-entries/${v.entryId}/serve`, h.facility.id, doctor);
+      if (signSince)
+        expect((await call("POST", `/notes/${note.id}/sign`, h.facility.id, doctor)).status).toBe(200);
+      return leftUnseen(v.encounterId, doctor);
+    }
+
+    expect(await code(await draftedThenCalled(true))).toEqual([409, "seen_already"]);
+    expect((await draftedThenCalled(false)).status).toBe(200);
+  });
+
+  it("times the patient's leaving after the visit's lock, so a call made while it waits comes first", async () => {
+    const v = await visit({ queueAt: clinic });
+    let go!: () => void;
+    let ready!: () => void;
+    const mayGo = new Promise<void>((resolve) => {
+      go = resolve;
+    });
+    const started = new Promise<void>((resolve) => {
+      ready = resolve;
+    });
+    let holderPid = 0;
+    // A call into the room, committed while the doctor's request waits for the visit.
+    const calling = runAsFacility(h.facility.id, async (tx) => {
+      try {
+        await tx.select({ id: encounters.id }).from(encounters).where(eq(encounters.id, v.encounterId)).for("update");
+        holderPid = await backendPid(tx);
+      }
+      finally {
+        ready();
+      }
+      await mayGo;
+      await tx.update(queueEntries)
+        .set({ status: "serving", servingAt: sql`clock_timestamp()`, servedBy: doctor.actor.membershipId })
+        .where(eq(queueEntries.id, v.entryId));
+    });
+    await started;
+
+    const left = leftUnseen(v.encounterId, doctor);
+    try {
+      expect(await waitForBlockedBackend(holderPid)).toBe(true);
+    }
+    finally {
+      go();
+    }
+
+    await calling;
+    expect((await left).status).toBe(200);
+    const ended = await entry(v.entryId);
+    expect(ended.status).toBe("left");
+    expect(ended.endedAt!.getTime()).toBeGreaterThanOrEqual(ended.servingAt!.getTime());
   });
 
   it("leaves the visit open while money is owed on it, and says how much", async () => {

@@ -29,7 +29,7 @@ const StandInSchema = z.object({
   /** Kenyan days, the last included. */
   startsOn: z.string(),
   endsOn: z.string(),
-  /** Derived from today: ended early, or past its last day, is `ended`. */
+  /** Derived from today: ended early, past its last day, or lapsed (named before the member's access ended and they came back), is `ended`. */
   state: z.enum(["upcoming", "current", "ended"]),
   namedBy: z.uuid(),
   namedByName: z.string().nullable(),
