@@ -38,6 +38,8 @@ function changeJson(change: Change) {
     decidedBy: change.decidedBy,
     decidedByName: change.decidedByName,
     decidedAt: change.decidedAt?.toISOString() ?? null,
+    rejectionReason: change.rejectionReason,
+    rejectionNote: change.rejectionNote,
     lines: change.lines.map(({ priceChangeId: _p, ...line }) => line),
   };
 }
@@ -118,7 +120,8 @@ export const approveChange: TenantRouteHandler<ApproveChangeRoute> = async (c) =
 
 export const rejectChange: TenantRouteHandler<RejectChangeRoute> = async (c) => {
   const { id } = c.req.valid("param");
-  const result = await guarded(c, () => prices.rejectPriceChange(c.var.db, c.var.facility.id, id, actorOf(c)));
+  const rejection = c.req.valid("json");
+  const result = await guarded(c, () => prices.rejectPriceChange(c.var.db, c.var.facility.id, id, rejection, actorOf(c)));
   if (result instanceof Response)
     return result as never;
   return c.json(changeJson(await oneChange(c, id)), HttpStatusCodes.OK);

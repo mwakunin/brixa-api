@@ -38,7 +38,7 @@ function ask(paymentId: string, body: Record<string, unknown> = {}, as: Person =
   return call("POST", `/payments/${paymentId}/refunds`, h.facility.id, as, { reason: "Cover came through", ...body });
 }
 function decide(id: string, action: "approve" | "reject" | "withdraw", as: Person = h.finance) {
-  return call("POST", `/refunds/${id}/${action}`, h.facility.id, as);
+  return call("POST", `/refunds/${id}/${action}`, h.facility.id, as, action === "reject" ? { reason: "wrong_amount_or_item", note: "Only the X-ray was cancelled" } : undefined);
 }
 function payOut(id: string, body: Record<string, unknown> = { method: "cash" }, as: Person = h.cashier) {
   return call("POST", `/refunds/${id}/pay`, h.facility.id, as, body);
@@ -127,7 +127,7 @@ describe("refunds", () => {
     expect(await refusal(await decide(second.id, "approve"))).toEqual([409, "not_pending"]);
 
     const third = await (await ask(credit.id, { amountCents: 10_000 })).json();
-    expect(await (await decide(third.id, "reject")).json()).toMatchObject({ status: "rejected" });
+    expect(await (await decide(third.id, "reject")).json()).toMatchObject({ status: "rejected", rejectionReason: "wrong_amount_or_item", rejectionNote: "Only the X-ray was cancelled" });
     expect(await refusal(await payOut(third.id))).toEqual([409, "not_approved"]);
 
     expect((await ask(credit.id, {}, h.nurse)).status).toBe(403);

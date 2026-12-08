@@ -4,7 +4,7 @@ import { jsonContent, jsonContentRequired } from "stoker/openapi/helpers";
 import { createErrorSchema } from "stoker/openapi/schemas";
 
 import { DOCUMENT_READERS } from "@/lib/documents";
-import { ONE_LINE } from "@/lib/validation";
+import { ONE_LINE, rejectBodySchema, rejectionSchema } from "@/lib/validation";
 import { requireMembershipRole } from "@/middlewares/auth";
 import { facilityHeaders, tenantResponses } from "@/routes/facility/facility.routes";
 import { BILLERS, FINANCE } from "@/routes/invoices/invoices.routes";
@@ -48,6 +48,8 @@ const RefundSchema = z.object({
   decidedBy: z.uuid().nullable(),
   decidedByName: z.string().nullable(),
   decidedAt: z.string().nullable(),
+  /** Why a second person rejected it, shown to the asker; null unless rejected. */
+  ...rejectionSchema,
   paidBy: z.uuid().nullable(),
   paidByName: z.string().nullable(),
   paidAt: z.string().nullable(),
@@ -132,9 +134,13 @@ export const rejectRefund = createRoute({
   method: "post",
   path: "/refunds/{id}/reject",
   summary: "Reject a refund",
+  description: "By someone other than the requester, with why: one of four reasons, `other` with a note. The requester sees it.",
   middleware: [financeOnly] as const,
-  request: { headers: facilityHeaders, params: IdParamsSchema },
-  responses: actionResponses,
+  request: { headers: facilityHeaders, params: IdParamsSchema, body: jsonContentRequired(rejectBodySchema, "Why") },
+  responses: {
+    ...actionResponses,
+    [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(rejectBodySchema), "Not a refund id, or no reason"),
+  },
 });
 
 export const withdrawRefund = createRoute({

@@ -6,11 +6,13 @@ import { billableItems, drugCatalogue, stockAdjustmentLines, stockAdjustments, s
 
 import type { DispenseActor } from "./dispensing";
 import type { PatientActor } from "./patients";
+import type { Rejection, RejectionReason } from "./rejections";
 
 import { recordAudit } from "./audit";
 import { businessDate } from "./dates";
 import { mayGiveControlled } from "./dispensing";
 import { memberNames, nameIn } from "./member-names";
+import { rejectionColumns, rejectionWords } from "./rejections";
 import { lockBatches } from "./stock-levels";
 
 /**
@@ -202,21 +204,26 @@ export async function approveStockAdjustment(tx: AppDb, facilityId: string, id: 
   return approved;
 }
 
-/** Closes a pending adjustment unmoved: rejected by a second person, or withdrawn by its asker. */
-export async function closeStockAdjustment(tx: AppDb, facilityId: string, id: string, how: "rejected" | "withdrawn", actor: PatientActor): Promise<AdjustmentRow> {
+/** Closes a pending adjustment unmoved: rejected by a second person, with why, or withdrawn by its asker. */
+export async function closeStockAdjustment(tx: AppDb, facilityId: string, id: string, how: Rejection | "withdrawn", actor: PatientActor): Promise<AdjustmentRow> {
   const adjustment = await lockPending(tx, id);
-  if (how === "rejected" && adjustment.requestedBy === actor.membershipId)
+  const rejection = how === "withdrawn" ? null : how;
+  if (rejection && adjustment.requestedBy === actor.membershipId)
     throw new StockAdjustmentError("same_person");
-  if (how === "withdrawn" && adjustment.requestedBy !== actor.membershipId)
+  if (!rejection && adjustment.requestedBy !== actor.membershipId)
     throw new StockAdjustmentError("not_requester");
-  const [closed] = await tx.update(stockAdjustments).set({ status: how, decidedBy: actor.membershipId, decidedAt: new Date() }).where(eq(stockAdjustments.id, id)).returning();
+  const [closed] = await tx.update(stockAdjustments)
+    .set({ status: rejection ? "rejected" : "withdrawn", decidedBy: actor.membershipId, decidedAt: new Date(), ...(rejection && rejectionColumns(rejection)) })
+    .where(eq(stockAdjustments.id, id))
+    .returning();
   await recordAudit(tx, {
     facilityId,
     actorId: actor.userId,
-    action: how === "rejected" ? "stock_adjustment.rejected" : "stock_adjustment.withdrawn",
+    action: rejection ? "stock_adjustment.rejected" : "stock_adjustment.withdrawn",
     entityType: "stock_adjustment",
     entityId: id,
-    summary: `${how === "rejected" ? "Rejected" : "Withdrew"} a stock adjustment (${adjustment.kind})`,
+    summary: rejection ? `Rejected a stock adjustment (${adjustment.kind}): ${rejectionWords(rejection)}` : `Withdrew a stock adjustment (${adjustment.kind})`,
+    ...(rejection && { detail: { reason: rejection.reason } }),
   });
   return closed;
 }
@@ -234,6 +241,9 @@ export interface ShownStockAdjustment {
   decidedBy: string | null;
   decidedByName: string | null;
   decidedAt: Date | null;
+  /** Why a second person rejected it; null unless rejected. */
+  rejectionReason: RejectionReason | null;
+  rejectionNote: string | null;
   /** Signed: below zero a loss, at the batches' cost. */
   valueCents: number;
   lines: { batchId: string; batchNumber: string | null; expiresOn: string | null; code: string; name: string; quantity: number; valueCents: number }[];
@@ -272,6 +282,8 @@ export async function listStockAdjustments(tx: AppDb, filter: { status?: StockAd
       decidedBy: a.decidedBy,
       decidedByName: nameIn(names, a.decidedBy),
       decidedAt: a.decidedAt,
+      rejectionReason: a.rejectionReason,
+      rejectionNote: a.rejectionNote,
       valueCents: own.reduce((sum, l) => sum + l.valueCents, 0),
       lines: own,
     };

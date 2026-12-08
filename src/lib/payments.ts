@@ -4,7 +4,7 @@ import { and, asc, desc, eq, exists, gte, isNull, lt, or, sql } from "drizzle-or
 
 import type { AppDb } from "@/db";
 
-import { accounts, admissions, allocations, cashierShifts, documents, encounters, invoices, memberships, mpesaTransactions, patientNumbers, patients, payments, refunds, user } from "@/db/schema";
+import { accounts, admissions, allocations, cashierShifts, documents, encounters, invoices, memberships, mpesaTransactions, patientNumbers, patients, paymentReversals, payments, refunds, user } from "@/db/schema";
 
 import type { PrintedContent } from "./document-content";
 import type { PatientActor } from "./patients";
@@ -54,7 +54,13 @@ export class PaymentError extends Error {
     | "payment_not_found"
     | "already_reversed"
     | "same_person"
-    | "has_refunds") {
+    | "has_refunds"
+    | "reversal_not_found"
+    | "reversal_open"
+    | "not_pending"
+    | "own_request"
+    | "took_it"
+    | "not_requester") {
     super({
       shift_open: "You already have a shift open",
       shift_required: "Open a shift before taking cash or card",
@@ -71,6 +77,12 @@ export class PaymentError extends Error {
       already_reversed: "This payment is already reversed",
       same_person: "Someone other than the person who took it must reverse it",
       has_refunds: "A refund from this payment stands; reverse the refund first",
+      reversal_not_found: "No such reversal request",
+      reversal_open: "A request to reverse this payment is already waiting",
+      not_pending: "This reversal request has already been decided",
+      own_request: "Someone other than the person who asked must decide this",
+      took_it: "Someone other than the person who took the payment must decide this",
+      not_requester: "Only the person who asked can withdraw it",
     }[code]);
     this.name = "PaymentError";
   }
@@ -465,12 +477,7 @@ export async function reversePayment(tx: AppDb, facilityId: string, paymentId: s
     throw new PaymentError("already_reversed");
   if (payment.receivedBy === actor.membershipId)
     throw new PaymentError("same_person");
-  const [standing] = await tx
-    .select({ id: refunds.id })
-    .from(refunds)
-    .where(and(eq(refunds.paymentId, paymentId), eq(refunds.status, "approved"), isNull(refunds.reversedAt)))
-    .limit(1);
-  if (standing)
+  if (await refundStands(tx, paymentId))
     throw new PaymentError("has_refunds");
 
   await voidDocument(tx, { facilityId, documentId: payment.documentId, reason, voidedBy: actor, at });
@@ -483,6 +490,16 @@ export async function reversePayment(tx: AppDb, facilityId: string, paymentId: s
       .set({ status: "unmatched", statusReason: "Returned to the queue when its payment was reversed" })
       .where(eq(mpesaTransactions.id, payment.mpesaTransactionId));
   }
+  // A request waiting to reverse it is decided by this (gap 54): approved, or
+  // withdrawn when its own asker reversed it, as nobody approves their own.
+  const [request] = await tx.update(paymentReversals)
+    .set({
+      status: sql`CASE WHEN ${paymentReversals.requestedBy} = ${actor.membershipId}::uuid THEN 'withdrawn' ELSE 'approved' END`,
+      decidedBy: actor.membershipId,
+      decidedAt: at,
+    })
+    .where(and(eq(paymentReversals.paymentId, paymentId), eq(paymentReversals.status, "pending")))
+    .returning({ id: paymentReversals.id });
 
   await recordAudit(tx, {
     facilityId,
@@ -491,8 +508,18 @@ export async function reversePayment(tx: AppDb, facilityId: string, paymentId: s
     entityType: "payment",
     entityId: paymentId,
     summary: `Reversed a payment of ${formatKes(payment.amountCents)}: ${reason}`,
-    detail: { amountCents: payment.amountCents, method: payment.method, reason },
+    detail: { amountCents: payment.amountCents, method: payment.method, reason, requestId: request?.id ?? null },
   });
+}
+
+/** Whether an approved refund out of this payment stands, which keeps it from being reversed. */
+export async function refundStands(tx: AppDb, paymentId: string): Promise<boolean> {
+  const [standing] = await tx
+    .select({ id: refunds.id })
+    .from(refunds)
+    .where(and(eq(refunds.paymentId, paymentId), eq(refunds.status, "approved"), isNull(refunds.reversedAt)))
+    .limit(1);
+  return standing !== undefined;
 }
 
 /** Where part of a payment went: a bill it settles. */
@@ -527,6 +554,8 @@ export interface PaymentDetail extends PaymentRow {
   patient: PaymentPatient | null;
   /** Who took it; null for M-Pesa the system matched by itself. */
   receivedByName: string | null;
+  /** A request to reverse it, waiting for a decision (gap 54). */
+  reversalRequestId: string | null;
   /** What is left as credit; nothing on a reversed payment. */
   unallocatedCents: number;
   allocations: PaymentAllocation[];
@@ -573,6 +602,7 @@ export async function paymentDetail(tx: AppDb, paymentId: string): Promise<Payme
     receiptNumber: row.receiptNumber,
     patient: row.patient,
     receivedByName: row.receivedByName,
+    reversalRequestId: row.reversalRequestId,
     unallocatedCents: row.payment.reversedAt ? 0 : await unallocatedCents(tx, row.payment),
     allocations: applied,
     refunds: refunded,
@@ -593,7 +623,7 @@ export async function viewPayment(tx: AppDb, facilityId: string, paymentId: stri
   return detail;
 }
 
-/** Payments with their receipt numbers, patients and takers, newest first. */
+/** Payments with their receipt numbers, patients, takers and any request to reverse them, newest first. */
 async function paymentRows(tx: AppDb, where: SQL | undefined, limit: number) {
   const rows = await tx
     .select({
@@ -602,12 +632,15 @@ async function paymentRows(tx: AppDb, where: SQL | undefined, limit: number) {
       patientId: patients.id,
       patientName: sql<string>`concat_ws(' ', ${patients.givenName}, ${patients.middleNames}, ${patients.familyName})`,
       opNumber: patientNumbers.number,
+      reversalRequestId: paymentReversals.id,
     })
     .from(payments)
     .innerJoin(documents, eq(documents.id, payments.documentId))
     .innerJoin(accounts, eq(accounts.id, payments.accountId))
     .leftJoin(patients, eq(patients.id, accounts.patientId))
     .leftJoin(patientNumbers, and(eq(patientNumbers.patientId, patients.id), eq(patientNumbers.kind, "outpatient")))
+    // At most one waits on a payment (`payment_reversals_one_pending`).
+    .leftJoin(paymentReversals, and(eq(paymentReversals.paymentId, payments.id), eq(paymentReversals.status, "pending")))
     .where(where)
     .orderBy(desc(payments.receivedAt), desc(payments.id))
     .limit(limit);
@@ -617,6 +650,7 @@ async function paymentRows(tx: AppDb, where: SQL | undefined, limit: number) {
     receiptNumber: r.receiptNumber,
     patient: r.patientId ? { id: r.patientId, name: r.patientName, opNumber: r.opNumber } : null,
     receivedByName: nameIn(names, r.payment.receivedBy),
+    reversalRequestId: r.reversalRequestId,
   }));
 }
 
@@ -624,6 +658,7 @@ export interface FoundPayment extends PaymentRow {
   receiptNumber: string;
   patient: PaymentPatient | null;
   receivedByName: string | null;
+  reversalRequestId: string | null;
 }
 
 /**
@@ -675,7 +710,7 @@ export async function searchPayments(
     detail: { query: q, on: search.on ?? null, results: rows.length },
   });
 
-  return rows.map(r => ({ ...r.payment, receiptNumber: r.receiptNumber, patient: r.patient, receivedByName: r.receivedByName }));
+  return rows.map(r => ({ ...r.payment, receiptNumber: r.receiptNumber, patient: r.patient, receivedByName: r.receivedByName, reversalRequestId: r.reversalRequestId }));
 }
 
 /** A payment with credit left on it. */

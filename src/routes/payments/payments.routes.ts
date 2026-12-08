@@ -50,7 +50,10 @@ const PaymentRefundSchema = z.object({
 });
 
 /** The patient whose account it is, with their outpatient number; none on a payer's account. */
-const PaymentPatientSchema = z.object({ id: z.uuid(), name: z.string(), opNumber: z.string().nullable() }).nullable();
+export const PaymentPatientSchema = z.object({ id: z.uuid(), name: z.string(), opNumber: z.string().nullable() }).nullable();
+
+/** A request to reverse it that waits for a decision (`/payment-reversals`). */
+const ReversalRequestIdSchema = z.uuid().nullable();
 
 const PaymentSchema = z.object({
   id: z.uuid(),
@@ -69,6 +72,7 @@ const PaymentSchema = z.object({
   receivedByName: z.string().nullable(),
   reversedAt: z.string().nullable(),
   reversalReason: z.string().nullable(),
+  reversalRequestId: ReversalRequestIdSchema,
   /** Credit still on the account from this payment: not applied to a bill, nor refunded. */
   unallocatedCents: z.number().int(),
   allocations: z.array(AllocationSchema),
@@ -124,6 +128,7 @@ const FoundPaymentSchema = z.object({
   patient: PaymentPatientSchema,
   /** Set when reversed: it then counts for nothing. */
   reversedAt: z.string().nullable(),
+  reversalRequestId: ReversalRequestIdSchema,
 });
 
 const SearchQuerySchema = z.object({
@@ -170,7 +175,7 @@ export const reversePayment = createRoute({
   method: "post",
   path: "/payments/{id}/reverse",
   summary: "Reverse a payment recorded in error",
-  description: "Voids its receipt; its allocations stop counting. Not by whoever took it.",
+  description: "Voids its receipt; its allocations stop counting. Not by whoever took it. A request to reverse it that waits is decided by this: approved, or withdrawn if the one reversing it asked.",
   middleware: [financeOnly] as const,
   request: { headers: facilityHeaders, params: IdParamsSchema, body: jsonContentRequired(ReasonSchema, "Why") },
   responses: {

@@ -7,6 +7,7 @@ import { accounts, cashierShifts, documents, patientNumbers, patients, payments,
 
 import type { PrintedContent } from "./document-content";
 import type { PatientActor } from "./patients";
+import type { Rejection, RejectionReason } from "./rejections";
 
 import { unallocatedCents } from "./allocations";
 import { recordAudit } from "./audit";
@@ -14,6 +15,7 @@ import { billedFields } from "./billing";
 import { issueDocument, voidDocument } from "./documents";
 import { memberNames, nameIn } from "./member-names";
 import { formatKes } from "./money";
+import { rejectionColumns, rejectionWords } from "./rejections";
 
 /**
  * Refunds (SCHEMA.md §7.4): unused credit paid back from one payment.
@@ -154,20 +156,20 @@ export async function approveRefund(tx: AppDb, facilityId: string, id: string, a
   });
 }
 
-export async function rejectRefund(tx: AppDb, facilityId: string, id: string, actor: PatientActor): Promise<void> {
+export async function rejectRefund(tx: AppDb, facilityId: string, id: string, rejection: Rejection, actor: PatientActor): Promise<void> {
   const refund = await lockPending(tx, id);
   if (refund.requestedBy === actor.membershipId)
     throw new RefundError("same_person");
 
-  await tx.update(refunds).set({ status: "rejected", decidedBy: actor.membershipId, decidedAt: new Date() }).where(eq(refunds.id, id));
+  await tx.update(refunds).set({ status: "rejected", decidedBy: actor.membershipId, decidedAt: new Date(), ...rejectionColumns(rejection) }).where(eq(refunds.id, id));
   await recordAudit(tx, {
     facilityId,
     actorId: actor.userId,
     action: "refund.rejected",
     entityType: "refund",
     entityId: id,
-    summary: `Rejected a refund of ${formatKes(refund.amountCents)}`,
-    detail: { paymentId: refund.paymentId },
+    summary: `Rejected a refund of ${formatKes(refund.amountCents)}: ${rejectionWords(rejection)}`,
+    detail: { paymentId: refund.paymentId, reason: rejection.reason },
   });
 }
 
@@ -331,6 +333,9 @@ export interface ListedRefund {
   decidedBy: string | null;
   decidedByName: string | null;
   decidedAt: Date | null;
+  /** Why a second person rejected it; null unless rejected. */
+  rejectionReason: RejectionReason | null;
+  rejectionNote: string | null;
   paidBy: string | null;
   paidByName: string | null;
   paidAt: Date | null;
@@ -364,6 +369,8 @@ export async function listRefunds(tx: AppDb, filter: { status?: RefundStatus; to
       requestedAt: refunds.requestedAt,
       decidedBy: refunds.decidedBy,
       decidedAt: refunds.decidedAt,
+      rejectionReason: refunds.rejectionReason,
+      rejectionNote: refunds.rejectionNote,
       paidBy: refunds.paidBy,
       paidAt: refunds.paidAt,
       method: refunds.method,

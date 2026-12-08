@@ -123,8 +123,9 @@ describe("the catalogue and its prices", () => {
 
   it("is rejected by someone else, withdrawn only by the requester, and decided once", async () => {
     const first = await (await request([{ billableItemId: itemId, unitPriceCents: 1 }])).json();
-    const rejected = await call("POST", `/price-changes/${first.id}/reject`, facility.id, finance);
-    expect((await rejected.json()).status).toBe("rejected");
+    expect((await call("POST", `/price-changes/${first.id}/reject`, facility.id, finance, {})).status).toBe(422);
+    const rejected = await call("POST", `/price-changes/${first.id}/reject`, facility.id, finance, { reason: "wrong_amount_or_item" });
+    expect(await rejected.json()).toMatchObject({ status: "rejected", rejectionReason: "wrong_amount_or_item", rejectionNote: null });
     expect((await call("POST", `/price-changes/${first.id}/approve`, facility.id, finance)).status).toBe(409);
 
     const second = await (await request([{ billableItemId: itemId, unitPriceCents: 1 }])).json();
@@ -138,10 +139,10 @@ describe("the catalogue and its prices", () => {
     await db.update(user).set({ name: "Baraka Mwangi" }).where(eq(user.id, finance.id));
     const asked = await (await request([{ billableItemId: itemId, unitPriceCents: 1 }])).json();
     expect(asked).toMatchObject({ requestedBy: expect.any(String), requestedByName: "Imani Admin", decidedBy: null, decidedByName: null });
-    await call("POST", `/price-changes/${asked.id}/reject`, facility.id, finance);
+    await call("POST", `/price-changes/${asked.id}/reject`, facility.id, finance, { reason: "talk_first" });
 
     const { changes } = await (await call("GET", "/price-changes", facility.id, finance)).json();
-    expect(changes).toMatchObject([{ id: asked.id, requestedByName: "Imani Admin", decidedBy: expect.any(String), decidedByName: "Baraka Mwangi" }]);
+    expect(changes).toMatchObject([{ id: asked.id, requestedByName: "Imani Admin", decidedBy: expect.any(String), decidedByName: "Baraka Mwangi", rejectionReason: "talk_first" }]);
   });
 
   it("carries a whole tariff in one request", async () => {

@@ -3,7 +3,7 @@ import * as HttpStatusCodes from "stoker/http-status-codes";
 import { jsonContent, jsonContentRequired } from "stoker/openapi/helpers";
 import { createErrorSchema } from "stoker/openapi/schemas";
 
-import { ONE_LINE } from "@/lib/validation";
+import { ONE_LINE, rejectBodySchema, rejectionSchema } from "@/lib/validation";
 import { requireMembershipRole } from "@/middlewares/auth";
 import { facilityHeaders, keyReused, tenantResponses } from "@/routes/facility/facility.routes";
 
@@ -75,6 +75,8 @@ const ChangeSchema = z.object({
   decidedBy: z.uuid().nullable(),
   decidedByName: z.string().nullable(),
   decidedAt: z.string().nullable(),
+  /** Why a second person rejected it, shown to the asker; null unless rejected. */
+  ...rejectionSchema,
   lines: z.array(z.object({ billableItemId: z.uuid(), code: z.string(), name: z.string(), unitPriceCents: z.number().int() })),
 });
 
@@ -182,7 +184,21 @@ export const approveChange = decision(
   "Approve a price change",
   "By someone other than its requester. Applies the new prices from the effective day.",
 );
-export const rejectChange = decision("/price-changes/{id}/reject", "Reject a price change", "By someone other than its requester.");
+export const rejectChange = createRoute({
+  tags,
+  method: "post",
+  path: "/price-changes/{id}/reject",
+  summary: "Reject a price change",
+  description: "By someone other than its requester, with why: one of four reasons, `other` with a note. The requester sees it.",
+  middleware: [keepersOnly] as const,
+  request: { headers: facilityHeaders, params: IdParamsSchema, body: jsonContentRequired(rejectBodySchema, "Why") },
+  responses: {
+    [HttpStatusCodes.OK]: jsonContent(ChangeSchema, "Rejected"),
+    [HttpStatusCodes.CONFLICT]: jsonContent(RefusalSchema, "Not possible as asked"),
+    [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(rejectBodySchema), "Not a price change id, or no reason"),
+    ...tenantResponses,
+  },
+});
 export const withdrawChange = decision("/price-changes/{id}/withdraw", "Withdraw a price change", "By its requester, while pending.");
 
 export type ListItemsRoute = typeof listItems;

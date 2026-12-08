@@ -7,6 +7,7 @@ import { accounts, adjustmentReversals, documents, encounters, invoiceAdjustment
 
 import type { PrintedContent } from "./document-content";
 import type { PatientActor } from "./patients";
+import type { Rejection, RejectionReason } from "./rejections";
 
 import { recordAudit } from "./audit";
 import { billedFields } from "./billing";
@@ -14,6 +15,7 @@ import { isUniqueViolation } from "./db-errors";
 import { issueDocument, voidDocument } from "./documents";
 import { balanceCents } from "./invoice-balance";
 import { formatKes } from "./money";
+import { rejectionColumns, rejectionWords } from "./rejections";
 
 /**
  * Invoice adjustments (SCHEMA.md §7.5): credit notes, waivers and write-offs
@@ -172,20 +174,20 @@ export async function approveAdjustment(tx: AppDb, facilityId: string, id: strin
   return { number: document?.number ?? null };
 }
 
-export async function rejectAdjustment(tx: AppDb, facilityId: string, id: string, actor: PatientActor): Promise<void> {
+export async function rejectAdjustment(tx: AppDb, facilityId: string, id: string, rejection: Rejection, actor: PatientActor): Promise<void> {
   const adjustment = await lockPending(tx, id);
   if (adjustment.requestedBy === actor.membershipId)
     throw new AdjustmentError("same_person");
 
-  await tx.update(invoiceAdjustments).set({ status: "rejected", decidedBy: actor.membershipId, decidedAt: new Date() }).where(eq(invoiceAdjustments.id, id));
+  await tx.update(invoiceAdjustments).set({ status: "rejected", decidedBy: actor.membershipId, decidedAt: new Date(), ...rejectionColumns(rejection) }).where(eq(invoiceAdjustments.id, id));
   await recordAudit(tx, {
     facilityId,
     actorId: actor.userId,
     action: "adjustment.rejected",
     entityType: "invoice_adjustment",
     entityId: id,
-    summary: `Rejected a ${LABELS[adjustment.kind].toLowerCase()} of ${formatKes(adjustment.amountCents)}`,
-    detail: { invoiceId: adjustment.invoiceId },
+    summary: `Rejected a ${LABELS[adjustment.kind].toLowerCase()} of ${formatKes(adjustment.amountCents)}: ${rejectionWords(rejection)}`,
+    detail: { invoiceId: adjustment.invoiceId, reason: rejection.reason },
   });
 }
 
@@ -228,6 +230,9 @@ export interface ListedAdjustment {
   decidedBy: string | null;
   decidedByName: string | null;
   decidedAt: Date | null;
+  /** Why a second person rejected it; null unless rejected. */
+  rejectionReason: RejectionReason | null;
+  rejectionNote: string | null;
   reversedAt: Date | null;
   reversalReason: string | null;
 }
@@ -266,6 +271,8 @@ export async function listAdjustments(tx: AppDb, filter: { status?: AdjustmentSt
       decidedBy: invoiceAdjustments.decidedBy,
       decidedByName: deciderUser.name,
       decidedAt: invoiceAdjustments.decidedAt,
+      rejectionReason: invoiceAdjustments.rejectionReason,
+      rejectionNote: invoiceAdjustments.rejectionNote,
       reversedAt: invoiceAdjustments.reversedAt,
       reversalReason: invoiceAdjustments.reversalReason,
     })
@@ -381,19 +388,19 @@ export async function approveReversal(tx: AppDb, facilityId: string, id: string,
   });
 }
 
-export async function rejectReversal(tx: AppDb, facilityId: string, id: string, actor: PatientActor): Promise<void> {
+export async function rejectReversal(tx: AppDb, facilityId: string, id: string, rejection: Rejection, actor: PatientActor): Promise<void> {
   const reversal = await lockPendingReversal(tx, id);
   if (reversal.requestedBy === actor.membershipId)
     throw new AdjustmentError("same_person");
-  await tx.update(adjustmentReversals).set({ status: "rejected", decidedBy: actor.membershipId, decidedAt: new Date() }).where(eq(adjustmentReversals.id, id));
+  await tx.update(adjustmentReversals).set({ status: "rejected", decidedBy: actor.membershipId, decidedAt: new Date(), ...rejectionColumns(rejection) }).where(eq(adjustmentReversals.id, id));
   await recordAudit(tx, {
     facilityId,
     actorId: actor.userId,
     action: "adjustment.reversal_rejected",
     entityType: "invoice_adjustment",
     entityId: reversal.adjustmentId,
-    summary: "Rejected reversing an adjustment",
-    detail: { reversalId: id },
+    summary: `Rejected reversing an adjustment: ${rejectionWords(rejection)}`,
+    detail: { reversalId: id, reason: rejection.reason },
   });
 }
 
@@ -425,6 +432,8 @@ export interface ListedReversal {
   requestedAt: Date;
   decidedBy: string | null;
   decidedAt: Date | null;
+  rejectionReason: RejectionReason | null;
+  rejectionNote: string | null;
 }
 
 /** Reversal requests, newest first: the approver's queue at `pending`. At most 100. Names no patient. */
@@ -442,6 +451,8 @@ export async function listReversals(tx: AppDb, filter: { status?: AdjustmentStat
       requestedAt: adjustmentReversals.requestedAt,
       decidedBy: adjustmentReversals.decidedBy,
       decidedAt: adjustmentReversals.decidedAt,
+      rejectionReason: adjustmentReversals.rejectionReason,
+      rejectionNote: adjustmentReversals.rejectionNote,
     })
     .from(adjustmentReversals)
     .innerJoin(invoiceAdjustments, eq(invoiceAdjustments.id, adjustmentReversals.adjustmentId))

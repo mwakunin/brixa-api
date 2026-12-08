@@ -404,6 +404,7 @@ describe("finding a payment (gap 35)", () => {
       encounterId: null,
       patient: { id: patientId, name: "Test Patient", opNumber },
       reversedAt: null,
+      reversalRequestId: null,
     }]);
     // The M-Pesa code is a payment's reference, as a card slip's is.
     expect((await found("q=auth%201234")).map(p => p.id)).toEqual([card.id]);

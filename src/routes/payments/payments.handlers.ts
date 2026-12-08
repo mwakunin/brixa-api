@@ -45,6 +45,7 @@ function paymentJson(p: PaymentDetail) {
     receivedByName: p.receivedByName,
     reversedAt: iso(p.reversedAt),
     reversalReason: p.reversalReason,
+    reversalRequestId: p.reversalRequestId,
     unallocatedCents: p.unallocatedCents,
     allocations: p.allocations.map(a => ({ ...a, allocatedAt: a.allocatedAt.toISOString(), reversedAt: iso(a.reversedAt) })),
     refunds: p.refunds.map(r => ({ ...r, paidAt: iso(r.paidAt), reversedAt: iso(r.reversedAt) })),
@@ -95,6 +96,7 @@ export const searchPayments: TenantRouteHandler<SearchPaymentsRoute> = async (c)
       encounterId: p.encounterId,
       patient: p.patient,
       reversedAt: iso(p.reversedAt),
+      reversalRequestId: p.reversalRequestId,
     })),
   }, HttpStatusCodes.OK);
 };

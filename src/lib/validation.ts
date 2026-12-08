@@ -1,5 +1,7 @@
 import { z } from "@hono/zod-openapi";
 
+import { REJECTION_REASONS } from "./rejections";
+
 /**
  * One line of text, for every one-line field: no control or invisible
  * character (`\p{C}`), and no line or paragraph separator (U+2028, U+2029),
@@ -25,6 +27,19 @@ export const personNameSchema = displayText(100);
 
 /** A facility's name, which also heads every invitation it sends. */
 export const facilityNameSchema = displayText(200);
+
+/** Why a request is rejected (gap 32): one press, or `other` with a note. Every reject takes it. */
+export const rejectBodySchema = z.strictObject({
+  reason: z.enum(REJECTION_REASONS),
+  /** Needed for `other`; allowed with any. */
+  note: z.string().trim().min(3).max(200).regex(ONE_LINE, "One line").optional(),
+}).refine(b => b.reason !== "other" || b.note !== undefined, { message: "Say why, for other", path: ["note"] });
+
+/** What a request's lists say of its rejection: null unless it was rejected. */
+export const rejectionSchema = {
+  rejectionReason: z.enum(REJECTION_REASONS).nullable(),
+  rejectionNote: z.string().nullable(),
+};
 
 /** A sensitive category (rule 27): `lib/sensitivity.ts`. */
 export const sensitiveCategorySchema = z.enum(["hiv", "mental_health", "gbv", "reproductive_health"]);
