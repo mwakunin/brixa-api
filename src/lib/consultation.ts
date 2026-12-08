@@ -188,13 +188,15 @@ async function lastVisitOf(
   // A sensitive clinic's name alone discloses (rule 27), so a visit to one the reader may not see shows its date only.
   // Every point the visit queued at is read in one statement, so the name shown is always one the check covered:
   // a queue entry committed between two reads could otherwise bring a sensitive clinic's name past it.
+  // A locked record restricts its clinical records, not where the patient queued, so the clinic is judged by its
+  // category alone; the diagnoses and medicines below are each judged with the lock, so whoever recorded one sees it.
   const points = await tx
     .select({ name: servicePoints.name, kind: servicePoints.kind, category: servicePoints.sensitiveCategory })
     .from(queueEntries)
     .innerJoin(servicePoints, eq(servicePoints.id, queueEntries.servicePointId))
     .where(eq(queueEntries.encounterId, previous.id))
     .orderBy(desc(queueEntries.joinedAt), desc(queueEntries.id));
-  const visitSight = sight(reader, { categories: categoriesOf(points.map(p => p.category)), recordedBy: [] });
+  const visitSight = sight({ ...reader, locked: false }, { categories: categoriesOf(points.map(p => p.category)), recordedBy: [] });
   if (visitSight === "restricted") {
     return {
       visit: { encounterId: previous.id, startedAt: previous.startedAt, restricted: true, clinic: null, diagnoses: [], medicines: [] },

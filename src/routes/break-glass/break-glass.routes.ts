@@ -102,7 +102,8 @@ export const breakGlass = createRoute({
     + "category, or every clinical record of a locked patient. Each read is "
     + "audited as one made through this. Those who recorded them are alerted, "
     + "and the facility admin reviews it. Breaking it again, with a new "
-    + "reason, renews it.",
+    + "reason, renews it: a new grant with its own end. Each grant keeps its "
+    + "own end, so breaking it again never shortens an earlier one.",
   middleware: [clinicians] as const,
   request: { headers: facilityHeaders, params: IdParamsSchema, body: jsonContentRequired(BreakBodySchema, "Why") },
   responses: {
