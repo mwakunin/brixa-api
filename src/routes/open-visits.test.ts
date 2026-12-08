@@ -162,6 +162,23 @@ describe("a patient who has gone", () => {
     expect((await diagnosedThenCalled()).status).toBe(200);
   });
 
+  it("counts a service ordered before the call and done since as seeing the patient", async () => {
+    const dressing = (await (await call("POST", "/billable-items", h.facility.id, h.admin, { code: "DRESS", name: "Wound dressing", category: "procedure" })).json()).id;
+    const change = await (await call("POST", "/price-changes", h.facility.id, h.admin, { effectiveFrom: TODAY, reason: "Tariff", lines: [{ billableItemId: dressing, unitPriceCents: 20_000 }] })).json();
+    await call("POST", `/price-changes/${change.id}/approve`, h.facility.id, h.finance);
+    async function orderedThenCalled(doneSince: boolean) {
+      const v = await visit({ queueAt: clinic });
+      const [item] = (await (await call("POST", `/encounters/${v.encounterId}/orders`, h.facility.id, doctor, { items: [{ billableItemId: dressing }] })).json()).items;
+      await call("POST", `/queue-entries/${v.entryId}/serve`, h.facility.id, doctor);
+      if (doneSince)
+        expect((await call("POST", `/order-items/${item.id}/done`, h.facility.id, doctor)).status).toBe(200);
+      return leftUnseen(v.encounterId, doctor);
+    }
+
+    expect(await code(await orderedThenCalled(true))).toEqual([409, "seen_already"]);
+    expect((await orderedThenCalled(false)).status).toBe(200);
+  });
+
   it("leaves the visit open while money is owed on it, and says how much", async () => {
     const v = await visit();
     await owe(v.encounterId);

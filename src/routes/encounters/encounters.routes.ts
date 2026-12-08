@@ -172,7 +172,8 @@ export const listOpenVisits = createRoute({
     "Every open outpatient visit, from any day, oldest first, 200 at a time (`offset` for the next page): the front desk's list at closing. "
     + "`state` is `unfinished` while the patient is being seen, work is unfinished or money is owed: it never closes by itself. "
     + "`waiting`: the patient waits in a queue, nobody has called them in there, and nothing else is left. `nothing_left`: in no queue, and nothing left. "
-    + "Either of those closes by itself at `closesAt`, 24 hours after it opened, marked `auto_closed`, a patient still waiting marked as having left. Audited.",
+    + "A `nothing_left` visit whose patient was seen or tested closes at the next finish check, within 15 minutes, marked `finished`. "
+    + "Any other `waiting` or `nothing_left` visit closes by itself at `closesAt`, 24 hours after it opened, marked `auto_closed`, a patient still waiting marked as having left. Audited.",
   middleware: [openVisitReaders] as const,
   request: { headers: facilityHeaders, query: OffsetQuerySchema },
   responses: {

@@ -135,9 +135,16 @@ export interface ShiftSummary extends ShiftRow {
 
 /** A shift with its takings and refunds paid out, derived: cash expected in the drawer, and the variance once closed. */
 export async function shiftSummary(tx: AppDb, shiftId: string): Promise<ShiftSummary> {
-  const [shift] = await tx.select().from(cashierShifts).where(eq(cashierShifts.id, shiftId)).limit(1);
-  if (!shift)
+  // The cashier's name with the shift: a list of shifts reads each one.
+  const [found] = await tx.select({ shift: cashierShifts, cashierName: user.name })
+    .from(cashierShifts)
+    .leftJoin(memberships, eq(memberships.id, cashierShifts.cashierId))
+    .leftJoin(user, eq(user.id, memberships.userId))
+    .where(eq(cashierShifts.id, shiftId))
+    .limit(1);
+  if (!found)
     throw new PaymentError("shift_not_found");
+  const { shift } = found;
 
   const takings = await tx
     .select({
@@ -165,7 +172,7 @@ export async function shiftSummary(tx: AppDb, shiftId: string): Promise<ShiftSum
   const expectedCashCents = shift.openingFloatCents + of("cash").cents - out("cash").cents;
   return {
     ...shift,
-    cashierName: nameIn(await memberNames(tx, [shift.cashierId]), shift.cashierId),
+    cashierName: found.cashierName,
     cashCents: of("cash").cents,
     cardCents: of("card").cents,
     paymentCount: of("cash").count + of("card").count,

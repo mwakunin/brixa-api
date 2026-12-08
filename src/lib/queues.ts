@@ -537,8 +537,8 @@ export async function markLeft(tx: AppDb, facilityId: string, encounterId: strin
 }
 
 /**
- * Whether vital signs, a note, a diagnosis or an order still standing was
- * recorded on the visit since `since`. A diagnosis made, confirmed or ruled
+ * Whether vital signs, a note, a diagnosis, or an order still standing
+ * (made, or done, since) was recorded on the visit since `since`. A diagnosis made, confirmed or ruled
  * out since was work with the patient; one entered in error was not.
  */
 async function recordedSince(tx: AppDb, encounterId: string, since: Date): Promise<boolean> {
@@ -549,7 +549,7 @@ async function recordedSince(tx: AppDb, encounterId: string, since: Date): Promi
       OR EXISTS (SELECT 1 FROM diagnoses WHERE encounter_id = ${encounterId} AND end_reason IS DISTINCT FROM 'entered_in_error'
         AND (diagnosed_at >= ${since} OR confirmed_at >= ${since} OR ended_at >= ${since}))
       OR EXISTS (SELECT 1 FROM order_items i JOIN orders o ON o.id = i.order_id
-        WHERE o.encounter_id = ${encounterId} AND i.status <> 'cancelled' AND o.ordered_at >= ${since}) AS recorded`);
+        WHERE o.encounter_id = ${encounterId} AND i.status <> 'cancelled' AND (o.ordered_at >= ${since} OR i.done_at >= ${since})) AS recorded`);
   return rows[0].recorded;
 }
 

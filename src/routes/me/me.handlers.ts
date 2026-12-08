@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, isNull, lte } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import * as HttpStatusCodes from "stoker/http-status-codes";
 
 import type { AppRouteHandler } from "@/lib/types";
@@ -6,6 +6,7 @@ import type { AppRouteHandler } from "@/lib/types";
 import db from "@/db";
 import { facilities, memberships, standIns } from "@/db/schema";
 import { businessDate } from "@/lib/dates";
+import { standingInOn } from "@/lib/stand-ins";
 
 import type { ListMyFacilitiesRoute } from "./me.routes";
 
@@ -47,9 +48,7 @@ export const listMyFacilities: AppRouteHandler<ListMyFacilitiesRoute> = async (c
     .where(and(
       eq(memberships.userId, user.id),
       eq(memberships.isActive, true),
-      lte(standIns.startsOn, today),
-      gte(standIns.endsOn, today),
-      isNull(standIns.endedAt),
+      standingInOn(today),
     ))
     .orderBy(asc(standIns.endsOn));
 

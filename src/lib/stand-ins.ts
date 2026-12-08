@@ -1,4 +1,6 @@
-import { and, desc, eq, gte, inArray, isNull, lte } from "drizzle-orm";
+import type { SQL } from "drizzle-orm";
+
+import { and, desc, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
 
 import type { AppDb } from "@/db";
 import type { MembershipRole } from "@/db/schema";
@@ -60,16 +62,26 @@ export class StandInError extends Error {
   }
 }
 
-/** Standing in today: from its first day through its last, and not ended. */
-function current(today: string) {
-  return and(lte(standIns.startsOn, today), gte(standIns.endsOn, today), isNull(standIns.endedAt));
+/**
+ * Standing in today: from its first day through its last, not ended, and
+ * named since the member last came back. One whose access ended and who was
+ * invited again returns with what the invitation offers (SCHEMA.md §4), as a
+ * break-glass made before then counts no more.
+ */
+export function standingInOn(today: string): SQL | undefined {
+  return and(
+    lte(standIns.startsOn, today),
+    gte(standIns.endsOn, today),
+    isNull(standIns.endedAt),
+    sql`NOT EXISTS (SELECT 1 FROM ${memberships} WHERE ${memberships.id} = ${standIns.membershipId} AND ${memberships.returnedAt} > ${standIns.namedAt})`,
+  );
 }
 
 /** Whose decisions this member makes today, as a stand-in. */
 export async function currentStandIns(tx: AppDb, membershipId: string, today: string = businessDate()): Promise<{ id: string; forRole: StandInRole; endsOn: string }[]> {
   return tx.select({ id: standIns.id, forRole: standIns.forRole, endsOn: standIns.endsOn })
     .from(standIns)
-    .where(and(eq(standIns.membershipId, membershipId), current(today)))
+    .where(and(eq(standIns.membershipId, membershipId), standingInOn(today)))
     .orderBy(standIns.endsOn);
 }
 
@@ -80,7 +92,7 @@ export async function standInFor(tx: AppDb, membershipId: string, roles: readonl
     return null;
   const [row] = await tx.select({ id: standIns.id, forRole: standIns.forRole })
     .from(standIns)
-    .where(and(eq(standIns.membershipId, membershipId), inArray(standIns.forRole, wanted), current(businessDate())))
+    .where(and(eq(standIns.membershipId, membershipId), inArray(standIns.forRole, wanted), standingInOn(businessDate())))
     .limit(1);
   return row ?? null;
 }

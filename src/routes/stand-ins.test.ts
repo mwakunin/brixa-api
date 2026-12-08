@@ -1,10 +1,10 @@
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import type { Hospital, Person, StaffMember } from "@/test/hospital";
 
 import db, { pool } from "@/db";
-import { auditLog, breakGlassGrants, standInActs, user } from "@/db/schema";
+import { auditLog, breakGlassGrants, memberships, standInActs, user } from "@/db/schema";
 import { addDays } from "@/lib/dates";
 import { addMembership, resetDb, signedInUser } from "@/test/helpers";
 import { call, hospital, TODAY } from "@/test/hospital";
@@ -135,6 +135,22 @@ describe("stand-ins", () => {
     expect((await approve(second.id)).status).toBe(403);
     expect((await (await call("GET", "/me/facilities", h.facility.id, deputy)).json()).facilities[0].standingIn).toEqual([]);
     await expect(pool.query("DELETE FROM stand_in_acts")).rejects.toMatchObject({ code: "23001" });
+  });
+
+  it("lapse when the member's access ends: one who returns stands in only if named again", async () => {
+    const approve = (id: string) => call("POST", `/adjustments/${id}/approve`, h.facility.id, deputy);
+    const standingIn = async () => (await (await call("GET", "/me/facilities", h.facility.id, deputy)).json()).facilities[0].standingIn;
+    expect((await name(deputy, "finance_manager")).status).toBe(201);
+    // Their access ended and they were invited back, after the stand-in was named.
+    await db.update(memberships).set({ returnedAt: sql`now()` }).where(eq(memberships.id, deputy.actor.membershipId));
+
+    expect((await approve((await waiver()).id)).status).toBe(403);
+    expect(await standingIn()).toEqual([]);
+    expect((await (await call("GET", "/facility", h.facility.id, deputy)).json()).standingIn).toEqual([]);
+
+    expect((await name(deputy, "finance_manager")).status).toBe(201);
+    expect((await approve((await waiver()).id)).status).toBe(200);
+    expect(await standingIn()).toEqual([{ forRole: "finance_manager", endsOn: addDays(TODAY, 6) }]);
   });
 
   it("review a break-glass for the in-charge, never their own", async () => {

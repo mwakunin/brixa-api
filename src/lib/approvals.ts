@@ -204,6 +204,9 @@ export async function listApprovals(
   if (types.length === 0)
     return { waiting: [], waitingByType: new Map(), decided: [] };
   const me = actor.membershipId;
+  const since = startOfBusinessDay(decidedSince).toISOString();
+  // Only what waits, or was decided since, is joined to its patient: the
+  // filter reaches each request table before the joins.
   const { rows: [row] } = await tx.execute<ListRow>(sql`
     WITH requests AS (
       SELECT u.*, pt.given_name, pt.middle_names, pt.family_name, pn.number AS op_number, si.for_role AS stood_in_for
@@ -212,6 +215,7 @@ export async function listApprovals(
       LEFT JOIN patient_numbers pn ON pn.patient_id = pt.id AND pn.kind = 'outpatient'
       LEFT JOIN stand_ins si ON si.id = u.stand_in_id
       WHERE u.type IN (${sql.join(types.map(t => sql`${t}`), sql`, `)})
+        AND (u.status = 'pending' OR (u.status IN ('approved', 'rejected', 'reviewed') AND u.decided_at >= ${since}::timestamptz))
     ),
     pending AS (
       SELECT * FROM requests r
@@ -224,7 +228,7 @@ export async function listApprovals(
         FROM (SELECT type, count(*) AS n FROM pending GROUP BY type) c) AS waiting_by_type,
       (SELECT coalesce(json_agg(d ORDER BY d.decided_at DESC, d.id DESC), '[]')
         FROM (SELECT * FROM requests
-          WHERE status IN ('approved', 'rejected', 'reviewed') AND decided_at >= ${startOfBusinessDay(decidedSince).toISOString()}::timestamptz
+          WHERE status <> 'pending'
           ORDER BY decided_at DESC, id DESC LIMIT ${DECIDED_LIMIT}) d) AS decided
   `);
   const names = await memberNames(tx, [...row.waiting, ...row.decided].flatMap(r => [r.requested_by, r.decided_by]));
