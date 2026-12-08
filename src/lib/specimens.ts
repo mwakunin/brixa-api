@@ -1,6 +1,6 @@
 import type { SQL } from "drizzle-orm";
 
-import { and, asc, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 
 import type { AppDb } from "@/db";
 import type { MembershipRole } from "@/db/schema";
@@ -35,6 +35,7 @@ import { isUniqueViolation } from "./db-errors";
 import { balancesCents } from "./invoice-balance";
 import { hasResults, judgedFor, pendingResults, testsToResult } from "./lab-results";
 import { issueNumber } from "./number-series";
+import { likePrefix } from "./patients";
 import { orderer, orderingMembership, patientColumns, patientOf, requestedByOf, requesterColumns } from "./worklist-patient";
 
 /**
@@ -64,6 +65,8 @@ export const COLLECTING_STAFF = ["lab_tech", "lab_supervisor", "nurse", "ward_nu
 export const LAB_STAFF = ["lab_tech", "lab_supervisor"] as const;
 
 const WORKLIST_LIMIT = 200;
+/** A search is for finding one specimen, not for listing the lab's work. */
+const SEARCH_LIMIT = 20;
 /**
  * How long a test not yet collected stays on the worklist after its visit
  * ends: the patient may come back for the sample, fasting or once they have
@@ -416,8 +419,11 @@ async function testsOf(tx: AppDb, itemIds: string[]): Promise<Map<string, Workli
   }]));
 }
 
-/** Specimens as the lab sees them, most urgent first, then oldest. */
-export async function specimensWhere(tx: AppDb, where: SQL | undefined, today?: string): Promise<ShownSpecimen[]> {
+/**
+ * Specimens as the lab sees them, most urgent first, then oldest; or, for a
+ * search, those matching `first` first, then newest.
+ */
+export async function specimensWhere(tx: AppDb, where: SQL | undefined, today?: string, first?: SQL): Promise<ShownSpecimen[]> {
   const rows = await tx
     .select({ specimen: specimens, urgency: orders.urgency, encounterId: orders.encounterId, collectedByName: user.name, ...patientColumns, ...requesterColumns })
     .from(specimens)
@@ -430,8 +436,10 @@ export async function specimensWhere(tx: AppDb, where: SQL | undefined, today?: 
     .innerJoin(memberships, eq(memberships.id, specimens.collectedBy))
     .innerJoin(user, eq(user.id, memberships.userId))
     .where(where)
-    .orderBy(asc(sql`CASE ${orders.urgency} WHEN 'urgent' THEN 0 ELSE 1 END`), asc(specimens.collectedAt), asc(specimens.id))
-    .limit(WORKLIST_LIMIT);
+    .orderBy(...(first
+      ? [desc(first), desc(specimens.collectedAt), desc(specimens.id)]
+      : [asc(sql`CASE ${orders.urgency} WHEN 'urgent' THEN 0 ELSE 1 END`), asc(specimens.collectedAt), asc(specimens.id)]))
+    .limit(first ? SEARCH_LIMIT : WORKLIST_LIMIT);
   if (rows.length === 0)
     return [];
 
@@ -578,4 +586,39 @@ export async function viewWorklist(tx: AppDb, facilityId: string, actor: Patient
     summary: `Viewed the lab worklist (${toCollect.length} to collect, ${toRecollect.length} to recollect, ${toReceive.length} to receive, ${inLab.length} in the lab, ${toVerify.length} to verify)`,
   });
   return { toCollect, toRecollect, toReceive, inLab, toVerify };
+}
+
+/**
+ * Finds specimens from any day, so the lab can correct a result once its
+ * work is done and the worklist no longer shows it (decided in the second
+ * staff walkthrough, 2026-12-03): by the lab number, which comes first, or by
+ * the patient's OP or IP number or names, matched as the patient search
+ * matches them. Newest first, at most 20.
+ */
+export async function searchSpecimens(tx: AppDb, facilityId: string, query: string, actor: PatientActor, today?: string): Promise<ShownSpecimen[]> {
+  const q = query.trim();
+  const labNumber = sql`upper(${specimens.accessionNumber}) = ${q.toUpperCase()}`;
+  // Four words bound the query's cost, as in the patient search.
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 4);
+  const found = await specimensWhere(tx, or(
+    labNumber,
+    sql`EXISTS (SELECT 1 FROM ${patientNumbers} n WHERE n.patient_id = ${patients.id} AND upper(n.number) = ${q.toUpperCase()})`,
+    and(...words.map(word => or(
+      sql`lower(${patients.givenName}) LIKE ${likePrefix(word)}`,
+      sql`lower(${patients.middleNames}) LIKE ${likePrefix(word)}`,
+      sql`lower(${patients.familyName}) LIKE ${likePrefix(word)}`,
+    ))),
+  ), today, labNumber);
+
+  // As with the patient search, the query stays in the database with the rest of the record.
+  await recordAudit(tx, {
+    facilityId,
+    actorId: actor.userId,
+    action: "lab.specimens_searched",
+    entityType: "facility",
+    entityId: facilityId,
+    summary: `Searched the lab's specimens (${found.length} found)`,
+    detail: { query: q, results: found.length },
+  });
+  return found;
 }

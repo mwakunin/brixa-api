@@ -138,6 +138,14 @@ describe("a specimen", () => {
     expect((await (await collect(orderId, { specimenType: "blood" })).json()).tests).toEqual([expect.objectContaining({ code: "MRDT" })]);
   });
 
+  it("is rejected for each reason the second staff walkthrough added", async () => {
+    for (const reason of ["request_mismatch", "no_request_form", "lipaemic_or_icteric", "contaminated", "wrong_timing"]) {
+      const { orderId } = await orderedVisit();
+      const specimen = await (await collect(orderId, { specimenType: "blood" })).json();
+      expect(await (await act(specimen.id, "reject", labTech, { reason })).json()).toMatchObject({ status: "rejected", rejectionReason: reason });
+    }
+  });
+
   it("is rejected for a listed reason, keeps its number, and is recollected on a new one", async () => {
     const { orderId } = await orderedVisit();
     const first = await (await collect(orderId, { specimenType: "blood" })).json();
@@ -317,5 +325,54 @@ describe("the database's specimen guards", () => {
       await client.query("ROLLBACK").catch(() => {});
       client.release();
     }
+  });
+});
+
+describe("finding a specimen", () => {
+  const search = (q: string, who: StaffMember = labTech) => call("GET", `/lab/specimens?q=${encodeURIComponent(q)}`, h.facility.id, who);
+  const found = async (q: string) => {
+    const res = await search(q);
+    expect(res.status, q).toBe(200);
+    return ((await res.json()).specimens as { accessionNumber: string; patient: { id: string } }[]).map(s => s.accessionNumber);
+  };
+
+  it("finds one from any day by its lab number first, or by the patient's number or names, newest first", async () => {
+    const patient = await (await call("POST", "/patients", h.facility.id, h.nurse, {
+      givenName: "Wanjiru",
+      familyName: "Kamau",
+      sex: "female",
+      dateOfBirth: "1990-05-01",
+      noPhoneReason: "no_phone",
+      noIdReason: "not_carried",
+      confirmNotDuplicate: true,
+    })).json();
+    const encounterId = (await (await call("POST", "/encounters", h.facility.id, h.nurse, { patientId: patient.id, kind: "opd", queueAt: null })).json()).id;
+    const order = await (await call("POST", `/encounters/${encounterId}/orders`, h.facility.id, doctor, { urgency: "routine", items: [{ labTestId: tests.fbc }, { labTestId: tests.urine }] })).json();
+    const blood = await (await collect(order.id, { specimenType: "blood" })).json();
+    const urine = await (await collect(order.id, { specimenType: "urine" })).json();
+    const other = await orderedVisit("opd", [tests.mrdt]);
+    const another = await (await collect(other.orderId, { specimenType: "blood" })).json();
+    // Its visit closed eight days ago, past the worklist's week: the search still finds it.
+    await runAsFacility(h.facility.id, async tx => closeStaleVisit(tx, h.facility.id, other.encounterId));
+    await pool.query("UPDATE encounters SET started_at = started_at - interval '8 days', ended_at = ended_at - interval '8 days' WHERE id = $1", [other.encounterId]);
+
+    // The lab number, as typed in any case, and that one first.
+    expect(await found(blood.accessionNumber.toLowerCase())).toEqual([blood.accessionNumber]);
+    expect(await found(another.accessionNumber)).toEqual([another.accessionNumber]);
+    // The patient's number or names: newest first.
+    expect(await found(patient.numbers[0].number)).toEqual([urine.accessionNumber, blood.accessionNumber]);
+    expect(await found("wanj kam")).toEqual([urine.accessionNumber, blood.accessionNumber]);
+    expect(await found("Nobody")).toEqual([]);
+
+    const [shown] = (await (await search(blood.accessionNumber)).json()).specimens;
+    expect(shown).toMatchObject({ id: blood.id, status: "received", patient: { id: patient.id, sex: "female" }, tests: [{ code: "FBC" }] });
+
+    const [audit] = await db.select().from(auditLog).where(eq(auditLog.action, "lab.specimens_searched")).orderBy(auditLog.at).limit(1);
+    expect(audit).toMatchObject({ entityType: "facility", entityId: h.facility.id, detail: { query: blood.accessionNumber.toLowerCase(), results: 1 } });
+  });
+
+  it("is the lab's alone, and needs two characters", async () => {
+    expect((await search("L-", doctor)).status).toBe(403);
+    expect((await search("L", labTech)).status).toBe(422);
   });
 });

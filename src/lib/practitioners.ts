@@ -188,7 +188,7 @@ const memberColumns = {
   licenceExpiresOn: memberships.licenceExpiresOn,
 };
 
-type MemberRow = LicenceColumns & { id: string; name: string; email: string; roles: MembershipRole[]; sensitiveCategories: ("hiv" | "mental_health" | "gbv")[] };
+type MemberRow = LicenceColumns & { id: string; name: string; email: string; roles: MembershipRole[]; sensitiveCategories: ("hiv" | "mental_health" | "gbv" | "reproductive_health")[] };
 
 function present(row: MemberRow, today: string) {
   return { id: row.id, name: row.name, email: row.email, roles: row.roles, sensitiveCategories: row.sensitiveCategories, licence: licenceView(row, today) };

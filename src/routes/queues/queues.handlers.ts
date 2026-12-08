@@ -48,7 +48,7 @@ export function entryJson(e: typeof queueEntries.$inferSelect): z.infer<typeof Q
   };
 }
 
-function pointJson(p: { id: string; name: string; kind: "triage" | "consultation"; consultationItemId: string | null; sensitiveCategory: "hiv" | "mental_health" | "gbv" | null; isEmergencyArea: boolean; isActive: boolean }) {
+function pointJson(p: { id: string; name: string; kind: "triage" | "consultation"; consultationItemId: string | null; sensitiveCategory: "hiv" | "mental_health" | "gbv" | "reproductive_health" | null; isEmergencyArea: boolean; isActive: boolean }) {
   return { id: p.id, name: p.name, kind: p.kind, consultationItemId: p.consultationItemId, sensitiveCategory: p.sensitiveCategory, emergencyArea: p.isEmergencyArea, isActive: p.isActive };
 }
 

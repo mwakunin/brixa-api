@@ -263,7 +263,7 @@ export const memberships = pgTable("memberships", {
    * admin (the HIV clinic's staff: `hiv`). They read records in them without
    * breaking the glass (rule 27; ROADMAP.md P3, 2026-11-15).
    */
-  sensitiveCategories: text().array().$type<("hiv" | "mental_health" | "gbv")[]>().default(sql`'{}'::text[]`).notNull(),
+  sensitiveCategories: text().array().$type<("hiv" | "mental_health" | "gbv" | "reproductive_health")[]>().default(sql`'{}'::text[]`).notNull(),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 }, t => [
@@ -292,7 +292,7 @@ export const memberships = pgTable("memberships", {
   ]),
   // A membership with no role passes no guard and fails every one.
   check("memberships_roles_not_empty", sql`cardinality(${t.roles}) > 0`),
-  allOf("memberships_sensitive_categories_known", t.sensitiveCategories, ["hiv", "mental_health", "gbv"]),
+  allOf("memberships_sensitive_categories_known", t.sensitiveCategories, ["hiv", "mental_health", "gbv", "reproductive_health"]),
   oneOf("memberships_licence_profession_known", t.licenceProfession, ["medical_practitioner", "clinical_officer", "nurse", "laboratory", "pharmacy"]),
   ...licenceChecks("memberships", t),
 ]);
@@ -446,6 +446,7 @@ export const auditLog = pgTable("audit_log", {
     | "specimen.received"
     | "specimen.rejected"
     | "lab.worklist_viewed"
+    | "lab.specimens_searched"
     | "lab_result.entered"
     | "lab_result.released"
     | "lab_result.verified"
@@ -460,6 +461,8 @@ export const auditLog = pgTable("audit_log", {
     | "patient.sms_reminders_set"
     | "facility.updated"
     | "patient.break_glass"
+    | "patient.record_locked"
+    | "patient.record_unlocked"
     | "break_glass.listed"
     | "break_glass.reviewed"
     | "membership.sensitive_access_changed"
@@ -897,6 +900,16 @@ export const patients = pgTable("patients", {
   smsReminders: boolean(),
   smsRemindersSetAt: timestamp({ withTimezone: true }),
   smsRemindersSetBy: uuid(),
+  /**
+   * A staff member's, a relative's or a known person's record, locked as a
+   * whole (decided in the second staff walkthrough, 2026-12-04): every
+   * clinical record is restricted, whatever its category, until the reader
+   * breaks the glass. Set and cleared by the facility admin with a reason,
+   * audited; who set it and when.
+   */
+  recordLock: text().$type<"staff" | "relative" | "known_person">(),
+  recordLockSetAt: timestamp({ withTimezone: true }),
+  recordLockSetBy: uuid(),
   registeredAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
   /** The membership that registered them. */
   registeredBy: uuid().notNull(),
@@ -917,6 +930,16 @@ export const patients = pgTable("patients", {
     "patients_sms_reminders_recorded",
     sql`num_nonnulls(${t.smsReminders}, ${t.smsRemindersSetAt}, ${t.smsRemindersSetBy}) IN (0, 3)`,
   ),
+  foreignKey({
+    name: "patients_record_lock_set_by_fk",
+    columns: [t.facilityId, t.recordLockSetBy],
+    foreignColumns: [memberships.facilityId, memberships.id],
+  }),
+  check(
+    "patients_record_lock_recorded",
+    sql`num_nonnulls(${t.recordLock}, ${t.recordLockSetAt}, ${t.recordLockSetBy}) IN (0, 3)`,
+  ),
+  oneOf("patients_record_lock_known", t.recordLock, ["staff", "relative", "known_person"]),
   index("patients_family_name_index").on(t.facilityId, sql`lower(${t.familyName})`),
   index("patients_phone_index").on(t.facilityId, t.phone),
   oneOf("patients_sex_known", t.sex, ["male", "female", "intersex"]),
@@ -1382,7 +1405,7 @@ export const servicePoints = pgTable("service_points", {
   /** What being seen here is charged as, once per visit; null for no fee. */
   consultationItemId: uuid(),
   /** A sensitive clinic (the HIV clinic, psychiatry): everything clinical recorded in a visit here is restricted (rule 27). */
-  sensitiveCategory: text().$type<"hiv" | "mental_health" | "gbv">(),
+  sensitiveCategory: text().$type<"hiv" | "mental_health" | "gbv" | "reproductive_health">(),
   /**
    * The clinic an emergency attendance joins unless told otherwise, so the
    * front desk's Emergency button skips triage (the staff walkthrough,
@@ -1404,7 +1427,7 @@ export const servicePoints = pgTable("service_points", {
   oneOf("service_points_kind_known", t.kind, ["triage", "consultation"]),
   check("service_points_fee_at_a_clinic", sql`${t.kind} = 'consultation' OR ${t.consultationItemId} IS NULL`),
   check("service_points_name_present", sql`length(btrim(${t.name})) > 0`),
-  oneOf("service_points_sensitive_category_known", t.sensitiveCategory, ["hiv", "mental_health", "gbv"]),
+  oneOf("service_points_sensitive_category_known", t.sensitiveCategory, ["hiv", "mental_health", "gbv", "reproductive_health"]),
   check("service_points_sensitive_at_a_clinic", sql`${t.kind} = 'consultation' OR ${t.sensitiveCategory} IS NULL`),
 ]);
 
@@ -1628,7 +1651,7 @@ export const appointmentReminders = pgTable("appointment_reminders", {
 
 /**
  * A clinician opening a patient's restricted records outside their normal
- * access: who, why, and until when (12 hours). Reads during it are audited
+ * access: who, why, and until when (4 hours, or until the visit closes). Reads during it are audited
  * as usual, marked with its id. The facility admin reviews each one, once.
  * Migration 0071's trigger freezes it but for that review.
  */
@@ -1641,6 +1664,10 @@ export const breakGlassGrants = pgTable("break_glass_grants", {
   reason: text().notNull(),
   grantedAt: timestamp({ withTimezone: true }).notNull(),
   expiresAt: timestamp({ withTimezone: true }).notNull(),
+  /** The patient's open visit when the glass was broken: the grant ends when it closes, if before `expiresAt`. */
+  encounterId: uuid(),
+  /** Whether the patient's whole record was locked: such an opening is the in-charge's to look at first. */
+  patientLocked: boolean().default(false).notNull(),
   reviewedAt: timestamp({ withTimezone: true }),
   reviewedBy: uuid(),
   reviewNote: text(),
@@ -1649,6 +1676,7 @@ export const breakGlassGrants = pgTable("break_glass_grants", {
   foreignKey({ name: "break_glass_grants_patient_fk", columns: [t.facilityId, t.patientId], foreignColumns: [patients.facilityId, patients.id] }),
   foreignKey({ name: "break_glass_grants_granted_to_fk", columns: [t.facilityId, t.grantedTo], foreignColumns: [memberships.facilityId, memberships.id] }),
   foreignKey({ name: "break_glass_grants_reviewed_by_fk", columns: [t.facilityId, t.reviewedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
+  foreignKey({ name: "break_glass_grants_encounter_fk", columns: [t.facilityId, t.encounterId], foreignColumns: [encounters.facilityId, encounters.id] }),
   // The lookup every restricted read makes: this reader's grants for this patient.
   index("break_glass_grants_reader_index").on(t.facilityId, t.patientId, t.grantedTo, t.expiresAt),
   index("break_glass_grants_recent_index").on(t.facilityId, t.grantedAt),
@@ -1975,7 +2003,7 @@ export const clinicalNotes = pgTable("clinical_notes", {
   enteredInErrorBy: uuid(),
   enteredInErrorReason: text(),
   /** Marked sensitive by its author, once and for good (rule 27). An addendum follows its note. */
-  sensitiveCategory: text().$type<"hiv" | "mental_health" | "gbv">(),
+  sensitiveCategory: text().$type<"hiv" | "mental_health" | "gbv" | "reproductive_health">(),
 }, t => [
   unique("clinical_notes_facility_id_id_key").on(t.facilityId, t.id),
   foreignKey({ name: "clinical_notes_encounter_fk", columns: [t.facilityId, t.encounterId], foreignColumns: [encounters.facilityId, encounters.id] }),
@@ -1986,7 +2014,7 @@ export const clinicalNotes = pgTable("clinical_notes", {
   index("clinical_notes_addendum_of_index").on(t.facilityId, t.addendumOf),
   oneOf("clinical_notes_kind_known", t.kind, ["consultation", "nursing", "addendum"]),
   oneOf("clinical_notes_status_known", t.status, ["draft", "signed", "discarded"]),
-  oneOf("clinical_notes_sensitive_category_known", t.sensitiveCategory, ["hiv", "mental_health", "gbv"]),
+  oneOf("clinical_notes_sensitive_category_known", t.sensitiveCategory, ["hiv", "mental_health", "gbv", "reproductive_health"]),
   check("clinical_notes_addendum_follows_its_note", sql`${t.kind} <> 'addendum' OR ${t.sensitiveCategory} IS NULL`),
   check(
     "clinical_notes_shape",
@@ -2036,7 +2064,7 @@ export const labTests = pgTable("lab_tests", {
   /** Offered for ordering; a test whose reagents run out is retired for a while. */
   isActive: boolean().default(true).notNull(),
   /** A sensitive test (an HIV test, a CD4 count): its orders and results are restricted (rule 27). */
-  sensitiveCategory: text().$type<"hiv" | "mental_health" | "gbv">(),
+  sensitiveCategory: text().$type<"hiv" | "mental_health" | "gbv" | "reproductive_health">(),
   createdAt: createdAt(),
 }, t => [
   unique("lab_tests_facility_id_id_key").on(t.facilityId, t.id),
@@ -2044,7 +2072,7 @@ export const labTests = pgTable("lab_tests", {
   unique("lab_tests_billable_item_key").on(t.facilityId, t.billableItemId),
   foreignKey({ name: "lab_tests_billable_item_fk", columns: [t.facilityId, t.billableItemId], foreignColumns: [billableItems.facilityId, billableItems.id] }),
   oneOf("lab_tests_specimen_type_known", t.specimenType, ["blood", "urine", "stool", "sputum", "swab", "csf", "body_fluid", "other"]),
-  oneOf("lab_tests_sensitive_category_known", t.sensitiveCategory, ["hiv", "mental_health", "gbv"]),
+  oneOf("lab_tests_sensitive_category_known", t.sensitiveCategory, ["hiv", "mental_health", "gbv", "reproductive_health"]),
 ]);
 
 /**
@@ -2295,7 +2323,7 @@ export const specimens = pgTable("specimens", {
   receivedBy: uuid(),
   rejectedAt: timestamp({ withTimezone: true }),
   rejectedBy: uuid(),
-  rejectionReason: text().$type<"haemolysed" | "clotted" | "insufficient" | "wrong_container" | "mislabelled" | "leaked" | "too_old" | "other">(),
+  rejectionReason: text().$type<"haemolysed" | "clotted" | "insufficient" | "wrong_container" | "mislabelled" | "leaked" | "too_old" | "request_mismatch" | "no_request_form" | "lipaemic_or_icteric" | "contaminated" | "wrong_timing" | "other">(),
   rejectionNote: text(),
   /** The rejected specimen this one was taken again for. */
   recollectionOf: uuid(),
@@ -2326,6 +2354,11 @@ export const specimens = pgTable("specimens", {
     "mislabelled",
     "leaked",
     "too_old",
+    "request_mismatch",
+    "no_request_form",
+    "lipaemic_or_icteric",
+    "contaminated",
+    "wrong_timing",
     "other",
   ]),
   check(
@@ -2500,8 +2533,13 @@ export const labResultReviews = pgTable("lab_result_reviews", {
   labResultId: uuid().notNull(),
   reviewedBy: uuid().notNull(),
   reviewedAt: timestamp({ withTimezone: true }).notNull(),
+  /** What was done about it: asked for an abnormal result once the patient has gone home (gap 36). */
+  action: text().$type<"called_back" | "advised_by_phone" | "no_action_needed" | "other">(),
+  note: text(),
 }, t => [
   unique("lab_result_reviews_facility_id_id_key").on(t.facilityId, t.id),
+  oneOf("lab_result_reviews_action_known", t.action, ["called_back", "advised_by_phone", "no_action_needed", "other"]),
+  check("lab_result_reviews_other_noted", sql`${t.action} IS DISTINCT FROM 'other' OR ${t.note} IS NOT NULL`),
   unique("lab_result_reviews_result_key").on(t.labResultId),
   foreignKey({ name: "lab_result_reviews_result_fk", columns: [t.facilityId, t.labResultId], foreignColumns: [labResults.facilityId, labResults.id] }),
   foreignKey({ name: "lab_result_reviews_reviewed_by_fk", columns: [t.facilityId, t.reviewedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
@@ -2596,14 +2634,14 @@ export const sensitiveDrugs = pgTable("sensitive_drugs", {
   facilityId: uuid().notNull().references(() => facilities.id),
   drugCode: text().notNull(),
   /** Null once unmarked. */
-  category: text().$type<"hiv" | "mental_health" | "gbv">(),
+  category: text().$type<"hiv" | "mental_health" | "gbv" | "reproductive_health">(),
   markedBy: uuid().notNull(),
   markedAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
 }, t => [
   unique("sensitive_drugs_drug_key").on(t.facilityId, t.drugCode),
   foreignKey({ name: "sensitive_drugs_drug_fk", columns: [t.drugCode], foreignColumns: [drugCatalogue.code] }),
   foreignKey({ name: "sensitive_drugs_marked_by_fk", columns: [t.facilityId, t.markedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
-  oneOf("sensitive_drugs_category_known", t.category, ["hiv", "mental_health", "gbv"]),
+  oneOf("sensitive_drugs_category_known", t.category, ["hiv", "mental_health", "gbv", "reproductive_health"]),
 ]);
 
 /**

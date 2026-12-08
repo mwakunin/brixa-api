@@ -17,7 +17,7 @@ import { recordAudit } from "./audit";
  * printed follows a mark at once, past prescriptions included.
  */
 
-export type SensitiveCategory = "hiv" | "mental_health" | "gbv";
+export type SensitiveCategory = "hiv" | "mental_health" | "gbv" | "reproductive_health";
 
 /** Who marks a drug sensitive. */
 export const DRUG_MARKERS = ["facility_admin", "pharmacist"] as const satisfies readonly MembershipRole[];

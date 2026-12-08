@@ -6,7 +6,7 @@ import { createRouter, createTestApp } from "@/lib/create-app";
 import { redis } from "@/lib/redis";
 import { createTestAccount, nextEmail, nextIp, resetDb, TEST_PASSWORD } from "@/test/helpers";
 
-import { rateLimit } from "./rate-limit";
+import { rateLimit, rateLimits } from "./rate-limit";
 
 /**
  * Three requests a minute, so the boundary is quick to reach. Every test uses
@@ -95,6 +95,10 @@ describe("rate limiting", () => {
       expect((await app.request("/limited-offline", from(ip))).status).toBe(200);
 
     expect((await app.request("/limited-offline", from(ip))).status).toBe(429);
+  });
+
+  it("gives the patient and specimen searches one count, in memory too", () => {
+    expect(rateLimits.patientSearch()).toBe(rateLimits.patientSearch());
   });
 
   describe("on sign-in", () => {

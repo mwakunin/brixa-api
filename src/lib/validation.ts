@@ -27,7 +27,7 @@ export const personNameSchema = displayText(100);
 export const facilityNameSchema = displayText(200);
 
 /** A sensitive category (rule 27): `lib/sensitivity.ts`. */
-export const sensitiveCategorySchema = z.enum(["hiv", "mental_health", "gbv"]);
+export const sensitiveCategorySchema = z.enum(["hiv", "mental_health", "gbv", "reproductive_health"]);
 
 /**
  * The records a list withheld because the reader may not see them (rule 27):

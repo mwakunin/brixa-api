@@ -1,0 +1,6 @@
+ALTER TABLE "specimens" DROP CONSTRAINT "specimens_rejection_reason_known";--> statement-breakpoint
+ALTER TABLE "lab_result_reviews" ADD COLUMN "action" text;--> statement-breakpoint
+ALTER TABLE "lab_result_reviews" ADD COLUMN "note" text;--> statement-breakpoint
+ALTER TABLE "lab_result_reviews" ADD CONSTRAINT "lab_result_reviews_action_known" CHECK ("lab_result_reviews"."action" IN ('called_back', 'advised_by_phone', 'no_action_needed', 'other'));--> statement-breakpoint
+ALTER TABLE "lab_result_reviews" ADD CONSTRAINT "lab_result_reviews_other_noted" CHECK ("lab_result_reviews"."action" IS DISTINCT FROM 'other' OR "lab_result_reviews"."note" IS NOT NULL);--> statement-breakpoint
+ALTER TABLE "specimens" ADD CONSTRAINT "specimens_rejection_reason_known" CHECK ("specimens"."rejection_reason" IN ('haemolysed', 'clotted', 'insufficient', 'wrong_container', 'mislabelled', 'leaked', 'too_old', 'request_mismatch', 'no_request_form', 'lipaemic_or_icteric', 'contaminated', 'wrong_timing', 'other'));

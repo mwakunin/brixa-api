@@ -262,7 +262,7 @@ export const endAccess = createRoute({
 
 const SensitiveAccessBodySchema = z.strictObject({
   /** All of them, replacing what they had; empty for none. */
-  categories: z.array(sensitiveCategorySchema).max(3),
+  categories: z.array(sensitiveCategorySchema).max(4),
 });
 
 export const setSensitiveAccess = createRoute({

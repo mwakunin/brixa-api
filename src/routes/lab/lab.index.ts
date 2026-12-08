@@ -9,6 +9,7 @@ const router = createTenantRouter();
 router.use(withFacility);
 
 router.openapi(routes.viewWorklist, handlers.viewWorklist);
+router.openapi(routes.searchSpecimens, handlers.searchSpecimens);
 router.openapi(routes.collectSpecimen, handlers.collectSpecimen);
 router.openapi(routes.receiveSpecimen, handlers.receiveSpecimen);
 router.openapi(routes.rejectSpecimen, handlers.rejectSpecimen);
