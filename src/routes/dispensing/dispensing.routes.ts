@@ -83,6 +83,8 @@ const WorklistSchema = z.object({
       givenOtherUnits: z.boolean(),
       prepared: z.boolean(),
       controlledSchedule: z.string().nullable(),
+      /** Scheduled, or added to the facility's controlled list (gap 46). */
+      controlled: z.boolean(),
       /**
        * `out`: the pharmacy holds nothing in date that fills it. `low`: less than is still owed,
        * told only when all it holds is in the prescription's dose unit. Null flags nothing.

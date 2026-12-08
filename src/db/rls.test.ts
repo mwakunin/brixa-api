@@ -505,7 +505,7 @@ describe("row-level security", () => {
       const alpha = await makeFacility();
       const id = await auditEntry(alpha.id);
 
-      const tables = ["audit_log", "mpesa_transactions", "gateway_exchanges", "stock_movements", "controlled_drug_register", "lab_result_reviews", "sign_in_events", "stand_in_acts"];
+      const tables = ["audit_log", "mpesa_transactions", "gateway_exchanges", "stock_movements", "controlled_drug_register", "lab_result_reviews", "sign_in_events", "stand_in_acts", "facility_controlled_drugs"];
       // A table given an append-only row trigger is on the list, so none is left out again (stand_in_acts was, until migration 0141).
       const { rows: appendOnly } = await pool.query<{ table: string }>(String.raw`
         SELECT DISTINCT c.relname AS table FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid

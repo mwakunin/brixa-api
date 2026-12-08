@@ -1,11 +1,11 @@
 import { createRoute, z } from "@hono/zod-openapi";
 import * as HttpStatusCodes from "stoker/http-status-codes";
-import { jsonContent } from "stoker/openapi/helpers";
+import { jsonContent, jsonContentRequired } from "stoker/openapi/helpers";
 import { createErrorSchema } from "stoker/openapi/schemas";
 
 import { REGISTER_READERS } from "@/lib/controlled-register";
-import { requireMembershipRole } from "@/middlewares/auth";
-import { facilityHeaders, tenantResponses } from "@/routes/facility/facility.routes";
+import { requireClinicalRole, requireMembershipRole } from "@/middlewares/auth";
+import { clinicalResponses, facilityHeaders, tenantResponses } from "@/routes/facility/facility.routes";
 
 /**
  * The controlled-drug register (rule 12): written by the stock ledger itself,
@@ -13,6 +13,7 @@ import { facilityHeaders, tenantResponses } from "@/routes/facility/facility.rou
  */
 const tags = ["Controlled drugs"];
 const readers = requireMembershipRole(...REGISTER_READERS);
+const pharmacists = requireClinicalRole("pharmacist");
 
 const PersonSchema = z.object({ name: z.string(), licence: z.string().nullable() }).nullable();
 const KINDS = ["brought_forward", "receipt", "receipt_reversed", "transfer_out", "transfer_in", "dispense", "dispense_cancelled", "dispense_returned", "adjustment"] as const;
@@ -67,3 +68,63 @@ export const viewRegister = createRoute({
 });
 
 export type ViewRegisterRoute = typeof viewRegister;
+
+const RefusalSchema = z.object({ message: z.string(), code: z.string() });
+
+const ControlledDrugSchema = z.object({
+  code: z.string(),
+  genericName: z.string(),
+  strength: z.string(),
+  form: z.string(),
+  /** Its national schedule; null for a drug added here. */
+  schedule: z.enum(["I", "II", "III", "IV"]).nullable(),
+  /** When and by whom it was added here; null for a scheduled drug. */
+  addedAt: z.string().nullable(),
+  addedByName: z.string().nullable(),
+  /** Each store with a register page for it, by name, with its balance now. */
+  stores: z.array(z.object({ storeId: z.uuid(), storeName: z.string(), balance: z.number() })),
+});
+
+const AddBodySchema = z.strictObject({
+  drugCode: z.string().trim().toUpperCase().regex(/^[A-Z0-9][A-Z0-9._/-]{0,31}$/, "A catalogue drug code"),
+});
+
+export const listControlledDrugs = createRoute({
+  tags,
+  method: "get",
+  path: "/controlled-drugs",
+  summary: "The drugs controlled here",
+  description:
+    "Every drug the facility added to its controlled list, and every scheduled drug it stocks or has a register "
+    + "page for, by name: its schedule, or when and by whom it was added, and each store's balance on the "
+    + "register. The register's pages, without their lines, so not audited.",
+  middleware: [readers] as const,
+  request: { headers: facilityHeaders },
+  responses: {
+    [HttpStatusCodes.OK]: jsonContent(z.object({ drugs: z.array(ControlledDrugSchema) }), "By name"),
+    ...tenantResponses,
+  },
+});
+
+export const addControlledDrug = createRoute({
+  tags,
+  method: "post",
+  path: "/controlled-drugs",
+  summary: "Add a drug to the controlled list",
+  description:
+    "By a pharmacist (gap 46, board 20), for good: a drug added is never removed. It is then controlled here as "
+    + "a scheduled drug is, and what each store holds of it is brought into the register. Refused for a drug "
+    + "already controlled (`already_controlled`), one not in the catalogue or retired (`drug_not_found`), and one "
+    + "stocked here in two base units (`two_units`). Audited.",
+  middleware: [pharmacists] as const,
+  request: { headers: facilityHeaders, body: jsonContentRequired(AddBodySchema, "The drug") },
+  responses: {
+    [HttpStatusCodes.CREATED]: jsonContent(ControlledDrugSchema, "Added"),
+    [HttpStatusCodes.CONFLICT]: jsonContent(RefusalSchema, "Not added"),
+    [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(AddBodySchema), "Not a drug code"),
+    ...clinicalResponses,
+  },
+});
+
+export type ListControlledDrugsRoute = typeof listControlledDrugs;
+export type AddControlledDrugRoute = typeof addControlledDrug;

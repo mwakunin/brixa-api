@@ -6,7 +6,7 @@ import type { MembershipRole } from "@/db/schema";
 import { drugCatalogue, encounters, memberships, observations, orderItems, orders, patientAllergies, patientNumbers, patients, user } from "@/db/schema";
 
 import type { PrintedContent } from "./document-content";
-import type { Drug, DrugRoute } from "./drug-catalogue";
+import type { CurrentDrug, Drug, DrugRoute } from "./drug-catalogue";
 import type { OrderActor } from "./orders";
 import type { PatientActor } from "./patients";
 
@@ -233,7 +233,7 @@ function printedAllergies(told: string[]): string {
 }
 
 interface Line {
-  drug: Drug;
+  drug: CurrentDrug;
   input: MedicineInput;
   route: DrugRoute;
   quantity: string;
@@ -296,7 +296,7 @@ function medicineTable(lines: Line[]): NonNullable<PrintedContent["table"]> {
       { label: "Instructions" },
     ],
     rows: lines.map(l => [
-      `${describeDrug(l.drug)}${l.drug.controlledSchedule ? ` (controlled, Schedule ${l.drug.controlledSchedule})` : ""}`,
+      `${describeDrug(l.drug)}${l.drug.controlled ? ` (controlled${l.drug.controlledSchedule ? `, Schedule ${l.drug.controlledSchedule}` : ""})` : ""}`,
       `${printedQuantity(Number(l.input.doseAmount).toFixed(3))} ${l.drug.doseUnit}`,
       ROUTE_LABELS[l.route],
       FREQUENCY_LABELS[l.input.frequency],
@@ -377,10 +377,10 @@ export async function prescribe(
 }
 
 /** Each medicine's catalogue drug, refusing one not in it, an injected route for a product not made for injection, or a controlled drug from a nurse. */
-async function catalogueDrugs(tx: AppDb, items: MedicineInput[], actor: OrderActor): Promise<Drug[]> {
+async function catalogueDrugs(tx: AppDb, items: MedicineInput[], actor: OrderActor): Promise<CurrentDrug[]> {
   if (new Set(items.map(i => i.drugCode)).size !== items.length)
     throw new PrescriptionError("duplicate_drug");
-  const drugs: Drug[] = [];
+  const drugs: CurrentDrug[] = [];
   for (const [i, item] of items.entries()) {
     const drug = await currentDrug(tx, item.drugCode);
     if (!drug)
@@ -390,13 +390,13 @@ async function catalogueDrugs(tx: AppDb, items: MedicineInput[], actor: OrderAct
       throw new PrescriptionError("not_injectable", [], i);
     drugs.push(drug);
   }
-  if (drugs.some(d => d.controlledSchedule) && !actor.roles.some(r => CONTROLLED_PRESCRIBERS.includes(r)))
+  if (drugs.some(d => d.controlled) && !actor.roles.some(r => CONTROLLED_PRESCRIBERS.includes(r)))
     throw new PrescriptionError("controlled_prescriber");
   return drugs;
 }
 
 /** The lines to print, once a child's weight and the patient's allergies allow them. */
-async function screened(tx: AppDb, patientId: string, items: MedicineInput[], drugs: Drug[], today: string): Promise<{ lines: Line[]; weight: string | null }> {
+async function screened(tx: AppDb, patientId: string, items: MedicineInput[], drugs: CurrentDrug[], today: string): Promise<{ lines: Line[]; weight: string | null }> {
   // Shared, so an allergy recorded meanwhile waits for this prescription (allergies lock the patient).
   const [patient] = await tx.select({ dateOfBirth: patients.dateOfBirth }).from(patients).where(eq(patients.id, patientId)).for("share").limit(1);
   const child = ageInYears(patient.dateOfBirth, today) < CHILD_UNDER_YEARS;
@@ -472,7 +472,7 @@ async function auditIssued(
     entityType: "encounter",
     entityId: encounterId,
     summary: `Prescribed ${codes.join(", ")} (${number})`,
-    detail: { orderId, number, drugs: codes, controlled: lines.filter(l => l.drug.controlledSchedule).map(l => l.drug.code) },
+    detail: { orderId, number, drugs: codes, controlled: lines.filter(l => l.drug.controlled).map(l => l.drug.code) },
   });
   for (const line of lines.filter(l => l.overridden.length > 0)) {
     await recordAudit(tx, {

@@ -41,6 +41,8 @@ const DrugSchema = z.object({
   route: z.enum(DRUG_ROUTES),
   /** A controlled drug's schedule (I to IV); null if not controlled. */
   controlledSchedule: z.enum(["I", "II", "III", "IV"]).nullable(),
+  /** Scheduled, or added to this facility's controlled list: a doctor or clinical officer prescribes it. */
+  controlled: z.boolean(),
 });
 
 const MedicineBodySchema = z.strictObject({

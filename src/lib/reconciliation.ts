@@ -129,7 +129,8 @@ const CHECKS: { identity: Identity; query: SQL }[] = [
         GROUP BY m.store_id, si.drug_code
       ) m ON m.store_id = r.store_id AND m.drug_code = r.drug_code
       WHERE coalesce(r.balance, 0) <> coalesce(m.total, 0)
-        AND (r.id IS NOT NULL OR m.drug_code IN (SELECT code FROM drug_catalogue WHERE controlled_schedule IS NOT NULL))`,
+        AND (r.id IS NOT NULL OR m.drug_code IN (SELECT code FROM drug_catalogue WHERE controlled_schedule IS NOT NULL)
+          OR m.drug_code IN (SELECT drug_code FROM facility_controlled_drugs))`,
   },
 ];
 

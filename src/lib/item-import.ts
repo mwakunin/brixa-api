@@ -2,7 +2,7 @@ import { and, eq, gte, inArray, isNotNull, isNull, lte, sql } from "drizzle-orm"
 
 import type { AppDb } from "@/db";
 
-import { billableItems, controlledDrugRegister, drugCatalogue, priceChangeLines, priceChanges, stockItems } from "@/db/schema";
+import { billableItems, controlledDrugRegister, drugCatalogue, facilityControlledDrugs, priceChangeLines, priceChanges, stockItems } from "@/db/schema";
 
 import type { DrugMatch } from "./drug-catalogue";
 import type { PatientActor } from "./patients";
@@ -197,6 +197,7 @@ async function drugUnitsOf(tx: AppDb, rows: ParsedRow[], drugCodes: string[]): P
     : [
         ...await tx.select({ code: drugCatalogue.code }).from(drugCatalogue).where(and(inArray(drugCatalogue.code, drugCodes), isNotNull(drugCatalogue.controlledSchedule))),
         ...await tx.selectDistinct({ code: controlledDrugRegister.drugCode }).from(controlledDrugRegister).where(inArray(controlledDrugRegister.drugCode, drugCodes)),
+        ...await tx.select({ code: facilityControlledDrugs.drugCode }).from(facilityControlledDrugs).where(inArray(facilityControlledDrugs.drugCode, drugCodes)),
       ].map(d => d.code));
   const units: Snapshot["drugUnits"] = new Map(controlled.size === 0
     ? []

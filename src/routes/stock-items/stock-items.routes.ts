@@ -34,6 +34,8 @@ const DrugSchema = z.object({
   /** What a prescription's quantity is counted in. */
   doseUnit: z.string(),
   controlledSchedule: z.enum(["I", "II", "III", "IV"]).nullable(),
+  /** Scheduled, or added to the facility's controlled list (gap 46): what a witness and a pharmacist are asked for. */
+  controlled: z.boolean(),
 });
 
 const StockItemSchema = z.object({

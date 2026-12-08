@@ -12,6 +12,7 @@ import type { WorklistPatient } from "./worklist-patient";
 
 import { allergiesOf } from "./allergies";
 import { recordAudit } from "./audit";
+import { isControlled } from "./controlled";
 import { businessDate } from "./dates";
 import { DispenseError, mayGiveControlled } from "./dispensing";
 import { observationsOf } from "./observations";
@@ -39,6 +40,8 @@ export interface WaitingMedicine {
   /** Prepared and waiting to be handed over. */
   prepared: boolean;
   controlledSchedule: string | null;
+  /** Scheduled, or added to the facility's controlled list (gap 46). */
+  controlled: boolean;
   /** How the pharmacy's shelf stands for it, measured against this medicine alone: `stockFlagOf`. */
   stockFlag: StockFlag;
 }
@@ -146,6 +149,7 @@ async function waiting(tx: AppDb, pharmacyId: string | null, today: string, orde
       prescribedByName: user.name,
       medicine: orderItems,
       controlledSchedule: drugCatalogue.controlledSchedule,
+      controlled: isControlled(orderItems.drugCode),
       ...patientColumns,
     })
     .from(orderItems)
@@ -196,6 +200,7 @@ async function waiting(tx: AppDb, pharmacyId: string | null, today: string, orde
       givenOtherUnits: otherUnits.has(r.medicine.id),
       prepared: prepared.has(r.medicine.id),
       controlledSchedule: r.controlledSchedule,
+      controlled: r.controlled,
     };
     prescription.medicines.push({ ...medicine, stockFlag: shelf ? stockFlagOf(medicine, shelf.get(medicine.drugCode)) : null });
     byOrder.set(r.orderId, prescription);
@@ -342,7 +347,7 @@ export async function pharmacyPrescription(
       durationDays: as.durationDays,
       instructions: as.instructions,
       allergyOverrideReason: as.allergyOverrideReason,
-      needsPharmacist: m.controlledSchedule !== null && !mayGiveControlled(actor),
+      needsPharmacist: m.controlled && !mayGiveControlled(actor),
       products: products.get(m.drugCode) ?? [],
     };
   });

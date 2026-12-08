@@ -1,3 +1,5 @@
+import type { SQL } from "drizzle-orm";
+
 import { and, desc, eq, sql } from "drizzle-orm";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -362,5 +364,117 @@ describe("the controlled-drug register", () => {
     // Let back in after their access had ended: a grant from before opens nothing.
     await db.update(memberships).set({ returnedAt: new Date(Date.now() + 1_000) }).where(eq(memberships.id, medicalAdmin.actor.membershipId));
     expect((await dispenseLine(medicalAdmin)).patientHidden).toBe(true);
+  });
+});
+
+describe("the facility's own controlled drugs (gap 46)", () => {
+  const add = (drugCode: string, who: StaffMember = pharmacist) => post("/controlled-drugs", who, { drugCode });
+
+  async function refused(res: Response, status = 409): Promise<string> {
+    expect(res.status).toBe(status);
+    return (await res.json()).code;
+  }
+
+  it("are added by a pharmacist, their stock brought into the register, then kept as a scheduled drug is", async () => {
+    const ibuprofen = await stockItem("IBU-400", "IBU-400-TAB", "tablet");
+    const ward = (await created(await post("/stores", h.admin, { name: "Ward 1", kind: "ward" }))).id;
+    const held = await receive(main, ibuprofen, "I1", 100);
+    await receive(pharmacy, ibuprofen, "I2", 30);
+    expect(await page(pharmacy, "IBU-400-TAB")).toEqual([]);
+
+    const added = await created(await add("IBU-400-TAB"));
+
+    expect(added).toMatchObject({ code: "IBU-400-TAB", genericName: "Ibuprofen", schedule: null, addedAt: expect.any(String), addedByName: "Test User" });
+    // What each store held is brought forward; what moves after is written as it moves, in a store with no page too.
+    expect((await page(main, "IBU-400-TAB")).map(l => [l.kind, l.quantity, l.balance])).toEqual([["brought_forward", 100, 100]]);
+    await receive(pharmacy, ibuprofen, "I3", 20);
+    await receive(ward, ibuprofen, "I4", 5);
+    expect((await page(pharmacy, "IBU-400-TAB")).map(l => [l.kind, l.balance])).toEqual([["brought_forward", 30], ["receipt", 50]]);
+    expect((await page(ward, "IBU-400-TAB")).map(l => [l.kind, l.balance])).toEqual([["receipt", 5]]);
+    const [entry] = await db.select().from(auditLog).where(eq(auditLog.action, "controlled_drug.added"));
+    expect(entry).toMatchObject({ actorId: pharmacist.id, detail: { drugCode: "IBU-400-TAB" } });
+
+    // As a scheduled drug: adjusted by a pharmacist, prescribed by a doctor or clinical officer, counted in one unit.
+    expect(await refused(await post("/stock-adjustments", storekeeper, { storeId: main, kind: "damaged", lines: [{ batchId: held.items[0].batchId, quantity: -1 }] }), 403)).toBe("controlled_dispenser");
+    const visit = await created(await post("/encounters", h.nurse, { patientId: await h.patient(), kind: "opd" }));
+    expect(await refused(await post(`/encounters/${visit.id}/prescriptions`, h.nurse, { items: [{ drugCode: "IBU-400-TAB", doseAmount: "1", frequency: "tds", durationDays: 3 }] }), 403)).toBe("controlled_prescriber");
+    const strips = (await created(await post("/billable-items", h.admin, { code: "IBU-STRIP", name: "IBU-STRIP", category: "drug" }))).id;
+    expect(await refused(await post("/stock-items", h.admin, { billableItemId: strips, drugCode: "IBU-400-TAB", baseUnit: "strip", packSize: 1 }))).toBe("base_unit_differs");
+    // Shown as controlled where a drug is found, though it has no schedule.
+    const found = (await (await call("GET", "/drugs?q=ibupro", h.facility.id, h.nurse)).json()).drugs;
+    expect(found).toEqual([expect.objectContaining({ code: "IBU-400-TAB", controlledSchedule: null, controlled: true })]);
+
+    const { drugs } = await (await call("GET", "/controlled-drugs", h.facility.id, h.auditor)).json();
+    expect(drugs).toEqual([
+      expect.objectContaining({
+        code: "IBU-400-TAB",
+        schedule: null,
+        addedByName: "Test User",
+        stores: [
+          { storeId: main, storeName: "Main store", balance: 100 },
+          { storeId: pharmacy, storeName: "Pharmacy", balance: 50 },
+          { storeId: ward, storeName: "Ward 1", balance: 5 },
+        ],
+      }),
+      // Scheduled, and stocked here, though nothing of it has come in.
+      expect.objectContaining({ code: "MOR-10-INJ", schedule: "II", addedAt: null, addedByName: null, stores: [] }),
+    ]);
+    expect((await call("GET", "/controlled-drugs", h.facility.id, storekeeper)).status).toBe(403);
+  });
+
+  it("are added by a pharmacist alone, once, for a current drug counted in one unit, and never removed", async () => {
+    for (const who of [storekeeper, h.admin, await staff(["pharm_tech"], "PPB-333")])
+      expect((await add("PCM-500-TAB", who)).status).toBe(403);
+    expect(await refused(await add("MOR-10-INJ"))).toBe("already_controlled");
+    expect(await refused(await add("NOPE-1"))).toBe("drug_not_found");
+    await db.execute(sql`UPDATE drug_catalogue SET retired_at = now() WHERE code = 'AMX-500-CAP'`);
+    expect(await refused(await add("AMX-500-CAP"))).toBe("drug_not_found");
+    // Two units are allowed of a drug no register counts, but it cannot then be added.
+    await stockItem("IBU-A", "IBU-400-TAB", "tablet");
+    await stockItem("IBU-B", "IBU-400-TAB", "strip");
+    expect(await refused(await add("IBU-400-TAB"))).toBe("two_units");
+
+    await created(await add("PCM-500-TAB"));
+    expect(await refused(await add("PCM-500-TAB"))).toBe("already_controlled");
+    const write = (statement: SQL) => db.execute(statement).then(() => null, (e: unknown) => e);
+    expect(pgErrorCode(await write(sql`DELETE FROM facility_controlled_drugs`))).toBe("23001");
+    expect(pgErrorCode(await write(sql`UPDATE facility_controlled_drugs SET drug_code = 'AMX-125-SUSP'`))).toBe("23001");
+  });
+
+  it("waits for a movement of the drug still being written, so its stock is brought forward whole", async () => {
+    const ibuprofen = await stockItem("IBU-400", "IBU-400-TAB", "tablet");
+    let release!: () => void;
+    const mayCommit = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let ready!: () => void;
+    const started = new Promise<void>((resolve) => {
+      ready = resolve;
+    });
+    let holderPid = 0;
+    const arriving = runAsFacility(h.facility.id, async (tx) => {
+      try {
+        await receiveGoods(tx, h.facility.id, { storeId: main, supplier: "MEDS", checkedBy: h.admin.actor.membershipId, lines: [{ stockItemId: ibuprofen, batchNumber: "I1", expiresOn: inDays(300), units: 10, totalCostCents: 1000 }] }, storekeeper.actor);
+        holderPid = await backendPid(tx);
+      }
+      finally {
+        ready();
+        await mayCommit;
+      }
+    });
+    await started;
+
+    const adding = add("IBU-400-TAB");
+    try {
+      expect(await waitForBlockedBackend(holderPid)).toBe(true);
+    }
+    finally {
+      release();
+      await Promise.allSettled([arriving, adding]);
+    }
+    expect((await adding).status).toBe(201);
+    await receive(main, ibuprofen, "I2", 5);
+
+    expect((await page(main, "IBU-400-TAB")).map(l => [l.kind, l.balance])).toEqual([["brought_forward", 10], ["receipt", 15]]);
   });
 });

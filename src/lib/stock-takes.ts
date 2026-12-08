@@ -1,12 +1,13 @@
-import { and, asc, desc, eq, getTableColumns, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, getTableColumns, inArray, sql } from "drizzle-orm";
 
 import type { AppDb } from "@/db";
 
-import { billableItems, drugCatalogue, stockAdjustments, stockBatches, stockItems, stockMovements, stockTakeLines, stockTakes, stores } from "@/db/schema";
+import { billableItems, stockAdjustments, stockBatches, stockItems, stockMovements, stockTakeLines, stockTakes, stores } from "@/db/schema";
 
 import type { DispenseActor } from "./dispensing";
 
 import { recordAudit } from "./audit";
+import { isControlled } from "./controlled";
 import { isUniqueViolation } from "./db-errors";
 import { mayGiveControlled } from "./dispensing";
 import { STOCK_READERS } from "./goods-received";
@@ -68,8 +69,7 @@ async function countsControlled(tx: AppDb, batchIds: string[]): Promise<boolean>
     .select({ id: stockBatches.id })
     .from(stockBatches)
     .innerJoin(stockItems, eq(stockItems.id, stockBatches.stockItemId))
-    .innerJoin(drugCatalogue, eq(drugCatalogue.code, stockItems.drugCode))
-    .where(and(inArray(stockBatches.id, batchIds), isNotNull(drugCatalogue.controlledSchedule)))
+    .where(and(inArray(stockBatches.id, batchIds), isControlled(stockItems.drugCode)))
     .limit(1);
   return found !== undefined;
 }

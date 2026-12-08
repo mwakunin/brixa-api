@@ -923,7 +923,7 @@ Designed to the level of key rules. Detailed sketches come with their phase (`RO
   - A `drug` item names its catalogue drug (`drug_code`), current when set up. A consumable names none.
   - **`base_unit`** (what one is counted in: `tablet`, `mL`, `vial`, `pair`) and **`pack_size`** (base units per pack) are always given. They are not derived from the drug's dose unit, which for a cream is an "application" and cannot be counted on a shelf.
   - The billable item, the drug and the base unit are fixed once set, held by column privileges as well as the routes. Stock will be counted in that unit (1b), so a different unit is a new stock item. The pack size may change, and the item may be retired.
-  - Controlled drugs are known from the catalogue's schedule, which the list shows with each drug. Nothing about them is copied onto the item.
+  - Controlled drugs are known from the catalogue's schedule and the facility's own list (gap 46, below). The list shows both with each drug: `controlledSchedule`, and `controlled`, true for either. Nothing about them is copied onto the item.
 - **`reorder_levels`:** one per item per store, in base units. Zero flags nothing, so a level is set to zero, never removed. `PUT /stores/{id}/reorder-levels` sets the items given and leaves the store's others. Each change is audited with its old and new level, and a request that changes nothing writes nothing. The store's row is locked first, so two changes at once each audit what they replaced.
 - **Audit actions:** `store.created`, `store.updated`, `stock_item.created`, `stock_item.updated` and `reorder_levels.set`, each with its old and new values where something changed. They are the first actions added as rows of `audit_actions` (migration 0075), not a CHECK rewrite.
 - **Who** (`STOCK_KEEPERS`, `src/lib/stock-items.ts`):
@@ -1090,7 +1090,7 @@ Designed to the level of key rules. Detailed sketches come with their phase (`RO
 
 **As built (P4, slice 4): the controlled-drug register.** Decided 2026-11-16 (`ROADMAP.md` P4, slice 4; contents per question 8, until PPB answers). `controlled_drug_register`; written in migration 0093, read in `src/lib/controlled-register.ts`.
 
-- **Written by the ledger:** `controlled_drug_register_write`, an `AFTER INSERT` trigger on `stock_movements`, writes a line for every movement of a batch whose catalogue drug has a schedule, in the movement's transaction. Receipts, transfers, dispensing and its cancellation, returns and adjustments are all covered, with no code path of their own.
+- **Written by the ledger:** `controlled_drug_register_write`, an `AFTER INSERT` trigger on `stock_movements`, writes a line for every movement of a batch whose catalogue drug has a schedule, or is on the facility's own list (migration 0144), in the movement's transaction. Receipts, transfers, dispensing and its cancellation, returns and adjustments are all covered, with no code path of their own.
   - `SECURITY DEFINER`: the app role only reads the register, so no request can add, change or leave out a line. The function names the facility in every query.
   - An append-only trigger holds every role. A wrong line is corrected by the movement that corrects the stock.
   - **A page, once open, records every movement of its drug in that store**, whether or not the drug is still scheduled, so clearing and restoring a schedule never leaves the register behind the ledger (migration 0094).
@@ -1108,6 +1108,15 @@ Designed to the level of key rules. Detailed sketches come with their phase (`RO
 - **`GET /controlled-register?drugCode=&storeId=&from=&to=&offset=`** is read by pharmacists, the facility admin and the auditor. It shows 500 lines at a time, oldest first, with the balance before the first line shown: that line's balance less its quantity, by entry order. It is audited (`controlled_register.viewed`) with the patients' ids, and a drug or store that isn't there answers 404.
   - **On a medicine marked sensitive** (slice 3c), a line's patient shows to pharmacists, to a member given its category, and through the reader's break-glass grant on that patient (rule 27). Anyone else sees the line with `patient: null` and `patientHidden: true`. The audit entry lists only the patients shown, with how many were hidden and the grants used, and a grant used alerts the dispenser as other reads through it do.
 - **Not yet:** opening entries at P6's cutover; the printed register (P6 reports); PPB's answer on what it must hold.
+
+**As built (PR 3, gap 46): the facility's own controlled drugs.** Decided 2026-12-08 (board 20). `facility_controlled_drugs`, migration 0144; `src/lib/controlled.ts`.
+
+- **A pharmacist adds a drug** the national schedule leaves out (`POST /controlled-drugs`, `{ drugCode }`, behind the practising licence), and from then it is **controlled here as a scheduled drug is**: its register, who adjusts, counts, prepares, hands over and prescribes it, and its one base unit. Nobody removes it: the table is append-only, `TRUNCATE` too, so its pages never stop.
+  - Refused: a drug not current in the catalogue (`drug_not_found`); one scheduled, or added already (`already_controlled`); one this facility stocks in two base units (`two_units`, raised by the trigger as `stock_items_one_unit_per_drug`). Audited `controlled_drug.added`.
+  - **Its stock is brought forward** by an `AFTER INSERT` trigger (`SECURITY DEFINER`): it holds the ledger and the stock items still (`SHARE` mode, as the catalogue load does), refuses two units, and opens a page in each store holding the drug, with what it holds. A movement already being written commits first and is counted; one after waits, then writes on the page.
+  - The register's trigger and `stock_items_one_unit_per_drug` read the list beside the schedule; the daily reconciliation treats a listed drug held in a store with no page as drift; the item import counts it in one unit.
+- **`isControlled(code)`** is the one test in the app, where a scheduled drug was tested before. Row security limits the list to the facility in hand. Answers that show a drug gain `controlled` beside `controlledSchedule`: the drug search, stock items, and the pharmacy's medicines. A prescription prints "(controlled)" for a listed drug, and "(controlled, Schedule II)" for a scheduled one.
+- **`GET /controlled-drugs`** (pharmacists, the facility admin, the auditor) lists the drugs controlled here: those added, with who added them and when, and those scheduled that are stocked here or have a page, each with its balance per store.
 
 **As built (P4, slice 5): stock takes.** Decided 2026-11-16 (`ROADMAP.md` P4, slice 5; question 9). `stock_takes` and `stock_take_lines`; `src/lib/stock-takes.ts`. Numbered from a yearly `STK-` series, registered at onboarding and backfilled by migration 0096.
 
@@ -1165,7 +1174,7 @@ Designed to the level of key rules. Detailed sketches come with their phase (`RO
 
 ## 10. Append-only and immutable data
 
-**Append-only** (enforced by a trigger; the app role holds `INSERT` and `SELECT` only): `audit_log`, `mpesa_transactions`, `gateway_exchanges`, `eligibility_checks`, `stock_movements`, `controlled_drug_register`, `lab_result_reviews`, `stand_in_acts`. A second trigger refuses `TRUNCATE` on each, the owner included, since row triggers do not fire for it (migration 0115; `eligibility_checks` gets its own with the table, `stand_in_acts` in migration 0141). Also `sign_in_events`, the sign-in log, which is global rather than a tenant table: Better Auth's role holds `INSERT` alone, the app role nothing, and Brixa support exports it on the owner connection.
+**Append-only** (enforced by a trigger; the app role holds `INSERT` and `SELECT` only): `audit_log`, `mpesa_transactions`, `gateway_exchanges`, `eligibility_checks`, `stock_movements`, `controlled_drug_register`, `lab_result_reviews`, `stand_in_acts`, `facility_controlled_drugs`. A second trigger refuses `TRUNCATE` on each, the owner included, since row triggers do not fire for it (migration 0115; `eligibility_checks` gets its own with the table, `stand_in_acts` in migration 0141, `facility_controlled_drugs` in 0144). Also `sign_in_events`, the sign-in log, which is global rather than a tenant table: Better Auth's role holds `INSERT` alone, the app role nothing, and Brixa support exports it on the owner connection.
 
 **Immutable once finalised** (a trigger refuses updates to frozen columns; corrections are a credit note, a new version or an addendum):
 

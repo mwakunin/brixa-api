@@ -2,7 +2,7 @@ import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
 
 import type { AppDb } from "@/db";
 
-import { billableItems, chargeAssignments, dispenseLines, dispenseReturns, dispenses, drugCatalogue, encounters, invoiceLines, invoices, sensitiveDrugs, stockBatches, stockItems, stockMovements } from "@/db/schema";
+import { billableItems, chargeAssignments, dispenseLines, dispenseReturns, dispenses, encounters, invoiceLines, invoices, sensitiveDrugs, stockBatches, stockItems, stockMovements } from "@/db/schema";
 
 import type { DispenseActor } from "./dispensing";
 import type { PatientActor } from "./patients";
@@ -11,6 +11,7 @@ import { AdjustmentError, requestAdjustment } from "./adjustments";
 import { recordAudit } from "./audit";
 import { assignedByCharge } from "./billing";
 import { dispenseCharges, replaceDispenseCharge } from "./charges";
+import { isControlled } from "./controlled";
 import { businessDate } from "./dates";
 import { DISPENSERS, mayGiveControlled } from "./dispensing";
 import { chargeAmountCents } from "./money";
@@ -67,19 +68,18 @@ interface LineContext {
   dispenseId: string;
   storeId: string;
   encounterId: string;
-  schedule: string | null;
+  controlled: boolean;
   code: string;
 }
 
 /** The line, its encounter and dispense locked (M8), refusing one not handed over. */
 async function lockLine(tx: AppDb, lineId: string): Promise<LineContext> {
   const [found] = await tx
-    .select({ id: dispenseLines.id, quantity: dispenseLines.quantity, dispenseId: dispenseLines.dispenseId, encounterId: dispenses.encounterId, storeId: dispenses.storeId, schedule: drugCatalogue.controlledSchedule, code: billableItems.code })
+    .select({ id: dispenseLines.id, quantity: dispenseLines.quantity, dispenseId: dispenseLines.dispenseId, encounterId: dispenses.encounterId, storeId: dispenses.storeId, controlled: isControlled(stockItems.drugCode), code: billableItems.code })
     .from(dispenseLines)
     .innerJoin(dispenses, eq(dispenses.id, dispenseLines.dispenseId))
     .innerJoin(stockItems, eq(stockItems.id, dispenseLines.stockItemId))
     .innerJoin(billableItems, eq(billableItems.id, stockItems.billableItemId))
-    .leftJoin(drugCatalogue, eq(drugCatalogue.code, stockItems.drugCode))
     .where(eq(dispenseLines.id, lineId))
     .limit(1);
   if (!found)
@@ -198,7 +198,7 @@ export async function recordReturn(
   today = businessDate(),
 ): Promise<ReturnRow> {
   const line = await lockLine(tx, lineId);
-  if (line.schedule && !mayGiveControlled(actor))
+  if (line.controlled && !mayGiveControlled(actor))
     throw new ReturnError("controlled_dispenser");
   if (input.quantity > line.quantity - await returnedOf(tx, line.id, ["done", "pending"]))
     throw new ReturnError("more_than_given");

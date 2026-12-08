@@ -535,6 +535,7 @@ export const auditLog = pgTable("audit_log", {
     | "dispense.viewed"
     | "dispense_return.listed"
     | "controlled_register.viewed"
+    | "controlled_drug.added"
     | "stock_take.opened"
     | "stock_take.counted"
     | "stock_take.submitted"
@@ -3269,6 +3270,25 @@ export const controlledDrugRegister = pgTable("controlled_drug_register", {
   check("controlled_drug_register_source", sql`(${t.kind} = 'brought_forward') = (${t.movementId} IS NULL)`),
 ]);
 
+/**
+ * A drug this facility keeps on its controlled-drug register though no
+ * national schedule lists it (gap 46, board 20): added by a pharmacist, never
+ * removed. Controlled here as a scheduled drug is, everywhere
+ * (`lib/controlled.ts`). Adding one brings what each store holds of it into
+ * the register (a trigger, migration 0144). Append-only.
+ */
+export const facilityControlledDrugs = pgTable("facility_controlled_drugs", {
+  id: uuid().primaryKey().defaultRandom(),
+  facilityId: uuid().notNull().references(() => facilities.id),
+  drugCode: text().notNull(),
+  addedBy: uuid().notNull(),
+  addedAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
+}, t => [
+  unique("facility_controlled_drugs_drug_key").on(t.facilityId, t.drugCode),
+  foreignKey({ name: "facility_controlled_drugs_drug_fk", columns: [t.drugCode], foreignColumns: [drugCatalogue.code] }),
+  foreignKey({ name: "facility_controlled_drugs_added_by_fk", columns: [t.facilityId, t.addedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
+]);
+
 // ---------------------------------------------------------------------------
 // Charges (SCHEMA.md §7.2)
 // ---------------------------------------------------------------------------
@@ -4326,6 +4346,7 @@ export const TENANT_TABLES = [
   "stock_adjustment_lines",
   "sensitive_drugs",
   "controlled_drug_register",
+  "facility_controlled_drugs",
   "stock_takes",
   "stock_take_lines",
 ] as const;

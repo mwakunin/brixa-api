@@ -2,13 +2,14 @@ import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 
 import type { AppDb } from "@/db";
 
-import { billableItems, drugCatalogue, stockAdjustmentLines, stockAdjustments, stockBatches, stockItems, stockMovements, stockTakeLines, stockTakes, stores } from "@/db/schema";
+import { billableItems, stockAdjustmentLines, stockAdjustments, stockBatches, stockItems, stockMovements, stockTakeLines, stockTakes, stores } from "@/db/schema";
 
 import type { DispenseActor } from "./dispensing";
 import type { PatientActor } from "./patients";
 import type { Rejection, RejectionReason } from "./rejections";
 
 import { recordAudit } from "./audit";
+import { isControlled } from "./controlled";
 import { businessDate } from "./dates";
 import { mayGiveControlled } from "./dispensing";
 import { memberNames, nameIn } from "./member-names";
@@ -74,7 +75,7 @@ interface BatchFacts {
   expiresOn: string | null;
   totalCostCents: number;
   quantityReceived: number;
-  schedule: string | null;
+  controlled: boolean;
   onHand: number;
 }
 
@@ -86,12 +87,11 @@ async function batchFacts(tx: AppDb, storeId: string, ids: string[]): Promise<Ma
       expiresOn: stockBatches.expiresOn,
       totalCostCents: stockBatches.totalCostCents,
       quantityReceived: stockBatches.quantityReceived,
-      schedule: drugCatalogue.controlledSchedule,
+      controlled: isControlled(stockItems.drugCode),
       onHand: sql<string>`coalesce((SELECT sum(m.quantity) FROM stock_movements m WHERE m.batch_id = ${stockBatches.id} AND m.store_id = ${storeId}), 0)`,
     })
     .from(stockBatches)
     .innerJoin(stockItems, eq(stockItems.id, stockBatches.stockItemId))
-    .leftJoin(drugCatalogue, eq(drugCatalogue.code, stockItems.drugCode))
     .where(inArray(stockBatches.id, ids));
   return new Map(rows.map(r => [r.id, { ...r, onHand: Number(r.onHand) }]));
 }
@@ -124,7 +124,7 @@ export async function requestStockAdjustment(
     // A first look; approval looks again under the batch's lock.
     if (line.quantity < 0 && batch.onHand < -line.quantity)
       throw new StockAdjustmentError("not_enough_stock", number);
-    if (batch.schedule && !mayGiveControlled(actor))
+    if (batch.controlled && !mayGiveControlled(actor))
       throw new StockAdjustmentError("controlled_dispenser", number);
     const valueCents = Math.round(line.quantity * batch.totalCostCents / batch.quantityReceived);
     // Held in an integer column: KES 21 million either way.

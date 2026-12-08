@@ -3,7 +3,7 @@ import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { AppDb } from "@/db";
 import type { MembershipRole } from "@/db/schema";
 
-import { billableItems, dispenseLines, dispenses, drugCatalogue, encounters, medicinesNotSupplied, orderItems, orders, stockBatches, stockItems, stockMovements, stores } from "@/db/schema";
+import { billableItems, dispenseLines, dispenses, encounters, medicinesNotSupplied, orderItems, orders, stockBatches, stockItems, stockMovements, stores } from "@/db/schema";
 
 import type { PatientActor } from "./patients";
 import type { Taken } from "./stock-allocation";
@@ -11,6 +11,7 @@ import type { Taken } from "./stock-allocation";
 import { recordAudit } from "./audit";
 import { assignedByCharge } from "./billing";
 import { cancelDispenseCharges, captureDispenseCharge, dispenseCharges } from "./charges";
+import { isControlled } from "./controlled";
 import { businessDate } from "./dates";
 import { chargeAmountCents } from "./money";
 import { cashPriceList, resolvePrice } from "./prices";
@@ -191,10 +192,9 @@ async function planLines(tx: AppDb, orderId: string, lines: PrepareLine[], actor
   const preparing = await beingPrepared(tx, ids);
   const given = await handedOverOf(tx, ids);
   const items = await tx
-    .select({ id: stockItems.id, billableItemId: stockItems.billableItemId, drugCode: stockItems.drugCode, baseUnit: stockItems.baseUnit, isActive: stockItems.isActive, schedule: drugCatalogue.controlledSchedule, code: billableItems.code, name: billableItems.name })
+    .select({ id: stockItems.id, billableItemId: stockItems.billableItemId, drugCode: stockItems.drugCode, baseUnit: stockItems.baseUnit, isActive: stockItems.isActive, controlled: isControlled(stockItems.drugCode), code: billableItems.code, name: billableItems.name })
     .from(stockItems)
     .innerJoin(billableItems, eq(billableItems.id, stockItems.billableItemId))
-    .leftJoin(drugCatalogue, eq(drugCatalogue.code, stockItems.drugCode))
     .where(inArray(stockItems.id, lines.map(l => l.stockItemId.toLowerCase())));
   const itemOf = new Map(items.map(i => [i.id, i]));
 
@@ -213,7 +213,7 @@ async function planLines(tx: AppDb, orderId: string, lines: PrepareLine[], actor
     if (!item.isActive)
       throw new DispenseError("item_retired", number);
     // A controlled drug: a pharmacist, under a pharmacy licence (P4 question 4).
-    if (item.schedule && !mayGiveControlled(actor))
+    if (item.controlled && !mayGiveControlled(actor))
       throw new DispenseError("controlled_dispenser", number);
     return { line, medicine, item, ...quantityOf(line, number, medicine, item.baseUnit, given.get(medicine.id)) };
   });
@@ -371,14 +371,13 @@ async function lockDispense(tx: AppDb, id: string): Promise<DispenseRow> {
 export async function handOver(tx: AppDb, facilityId: string, id: string, actor: DispenseActor, clock?: Date): Promise<DispenseRow> {
   await lockDispense(tx, id);
   const at = clock ?? new Date();
-  const lines = await tx.select({ line: dispenseLines, schedule: drugCatalogue.controlledSchedule })
+  const lines = await tx.select({ line: dispenseLines, controlled: isControlled(stockItems.drugCode) })
     .from(dispenseLines)
     .innerJoin(stockItems, eq(stockItems.id, dispenseLines.stockItemId))
-    .leftJoin(drugCatalogue, eq(drugCatalogue.code, stockItems.drugCode))
     .where(eq(dispenseLines.dispenseId, id))
-    .then(rows => rows.map(r => ({ ...r.line, schedule: r.schedule })));
+    .then(rows => rows.map(r => ({ ...r.line, controlled: r.controlled })));
   // A controlled drug is handed over, as it is prepared, by a pharmacist under a pharmacy licence (P4 question 4).
-  if (lines.some(l => l.schedule) && !mayGiveControlled(actor))
+  if (lines.some(l => l.controlled) && !mayGiveControlled(actor))
     throw new DispenseError("controlled_dispenser");
   // An expired batch is never dispensed (P4 question 6), though it was in date when prepared.
   const [expired] = await tx.select({ id: stockBatches.id }).from(stockMovements).innerJoin(stockBatches, eq(stockBatches.id, stockMovements.batchId)).where(and(inArray(stockMovements.dispenseLineId, lines.map(l => l.id)), eq(stockMovements.kind, "dispense"), sql`${stockBatches.expiresOn} < ${businessDate(at)}`)).limit(1);

@@ -8,6 +8,7 @@ import { billableItems, controlledDrugRegister, drugCatalogue, stockItems } from
 import type { PatientActor } from "./patients";
 
 import { recordAudit } from "./audit";
+import { isControlled } from "./controlled";
 import { isUniqueViolation, pgConstraintName } from "./db-errors";
 import { itemOnHand } from "./stock-levels";
 
@@ -66,9 +67,9 @@ export interface StockItemInput {
   packSize: number;
 }
 
-/** Whether the register adds this drug here: it is scheduled, or a page opened while it was still records it. */
-async function onRegister(tx: AppDb, drugCode: string, schedule: string | null): Promise<boolean> {
-  if (schedule)
+/** Whether the register adds this drug here: it is controlled here, or a page opened while it was still records it. */
+async function onRegister(tx: AppDb, drugCode: string, controlled: boolean): Promise<boolean> {
+  if (controlled)
     return true;
   const [page] = await tx.select({ id: controlledDrugRegister.id }).from(controlledDrugRegister).where(eq(controlledDrugRegister.drugCode, drugCode)).limit(1);
   return page !== undefined;
@@ -86,10 +87,10 @@ export async function createStockItem(tx: AppDb, facilityId: string, input: Stoc
   if (item.category === "consumable" && drugCode)
     throw new StockItemError("not_a_drug_item");
   if (drugCode) {
-    const [drug] = await tx.select({ retiredAt: drugCatalogue.retiredAt, controlledSchedule: drugCatalogue.controlledSchedule }).from(drugCatalogue).where(eq(drugCatalogue.code, drugCode)).limit(1);
+    const [drug] = await tx.select({ retiredAt: drugCatalogue.retiredAt, controlled: isControlled(drugCatalogue.code) }).from(drugCatalogue).where(eq(drugCatalogue.code, drugCode)).limit(1);
     if (!drug || drug.retiredAt)
       throw new StockItemError("drug_not_found");
-    const [other] = await onRegister(tx, drugCode, drug.controlledSchedule)
+    const [other] = await onRegister(tx, drugCode, drug.controlled)
       ? await tx.select({ baseUnit: stockItems.baseUnit }).from(stockItems).where(and(eq(stockItems.drugCode, drugCode), ne(stockItems.baseUnit, input.baseUnit))).limit(1)
       : [];
     if (other)
@@ -165,6 +166,8 @@ export interface ShownDrug {
   form: string;
   doseUnit: string;
   controlledSchedule: "I" | "II" | "III" | "IV" | null;
+  /** Scheduled, or added to the facility's controlled list (gap 46). */
+  controlled: boolean;
 }
 
 export interface ShownStockItem {
@@ -184,7 +187,7 @@ export interface ShownStockItem {
 /** The facility's stock items, by code. Not patient data, so not audited. */
 export async function listStockItems(tx: AppDb, filter: { id?: string; drugCode?: string } = {}): Promise<ShownStockItem[]> {
   const rows = await tx
-    .select({ stockItem: stockItems, code: billableItems.code, name: billableItems.name, category: billableItems.category, drug: drugCatalogue })
+    .select({ stockItem: stockItems, code: billableItems.code, name: billableItems.name, category: billableItems.category, drug: drugCatalogue, controlled: isControlled(stockItems.drugCode) })
     .from(stockItems)
     .innerJoin(billableItems, eq(billableItems.id, stockItems.billableItemId))
     .leftJoin(drugCatalogue, eq(drugCatalogue.code, stockItems.drugCode))
@@ -194,7 +197,7 @@ export async function listStockItems(tx: AppDb, filter: { id?: string; drugCode?
     ))
     .orderBy(asc(billableItems.code));
 
-  return rows.map(({ stockItem, code, name, category, drug }) => ({
+  return rows.map(({ stockItem, code, name, category, drug, controlled }) => ({
     id: stockItem.id,
     billableItemId: stockItem.billableItemId,
     code,
@@ -202,7 +205,7 @@ export async function listStockItems(tx: AppDb, filter: { id?: string; drugCode?
     // Set up only on these two categories, and an item's category never changes.
     category: category as "drug" | "consumable",
     drug: drug
-      ? { code: drug.code, genericName: drug.genericName, strength: drug.strength, form: drug.form, doseUnit: drug.doseUnit, controlledSchedule: drug.controlledSchedule }
+      ? { code: drug.code, genericName: drug.genericName, strength: drug.strength, form: drug.form, doseUnit: drug.doseUnit, controlledSchedule: drug.controlledSchedule, controlled }
       : null,
     baseUnit: stockItem.baseUnit,
     packSize: stockItem.packSize,
