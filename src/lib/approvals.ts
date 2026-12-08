@@ -61,7 +61,7 @@ interface ApprovalRow extends Record<string, unknown> {
   type: ApprovalType;
   id: string;
   requested_by: string;
-  /** Raw rows carry instants as text. */
+  /** Rows read as JSON carry instants as text. */
   requested_at: string;
   patient_id: string | null;
   given_name: string | null;
@@ -75,6 +75,7 @@ interface ApprovalRow extends Record<string, unknown> {
   status: ApprovalStatus | "withdrawn";
   decided_by: string | null;
   decided_at: string | null;
+  stand_in_id: string | null;
   stood_in_for: StandInRole | null;
   rejection_reason: RejectionReason | null;
   rejection_note: string | null;
@@ -82,80 +83,78 @@ interface ApprovalRow extends Record<string, unknown> {
   received_by: string | null;
 }
 
+/** The one statement's one row: what waits (a page), how many wait of each type, and what was decided. */
+interface ListRow extends Record<string, unknown> {
+  waiting: ApprovalRow[];
+  waiting_by_type: Record<string, number>;
+  decided: ApprovalRow[];
+}
+
 /**
  * Every request, of every type, in one shape. A credit note, waiver or
  * write-off is typed by its kind; a reversal names the credit note it would
- * undo, or the bill.
+ * undo, or the bill. Each finds the stand-in who decided it by its own column.
  */
 const REQUESTS = sql`
   SELECT a.kind AS type, a.id, a.requested_by, a.requested_at, ac.patient_id, a.amount_cents,
     d.number AS reference, a.reason, NULL AS reversal_note, a.status, a.decided_by, a.decided_at,
-    a.rejection_reason, a.rejection_note, NULL::uuid AS received_by
+    a.rejection_reason, a.rejection_note, NULL::uuid AS received_by, sa.stand_in_id
   FROM invoice_adjustments a
   JOIN invoices i ON i.id = a.invoice_id
   JOIN accounts ac ON ac.id = i.account_id
   LEFT JOIN documents d ON d.id = i.document_id
+  LEFT JOIN stand_in_acts sa ON sa.invoice_adjustment_id = a.id
   UNION ALL
   SELECT 'adjustment_reversal', r.id, r.requested_by, r.requested_at, ac.patient_id, a.amount_cents,
     coalesce(cn.number, d.number), r.reason, NULL, r.status, r.decided_by, r.decided_at,
-    r.rejection_reason, r.rejection_note, NULL
+    r.rejection_reason, r.rejection_note, NULL, sa.stand_in_id
   FROM adjustment_reversals r
   JOIN invoice_adjustments a ON a.id = r.adjustment_id
   JOIN invoices i ON i.id = a.invoice_id
   JOIN accounts ac ON ac.id = i.account_id
   LEFT JOIN documents d ON d.id = i.document_id
   LEFT JOIN documents cn ON cn.id = a.document_id
+  LEFT JOIN stand_in_acts sa ON sa.adjustment_reversal_id = r.id
   UNION ALL
   SELECT 'refund', f.id, f.requested_by, f.requested_at, ac.patient_id, f.amount_cents,
     rc.number, f.reason, NULL, f.status, f.decided_by, f.decided_at,
-    f.rejection_reason, f.rejection_note, NULL
+    f.rejection_reason, f.rejection_note, NULL, sa.stand_in_id
   FROM refunds f
   JOIN payments p ON p.id = f.payment_id
   JOIN documents rc ON rc.id = p.document_id
   JOIN accounts ac ON ac.id = f.account_id
+  LEFT JOIN stand_in_acts sa ON sa.refund_id = f.id
   UNION ALL
   SELECT 'payment_reversal', q.id, q.requested_by, q.requested_at, ac.patient_id, p.amount_cents,
     rc.number, q.reason, q.note, q.status, q.decided_by, q.decided_at,
-    q.rejection_reason, q.rejection_note, p.received_by
+    q.rejection_reason, q.rejection_note, p.received_by, sa.stand_in_id
   FROM payment_reversals q
   JOIN payments p ON p.id = q.payment_id
   JOIN documents rc ON rc.id = p.document_id
   JOIN accounts ac ON ac.id = p.account_id
+  LEFT JOIN stand_in_acts sa ON sa.payment_reversal_id = q.id
   UNION ALL
   SELECT 'price_change', c.id, c.requested_by, c.requested_at, NULL, NULL,
     pl.name, c.reason, NULL, c.status, c.decided_by, c.decided_at,
-    c.rejection_reason, c.rejection_note, NULL
+    c.rejection_reason, c.rejection_note, NULL, sa.stand_in_id
   FROM price_changes c
   JOIN price_lists pl ON pl.id = c.price_list_id
+  LEFT JOIN stand_in_acts sa ON sa.price_change_id = c.id
   UNION ALL
   SELECT 'stock_adjustment', s.id, s.requested_by, s.requested_at, NULL,
     (SELECT sum(l.value_cents) FROM stock_adjustment_lines l WHERE l.adjustment_id = s.id),
     st.name, s.reason, NULL, s.status, s.decided_by, s.decided_at,
-    s.rejection_reason, s.rejection_note, NULL
+    s.rejection_reason, s.rejection_note, NULL, sa.stand_in_id
   FROM stock_adjustments s
   JOIN stores st ON st.id = s.store_id
+  LEFT JOIN stand_in_acts sa ON sa.stock_adjustment_id = s.id
   UNION ALL
   SELECT 'break_glass', g.id, g.granted_to, g.granted_at, g.patient_id, NULL,
     NULL, g.reason, NULL, CASE WHEN g.reviewed_at IS NULL THEN 'pending' ELSE 'reviewed' END, g.reviewed_by, g.reviewed_at,
-    NULL, NULL, NULL
+    NULL, NULL, NULL, sa.stand_in_id
   FROM break_glass_grants g
+  LEFT JOIN stand_in_acts sa ON sa.break_glass_grant_id = g.id
 `;
-
-async function approvalRows(tx: AppDb, types: readonly ApprovalType[], where: ReturnType<typeof sql>, order: ReturnType<typeof sql>): Promise<ApprovalRow[]> {
-  if (types.length === 0)
-    return [];
-  const { rows } = await tx.execute<ApprovalRow>(sql`
-    SELECT u.*, pt.given_name, pt.middle_names, pt.family_name, pn.number AS op_number, si.for_role AS stood_in_for
-    FROM (${REQUESTS}) u
-    LEFT JOIN patients pt ON pt.id = u.patient_id
-    LEFT JOIN patient_numbers pn ON pn.patient_id = pt.id AND pn.kind = 'outpatient'
-    LEFT JOIN stand_in_acts sa ON sa.entity_id = u.id
-    LEFT JOIN stand_ins si ON si.id = sa.stand_in_id
-    WHERE u.type IN (${sql.join(types.map(t => sql`${t}`), sql`, `)}) AND ${where}
-    ${order}
-  `);
-  return rows;
-}
 
 function shown(rows: ApprovalRow[], names: Map<string, string>): Approval[] {
   return rows.map(r => ({
@@ -180,33 +179,56 @@ function shown(rows: ApprovalRow[], names: Map<string, string>): Approval[] {
   }));
 }
 
+/** What waits, a page at a time: more than an in-charge decides in a week. */
+export const WAITING_PAGE = 200;
+
+/** What was decided since the day asked for, at most. */
+const DECIDED_LIMIT = 200;
+
 /**
- * What waits for this person, newest first, and what was decided from
- * `decidedSince` (a Kenyan day) on, latest first, 200 at most: of the types
- * they may decide. Never their own request, a payment they took, or a
- * break-glass of their own, in what waits. Audited.
+ * What waits for this person, newest first, a page from `offset`, with how
+ * many wait of each type in all; and what was decided from `decidedSince` (a
+ * Kenyan day) on, latest first, 200 at most: of the types they may decide.
+ * Never their own request, a payment they took, or a break-glass of their
+ * own, in what waits. One statement, so the page, the counts and the
+ * decisions agree. Audited.
  */
 export async function listApprovals(
   tx: AppDb,
   facilityId: string,
   types: readonly ApprovalType[],
   decidedSince: string,
+  offset: number,
   actor: PatientActor,
-): Promise<{ waiting: Approval[]; decided: Approval[] }> {
+): Promise<{ waiting: Approval[]; waitingByType: Map<ApprovalType, number>; decided: Approval[] }> {
+  if (types.length === 0)
+    return { waiting: [], waitingByType: new Map(), decided: [] };
   const me = actor.membershipId;
-  const waitingRows = await approvalRows(
-    tx,
-    types,
-    sql`u.status = 'pending' AND u.requested_by <> ${me}::uuid AND u.received_by IS DISTINCT FROM ${me}::uuid`,
-    sql`ORDER BY u.requested_at DESC, u.id DESC`,
-  );
-  const decidedRows = await approvalRows(
-    tx,
-    types,
-    sql`u.status IN ('approved', 'rejected', 'reviewed') AND u.decided_at >= ${startOfBusinessDay(decidedSince).toISOString()}::timestamptz`,
-    sql`ORDER BY u.decided_at DESC, u.id DESC LIMIT 200`,
-  );
-  const names = await memberNames(tx, [...waitingRows, ...decidedRows].flatMap(r => [r.requested_by, r.decided_by]));
+  const { rows: [row] } = await tx.execute<ListRow>(sql`
+    WITH requests AS (
+      SELECT u.*, pt.given_name, pt.middle_names, pt.family_name, pn.number AS op_number, si.for_role AS stood_in_for
+      FROM (${REQUESTS}) u
+      LEFT JOIN patients pt ON pt.id = u.patient_id
+      LEFT JOIN patient_numbers pn ON pn.patient_id = pt.id AND pn.kind = 'outpatient'
+      LEFT JOIN stand_ins si ON si.id = u.stand_in_id
+      WHERE u.type IN (${sql.join(types.map(t => sql`${t}`), sql`, `)})
+    ),
+    pending AS (
+      SELECT * FROM requests r
+      WHERE r.status = 'pending' AND r.requested_by <> ${me}::uuid AND r.received_by IS DISTINCT FROM ${me}::uuid
+    )
+    SELECT
+      (SELECT coalesce(json_agg(w ORDER BY w.requested_at DESC, w.id DESC), '[]')
+        FROM (SELECT * FROM pending ORDER BY requested_at DESC, id DESC LIMIT ${WAITING_PAGE} OFFSET ${offset}) w) AS waiting,
+      (SELECT coalesce(json_object_agg(c.type, c.n), '{}')
+        FROM (SELECT type, count(*) AS n FROM pending GROUP BY type) c) AS waiting_by_type,
+      (SELECT coalesce(json_agg(d ORDER BY d.decided_at DESC, d.id DESC), '[]')
+        FROM (SELECT * FROM requests
+          WHERE status IN ('approved', 'rejected', 'reviewed') AND decided_at >= ${startOfBusinessDay(decidedSince).toISOString()}::timestamptz
+          ORDER BY decided_at DESC, id DESC LIMIT ${DECIDED_LIMIT}) d) AS decided
+  `);
+  const names = await memberNames(tx, [...row.waiting, ...row.decided].flatMap(r => [r.requested_by, r.decided_by]));
+  const waitingByType = new Map(types.map(type => [type, Number(row.waiting_by_type[type] ?? 0)]));
 
   await recordAudit(tx, {
     facilityId,
@@ -214,9 +236,9 @@ export async function listApprovals(
     action: "approval.listed",
     entityType: "facility",
     entityId: facilityId,
-    summary: `Listed approvals (${waitingRows.length} waiting, ${decidedRows.length} decided since ${decidedSince})`,
-    detail: { types, decidedSince },
+    summary: `Listed approvals (${row.waiting.length} waiting from ${offset}, ${row.decided.length} decided since ${decidedSince})`,
+    detail: { types, decidedSince, offset },
   });
 
-  return { waiting: shown(waitingRows, names), decided: shown(decidedRows, names) };
+  return { waiting: shown(row.waiting, names), waitingByType, decided: shown(row.decided, names) };
 }

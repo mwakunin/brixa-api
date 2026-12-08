@@ -9,8 +9,8 @@ import { auditLog, memberships } from "@/db/schema";
 import { runAsFacility } from "@/db/tenant-transaction";
 import { addDays, businessDate, dateOfBirthForAge } from "@/lib/dates";
 import { registerSeries } from "@/lib/number-series";
-import { addIdentifier } from "@/lib/patients";
-import { facilityHeaders, makeFacility, nextIp, resetDb, signedInUserAt } from "@/test/helpers";
+import { addIdentifier, markSamePerson } from "@/lib/patients";
+import { backendPid, facilityHeaders, makeFacility, nextIp, resetDb, signedInUserAt, waitForBlockedBackend } from "@/test/helpers";
 
 type Person = Awaited<ReturnType<typeof signedInUserAt>>;
 
@@ -210,7 +210,7 @@ describe("finding and opening a patient", () => {
     await resetDb();
     facility = await facilityWithRegister();
     clerk = await signedInUserAt(facility.id, ["records_clerk"]);
-    patient = await (await call("POST", "/patients", facility.id, clerk, wanjiru({ middleNames: "Njeri" }))).json();
+    patient = await (await call("POST", "/patients", facility.id, clerk, wanjiru({ middleNames: "Njeri Wairimu" }))).json();
   });
 
   async function search(q: string, as: Person = clerk) {
@@ -224,6 +224,7 @@ describe("finding and opening a patient", () => {
     ["the ID number, with spaces", "12 345 678"],
     ["the start of two names", "wan kam"],
     ["a middle name", "Njeri"],
+    ["the start of a name's second word", "wair kam"],
   ])("finds them by %s", async (_label, q) => {
     expect((await search(q)).ids).toEqual([patient.id]);
   });
@@ -730,6 +731,61 @@ describe("a patient registered twice", () => {
     expect(await booking.json()).toMatchObject({ code: "same_person", keptPatient: { id: older } });
     expect((await call("POST", `/encounters/${visit.id}/close`, facility.id, clerk)).status).toBe(200);
     expect((await openVisit(older)).status).toBe(201);
+  });
+
+  it("checks in a marked record's booking only to a visit open from today: one from an earlier day is not carried on", async () => {
+    const older = await registered("Amina");
+    const newer = await registered("Aminah");
+    const gopd = (await (await call("POST", "/service-points", facility.id, admin, { name: "General OPD", kind: "consultation" })).json()).id;
+    const booking = await (await call("POST", "/appointments", facility.id, clerk, { patientId: newer, servicePointId: gopd, date: businessDate(), smsReminders: false })).json();
+    const visit = await (await openVisit(newer)).json();
+    await db.execute(sql`UPDATE encounters SET started_at = started_at - interval '2 days' WHERE id = ${visit.id}`);
+    await mark(newer, older);
+
+    const refused = await call("POST", `/appointments/${booking.id}/check-in`, facility.id, clerk, {});
+
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ code: "same_person", keptPatient: { id: older } });
+    expect((await (await call("GET", `/encounters/${visit.id}`, facility.id, clerk)).json()).status).toBe("open");
+  });
+
+  it("waits for a mark being made, so a visit asked for meanwhile is refused", async () => {
+    const older = await registered("Amina");
+    const newer = await registered("Aminah");
+    const [membership] = await db.select({ id: memberships.id }).from(memberships).where(and(eq(memberships.userId, clerk.id), eq(memberships.facilityId, facility.id)));
+    let release!: () => void;
+    let ready!: () => void;
+    const mayCommit = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const started = new Promise<void>((resolve) => {
+      ready = resolve;
+    });
+    let holderPid = 0;
+    const marking = runAsFacility(facility.id, async (tx) => {
+      try {
+        await markSamePerson(tx, facility.id, newer, older, { userId: clerk.id, membershipId: membership.id });
+        holderPid = await backendPid(tx);
+      }
+      finally {
+        ready();
+        await mayCommit;
+      }
+    });
+    await started;
+
+    const opened = openVisit(newer);
+    try {
+      expect(await waitForBlockedBackend(holderPid)).toBe(true);
+    }
+    finally {
+      release();
+      await marking;
+    }
+
+    const res = await opened;
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ code: "same_person", keptPatient: { id: older } });
   });
 
   it("undoes a mark made in error, with the reason", async () => {

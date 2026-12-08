@@ -17,6 +17,7 @@ const superadminOnly = [requireAuth, requireRole("superadmin")];
 
 /** A prefix's letters and digits, uppercase: how a typed number is matched against it. */
 const prefixCore = (prefix: string) => prefix.toUpperCase().replace(/[^A-Z0-9]/g, "");
+const overlap = (a: string, b: string) => a.startsWith(b) || b.startsWith(a);
 
 /** Matches the `number_series_prefix_shape` CHECK. */
 const prefixSchema = z.string().trim().regex(/^[A-Z0-9/-]{1,12}$/i, "Letters, digits, / or -, at most 12");
@@ -45,9 +46,10 @@ export const CreateFacilitySchema = z.object({
     nextInpatientNumber: 1,
     paperNumberPrefix: "PO",
   }).refine(
-    // Told apart however typed: a paper number is matched by its letters and digits alone.
-    n => ![n.outpatientPrefix, n.inpatientPrefix].some(p => prefixCore(p) === prefixCore(n.paperNumberPrefix)),
-    { message: "The paper numbers' prefix must differ from the OP and IP prefixes", path: ["paperNumberPrefix"] },
+    // Told apart however typed: a paper number is matched by its letters and digits alone. Nor may
+    // one begin the other: paper number 12 under P1 would be P10012, as OP number 10012 under P is.
+    n => ![n.outpatientPrefix, n.inpatientPrefix].some(p => overlap(prefixCore(p), prefixCore(n.paperNumberPrefix))),
+    { message: "The paper numbers' prefix must differ from the OP and IP prefixes, and neither may begin the other", path: ["paperNumberPrefix"] },
   ),
   /** The first facility admin, who is emailed an invitation. */
   admin: z.object({

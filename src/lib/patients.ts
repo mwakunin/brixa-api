@@ -366,8 +366,22 @@ export function likePrefix(token: string): string {
 }
 
 /**
+ * Whether a word typed starts a word of one of the patient's names: "wanj"
+ * finds Jane Wanjiru, whose middle names are two. The patient search and the
+ * payment search both read names this way.
+ */
+export function nameWordMatches(word: string): SQL {
+  const start = likePrefix(word);
+  return or(...[patients.givenName, patients.middleNames, patients.familyName].flatMap(name => [
+    sql`lower(${name}) LIKE ${start}`,
+    sql`lower(${name}) LIKE ${`% ${start}`}`,
+    sql`lower(${name}) LIKE ${`%-${start}`}`,
+  ]))!;
+}
+
+/**
  * Finds patients by OP or IP number, phone, identity number, or names (each
- * word typed matches the start of one of the patient's names), in name
+ * word typed matches the start of a word of the patient's names), in name
  * order. At most 20: a search is for finding one person, not for listing the
  * register.
  */
@@ -396,11 +410,7 @@ export async function searchPatients(
   // Four words bound the query's cost; more could only narrow the matches.
   const words = q.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 4);
   if (words.length > 0) {
-    matches.push(and(...words.map(word => or(
-      sql`lower(${patients.givenName}) LIKE ${likePrefix(word)}`,
-      sql`lower(${patients.middleNames}) LIKE ${likePrefix(word)}`,
-      sql`lower(${patients.familyName}) LIKE ${likePrefix(word)}`,
-    )))!);
+    matches.push(and(...words.map(nameWordMatches))!);
   }
 
   const results = await summaries(tx, or(...matches), 20);
@@ -746,9 +756,13 @@ export class SamePersonError extends Error {
   }
 }
 
-/** Refuses new work on a record marked as the same person as another. A visit already open carries on. */
+/**
+ * Refuses new work on a record marked as the same person as another. A visit
+ * already open carries on. Read under a share lock: a mark being made is
+ * waited for, and refuses this; one begun after waits for this to commit.
+ */
 export async function refuseMarkedRecord(tx: AppDb, patientId: string): Promise<void> {
-  const [patient] = await tx.select({ sameAs: patients.sameAsPatientId }).from(patients).where(eq(patients.id, patientId)).limit(1);
+  const [patient] = await tx.select({ sameAs: patients.sameAsPatientId }).from(patients).where(eq(patients.id, patientId)).for("share").limit(1);
   if (patient?.sameAs)
     throw new SamePersonError(await keptRecord(tx, patient.sameAs));
 }

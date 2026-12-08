@@ -17,4 +17,24 @@ GRANT UPDATE ("residence", "same_as_patient_id", "same_as_marked_at", "same_as_m
 INSERT INTO "audit_actions" ("action") VALUES
   ('patient.marked_same_person'),
   ('patient.same_person_undone'),
-  ('patient.same_person_listed');
+  ('patient.same_person_listed');--> statement-breakpoint
+-- A paper number is read by its prefix's letters and digits alone, so an OP
+-- or IP prefix that begins PO, or that PO begins, could give one number to
+-- two patients (onboarding refuses such a pair from now on). If a facility
+-- has one already, stop here and name it: which prefix changes is a
+-- person's decision, so nothing is changed by itself.
+DO $$
+DECLARE
+  overlapping text;
+BEGIN
+  SELECT string_agg(DISTINCT format('%s (%s prefix %s)', f.name, s.kind, s.prefix), ', ') INTO overlapping
+  FROM "facilities" f
+  JOIN "number_series" s ON s.facility_id = f.id AND s.kind IN ('outpatient', 'inpatient')
+  CROSS JOIN LATERAL (SELECT upper(regexp_replace(s.prefix, '[^A-Za-z0-9]', '', 'g')) AS core) c
+  WHERE starts_with(c.core, f.paper_number_prefix) OR starts_with(f.paper_number_prefix, c.core);
+  IF overlapping IS NOT NULL THEN
+    RAISE EXCEPTION 'OP or IP prefixes that overlap the paper numbers'' prefix PO: %', overlapping
+      USING HINT = 'Give each such series a prefix PO neither begins nor is begun by, then run this migration again.';
+  END IF;
+END;
+$$;

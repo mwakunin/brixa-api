@@ -423,6 +423,9 @@ describe("finding a payment (gap 35)", () => {
     expect(await found("q=test%20pat")).toEqual([]);
     expect(await found(`q=test%20pat&on=${TODAY}`)).toMatchObject([{ id: cash.id, reversedAt: expect.any(String) }]);
     expect(await found(`q=test%20pat&on=${addDays(TODAY, -1)}`)).toEqual([]);
+    // Each word typed starts a word of the names, a second middle name too.
+    await pool.query("UPDATE patients SET middle_names = 'Jane Wanjiru' WHERE id = $1", [patientId]);
+    expect(await found(`q=wanj%20test&on=${TODAY}`)).toMatchObject([{ id: cash.id }]);
     // The day narrows a number too.
     expect(await found(`q=${cash.receiptNumber}&on=${addDays(TODAY, -1)}`)).toEqual([]);
   });

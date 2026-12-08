@@ -60,6 +60,10 @@ describe("stand-ins", () => {
     expect((await name(deputy, "finance_manager", TODAY, addDays(TODAY, 31))).status).toBe(422);
     expect((await name(deputy, "finance_manager", addDays(TODAY, 2), addDays(TODAY, 1))).status).toBe(422);
     expect(await refusal(await name(h.admin, "finance_manager"))).toEqual([409, "own_stand_in"]);
+    // However the id is typed, and a day that is not one is refused as such.
+    const shouting = { ...h.admin, actor: { ...h.admin.actor, membershipId: h.admin.actor.membershipId.toUpperCase() } };
+    expect(await refusal(await name(shouting, "finance_manager"))).toEqual([409, "own_stand_in"]);
+    expect((await name(deputy, "finance_manager", "soon")).status).toBe(422);
     expect(await refusal(await name(h.finance, "finance_manager"))).toEqual([409, "holds_role"]);
     expect((await call("POST", "/stand-ins", h.facility.id, h.admin, { membershipId: crypto.randomUUID(), forRole: "facility_admin", startsOn: TODAY, endsOn: TODAY })).status).toBe(404);
 
@@ -117,7 +121,9 @@ describe("stand-ins", () => {
     expect(waiting.waiting.map((a: { id: string }) => a.id)).toEqual([first.id]);
     expect((await approve(first.id)).status).toBe(200);
     expect(await refusal(await approve(first.id))).toEqual([409, "not_pending"]);
-    expect(await db.select({ standInId: standInActs.standInId, entityType: standInActs.entityType }).from(standInActs)).toEqual([{ standInId: standIn.id, entityType: "invoice_adjustment" }]);
+    expect(await db.select({ standInId: standInActs.standInId, invoiceAdjustmentId: standInActs.invoiceAdjustmentId }).from(standInActs)).toEqual([{ standInId: standIn.id, invoiceAdjustmentId: first.id }]);
+    // Each act names exactly one request, by its own column.
+    await expect(pool.query("INSERT INTO stand_in_acts (facility_id, stand_in_id) VALUES ($1, $2)", [h.facility.id, standIn.id])).rejects.toMatchObject({ code: "23514" });
 
     // The hospital's opening prices were decided today too.
     const { decided } = await (await approvals(h.finance)).json();
@@ -213,5 +219,15 @@ describe("approvals", () => {
 
     const listed = await db.select({ actorId: auditLog.actorId }).from(auditLog).where(eq(auditLog.action, "approval.listed"));
     expect(listed.length).toBe(4);
+  });
+
+  it("give what waits a page at a time, newest first, with how many of each type wait in all", async () => {
+    const asked = [await waiver(), await waiver(), await waiver()];
+
+    const page = await (await approvals(h.finance, "?offset=1")).json();
+
+    expect(page.types).toContainEqual({ type: "waiver", waiting: 3 });
+    expect(page.waiting.map((a: { id: string }) => a.id)).toEqual([asked[1].id, asked[0].id]);
+    expect((await approvals(h.finance, "?offset=-1")).status).toBe(422);
   });
 });

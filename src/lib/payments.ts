@@ -20,7 +20,7 @@ import { issueDocument, voidDocument } from "./documents";
 import { balanceCents } from "./invoice-balance";
 import { memberNames, nameIn } from "./member-names";
 import { formatKes, printedQuantity } from "./money";
-import { likePrefix } from "./patients";
+import { nameWordMatches } from "./patients";
 
 /**
  * Cashier shifts and payments (SCHEMA.md §7.4).
@@ -689,11 +689,7 @@ export async function searchPayments(
   if (search.on) {
     // Four words, as the patient search takes.
     const words = q.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 4);
-    matches.push(and(...words.map(word => or(
-      sql`lower(${patients.givenName}) LIKE ${likePrefix(word)}`,
-      sql`lower(${patients.middleNames}) LIKE ${likePrefix(word)}`,
-      sql`lower(${patients.familyName}) LIKE ${likePrefix(word)}`,
-    )))!);
+    matches.push(and(...words.map(nameWordMatches))!);
   }
   const day = search.on
     ? and(gte(payments.receivedAt, startOfBusinessDay(search.on)), lt(payments.receivedAt, startOfBusinessDay(addDays(search.on, 1))))

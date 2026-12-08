@@ -536,13 +536,17 @@ export async function markLeft(tx: AppDb, facilityId: string, encounterId: strin
   await cancelEntryFee(tx, facilityId, live.id, "Left without being seen", actor);
 }
 
-/** Whether vital signs, a note, a diagnosis or an order still standing was recorded on the visit since `since`. */
+/**
+ * Whether vital signs, a note, a diagnosis or an order still standing was
+ * recorded on the visit since `since`. A diagnosis ruled out since was still
+ * made with the patient; one entered in error was not.
+ */
 async function recordedSince(tx: AppDb, encounterId: string, since: Date): Promise<boolean> {
   const { rows } = await tx.execute<{ recorded: boolean }>(sql`
     SELECT EXISTS (SELECT 1 FROM observations WHERE encounter_id = ${encounterId} AND entered_in_error_at IS NULL AND recorded_at >= ${since})
       OR EXISTS (SELECT 1 FROM clinical_notes WHERE encounter_id = ${encounterId} AND updated_at >= ${since}
         AND (status = 'draft' OR (status = 'signed' AND entered_in_error_at IS NULL)))
-      OR EXISTS (SELECT 1 FROM diagnoses WHERE encounter_id = ${encounterId} AND ended_at IS NULL AND diagnosed_at >= ${since})
+      OR EXISTS (SELECT 1 FROM diagnoses WHERE encounter_id = ${encounterId} AND end_reason IS DISTINCT FROM 'entered_in_error' AND diagnosed_at >= ${since})
       OR EXISTS (SELECT 1 FROM order_items i JOIN orders o ON o.id = i.order_id
         WHERE o.encounter_id = ${encounterId} AND i.status <> 'cancelled' AND o.ordered_at >= ${since}) AS recorded`);
   return rows[0].recorded;

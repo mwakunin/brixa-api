@@ -39,15 +39,21 @@ const StandInSchema = z.object({
   endedByName: z.string().nullable(),
 }).openapi("StandIn");
 
+const DaysSchema = z.object({ startsOn: z.iso.date(), endsOn: z.iso.date() });
+
 const NameBodySchema = z.strictObject({
   membershipId: z.uuid(),
   forRole: z.enum(STAND_IN_ROLES),
-  startsOn: z.iso.date(),
-  endsOn: z.iso.date(),
+  ...DaysSchema.shape,
 })
   .refine(b => b.startsOn >= businessDate(), { message: "Starts today or later", path: ["startsOn"] })
   .refine(b => b.endsOn >= b.startsOn, { message: "Ends on or after its first day", path: ["endsOn"] })
-  .refine(b => b.endsOn <= addDays(b.startsOn, STAND_IN_MAX_DAYS - 1), { message: `At most ${STAND_IN_MAX_DAYS} days`, path: ["endsOn"] });
+  .refine(b => b.endsOn <= addDays(b.startsOn, STAND_IN_MAX_DAYS - 1), {
+    message: `At most ${STAND_IN_MAX_DAYS} days`,
+    path: ["endsOn"],
+    // A day that is not one is refused as such, and never reaches the arithmetic.
+    when: payload => DaysSchema.safeParse(payload.value).success,
+  });
 
 export const listStandIns = createRoute({
   tags,

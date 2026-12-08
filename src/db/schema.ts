@@ -3662,6 +3662,7 @@ export const adjustmentReversals = pgTable("adjustment_reversals", {
   rejectionReason: text().$type<"not_justified" | "wrong_amount_or_item" | "talk_first" | "other">(),
   rejectionNote: text(),
 }, t => [
+  unique("adjustment_reversals_facility_id_id_key").on(t.facilityId, t.id),
   foreignKey({ name: "adjustment_reversals_adjustment_fk", columns: [t.facilityId, t.adjustmentId], foreignColumns: [invoiceAdjustments.facilityId, invoiceAdjustments.id] }),
   foreignKey({ name: "adjustment_reversals_requested_by_fk", columns: [t.facilityId, t.requestedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
   foreignKey({ name: "adjustment_reversals_decided_by_fk", columns: [t.facilityId, t.decidedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
@@ -4043,6 +4044,7 @@ export const refunds = pgTable("refunds", {
   reversedBy: uuid(),
   reversalReason: text(),
 }, t => [
+  unique("refunds_facility_id_id_key").on(t.facilityId, t.id),
   // M1: the refund's account is its payment's.
   foreignKey({
     name: "refunds_payment_fk",
@@ -4121,6 +4123,7 @@ export const paymentReversals = pgTable("payment_reversals", {
   rejectionReason: text().$type<"not_justified" | "wrong_amount_or_item" | "talk_first" | "other">(),
   rejectionNote: text(),
 }, t => [
+  unique("payment_reversals_facility_id_id_key").on(t.facilityId, t.id),
   foreignKey({ name: "payment_reversals_payment_fk", columns: [t.facilityId, t.paymentId], foreignColumns: [payments.facilityId, payments.id] }),
   foreignKey({ name: "payment_reversals_requested_by_fk", columns: [t.facilityId, t.requestedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
   foreignKey({ name: "payment_reversals_decided_by_fk", columns: [t.facilityId, t.decidedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
@@ -4183,15 +4186,36 @@ export const standInActs = pgTable("stand_in_acts", {
   id: uuid().primaryKey().defaultRandom(),
   facilityId: uuid().notNull().references(() => facilities.id),
   standInId: uuid().notNull(),
-  /** The request decided: its table, and its id. */
-  entityType: text().$type<"invoice_adjustment" | "adjustment_reversal" | "refund" | "payment_reversal" | "price_change" | "stock_adjustment" | "break_glass">().notNull(),
-  entityId: uuid().notNull(),
+  /** The request decided: exactly one, each by its own table (rule 22). */
+  invoiceAdjustmentId: uuid(),
+  adjustmentReversalId: uuid(),
+  refundId: uuid(),
+  paymentReversalId: uuid(),
+  priceChangeId: uuid(),
+  stockAdjustmentId: uuid(),
+  breakGlassGrantId: uuid(),
   actedAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
 }, t => [
   foreignKey({ name: "stand_in_acts_stand_in_fk", columns: [t.facilityId, t.standInId], foreignColumns: [standIns.facilityId, standIns.id] }),
+  foreignKey({ name: "stand_in_acts_invoice_adjustment_fk", columns: [t.facilityId, t.invoiceAdjustmentId], foreignColumns: [invoiceAdjustments.facilityId, invoiceAdjustments.id] }),
+  foreignKey({ name: "stand_in_acts_adjustment_reversal_fk", columns: [t.facilityId, t.adjustmentReversalId], foreignColumns: [adjustmentReversals.facilityId, adjustmentReversals.id] }),
+  foreignKey({ name: "stand_in_acts_refund_fk", columns: [t.facilityId, t.refundId], foreignColumns: [refunds.facilityId, refunds.id] }),
+  foreignKey({ name: "stand_in_acts_payment_reversal_fk", columns: [t.facilityId, t.paymentReversalId], foreignColumns: [paymentReversals.facilityId, paymentReversals.id] }),
+  foreignKey({ name: "stand_in_acts_price_change_fk", columns: [t.facilityId, t.priceChangeId], foreignColumns: [priceChanges.facilityId, priceChanges.id] }),
+  foreignKey({ name: "stand_in_acts_stock_adjustment_fk", columns: [t.facilityId, t.stockAdjustmentId], foreignColumns: [stockAdjustments.facilityId, stockAdjustments.id] }),
+  foreignKey({ name: "stand_in_acts_break_glass_grant_fk", columns: [t.facilityId, t.breakGlassGrantId], foreignColumns: [breakGlassGrants.facilityId, breakGlassGrants.id] }),
   // A request is decided once.
-  uniqueIndex("stand_in_acts_entity_key").on(t.entityId),
-  oneOf("stand_in_acts_entity_type_known", t.entityType, ["invoice_adjustment", "adjustment_reversal", "refund", "payment_reversal", "price_change", "stock_adjustment", "break_glass"]),
+  uniqueIndex("stand_in_acts_invoice_adjustment_key").on(t.invoiceAdjustmentId),
+  uniqueIndex("stand_in_acts_adjustment_reversal_key").on(t.adjustmentReversalId),
+  uniqueIndex("stand_in_acts_refund_key").on(t.refundId),
+  uniqueIndex("stand_in_acts_payment_reversal_key").on(t.paymentReversalId),
+  uniqueIndex("stand_in_acts_price_change_key").on(t.priceChangeId),
+  uniqueIndex("stand_in_acts_stock_adjustment_key").on(t.stockAdjustmentId),
+  uniqueIndex("stand_in_acts_break_glass_grant_key").on(t.breakGlassGrantId),
+  check(
+    "stand_in_acts_one_request",
+    sql`num_nonnulls(${t.invoiceAdjustmentId}, ${t.adjustmentReversalId}, ${t.refundId}, ${t.paymentReversalId}, ${t.priceChangeId}, ${t.stockAdjustmentId}, ${t.breakGlassGrantId}) = 1`,
+  ),
 ]);
 
 /** What a membership may hold: taken from the column, never restated. */

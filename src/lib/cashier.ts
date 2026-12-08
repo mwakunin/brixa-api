@@ -154,11 +154,14 @@ export async function withMoneyDue(tx: AppDb, encounterIds: string[]): Promise<S
   return new Set((await moneyDueOf(tx, encounterIds)).keys());
 }
 
-/** What each of these encounters has due, as the cashier's list counts it; one with nothing due is left out. */
-export async function moneyDueOf(tx: AppDb, encounterIds: string[]): Promise<Map<string, number>> {
-  if (encounterIds.length === 0)
-    return new Map();
-  const { rows } = await tx.execute<{ encounter_id: string; cents: string }>(sql`
+/**
+ * What each of these encounters (at least one) has due, as the cashier's list
+ * counts it, as rows of `encounter_id` and `cents`; one with nothing due is
+ * left out. A statement of its own, or a subquery where what is due must be
+ * read in one snapshot with something else (`standingOf`).
+ */
+export function moneyDueSql(encounterIds: string[]): SQL {
+  return sql`
     ${dueClause(sql`
       SELECT id, patient_id, kind, started_at FROM encounters
       WHERE id IN (${sql.join(encounterIds.map(id => sql`${id}::uuid`), sql`, `)})`)}
@@ -168,6 +171,13 @@ export async function moneyDueOf(tx: AppDb, encounterIds: string[]): Promise<Map
     LEFT JOIN drafted d ON d.encounter_id = v.id
     LEFT JOIN owed o ON o.encounter_id = v.id
     WHERE coalesce(u.cents, 0) > 0 OR coalesce(d.cents, 0) > 0 OR coalesce(o.cents, 0) > 0
-  `);
+  `;
+}
+
+/** What each of these encounters has due, as the cashier's list counts it; one with nothing due is left out. */
+async function moneyDueOf(tx: AppDb, encounterIds: string[]): Promise<Map<string, number>> {
+  if (encounterIds.length === 0)
+    return new Map();
+  const { rows } = await tx.execute<{ encounter_id: string; cents: string }>(moneyDueSql(encounterIds));
   return new Map(rows.map(r => [r.encounter_id, Number(r.cents)]));
 }

@@ -7,10 +7,12 @@ import type { Hospital, StaffMember } from "@/test/hospital";
 
 import db, { pool } from "@/db";
 import { auditLog, charges, encounters, orderItems, queueEntries } from "@/db/schema";
+import { runAsFacility } from "@/db/tenant-transaction";
 import { SCHEDULED_JOBS } from "@/jobs/scheduled";
 import { closeStaleVisits } from "@/jobs/visits";
 import { loadDrugCatalogue } from "@/lib/drug-catalogue-load";
-import { addMembership, resetDb, signedInUser } from "@/test/helpers";
+import { loadIcd11 } from "@/lib/icd11-load";
+import { addMembership, backendPid, resetDb, signedInUser, waitForBlockedBackend } from "@/test/helpers";
 import { call, hospital, TODAY } from "@/test/hospital";
 
 /**
@@ -127,6 +129,20 @@ describe("a patient who has gone", () => {
     await orderTest(w.encounterId);
     expect(await code(await leftUnseen(w.encounterId, h.nurse))).toEqual([409, "seen_already"]);
     expect((await entry(w.entryId)).status).toBe("serving");
+  });
+
+  it("counts a diagnosis ruled out since the call as seeing the patient, and not one entered in error", async () => {
+    await loadIcd11(await readFile(path.resolve(import.meta.dirname, "../test/fixtures/icd11-mms-sample.txt"), "utf8"));
+    async function diagnosedThenEnded(reason: "ruled_out" | "entered_in_error") {
+      const v = await visit({ queueAt: clinic });
+      await call("POST", `/queue-entries/${v.entryId}/serve`, h.facility.id, doctor);
+      const diagnosis = await (await call("POST", `/encounters/${v.encounterId}/diagnoses`, h.facility.id, doctor, { code: "1F40.Z", certainty: "provisional" })).json();
+      await call("POST", `/diagnoses/${diagnosis.id}/end`, h.facility.id, doctor, { reason });
+      return leftUnseen(v.encounterId, doctor);
+    }
+
+    expect(await code(await diagnosedThenEnded("ruled_out"))).toEqual([409, "seen_already"]);
+    expect((await diagnosedThenEnded("entered_in_error")).status).toBe(200);
   });
 
   it("leaves the visit open while money is owed on it, and says how much", async () => {
@@ -254,5 +270,46 @@ describe("a new visit", () => {
 
     const again = await call("POST", "/encounters", h.facility.id, frontDesk, { patientId: old.patientId, kind: "opd" });
     expect(await code(again)).toEqual([409, "already_open"]);
+  });
+
+  it("closes the earlier visit when it has its lock, not when the new one was asked for", async () => {
+    const old = await visit();
+    await openedAgo(old.encounterId, 48);
+    let release!: () => void;
+    let ready!: () => void;
+    const mayCommit = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const started = new Promise<void>((resolve) => {
+      ready = resolve;
+    });
+    let holderPid = 0;
+    const held = runAsFacility(h.facility.id, async (tx) => {
+      try {
+        await tx.select({ id: encounters.id }).from(encounters).where(eq(encounters.id, old.encounterId)).for("update");
+        holderPid = await backendPid(tx);
+      }
+      finally {
+        ready();
+        await mayCommit;
+      }
+    });
+    await started;
+
+    const opened = call("POST", "/encounters", h.facility.id, frontDesk, { patientId: old.patientId, kind: "opd" });
+    let releasedAt: Date;
+    try {
+      expect(await waitForBlockedBackend(holderPid)).toBe(true);
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    finally {
+      releasedAt = new Date();
+      release();
+      await held;
+    }
+
+    expect((await opened).status).toBe(201);
+    expect((await row(old.encounterId)).endedAt!.getTime()).toBeGreaterThanOrEqual(releasedAt.getTime());
+    expect((await entry(old.entryId)).endedAt!.getTime()).toBeGreaterThanOrEqual(releasedAt.getTime());
   });
 });

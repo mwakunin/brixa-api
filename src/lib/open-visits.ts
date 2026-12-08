@@ -6,7 +6,7 @@ import type { PatientActor } from "./patients";
 import type { LiveEntry } from "./queues";
 
 import { recordAudit } from "./audit";
-import { moneyDueOf } from "./cashier";
+import { moneyDueSql } from "./cashier";
 import { liveEntryOfEach } from "./queues";
 
 /**
@@ -57,9 +57,14 @@ interface StandingRow extends Record<string, unknown> {
   services_to_do: string;
   seen_at: Date | string | null;
   waiting_fee_cents: string;
+  due_cents: string;
 }
 
-/** Where each of these open visits stands, read under whatever locks the caller holds. */
+/**
+ * Where each of these open visits stands, read under whatever locks the
+ * caller holds. What is due and the fee taken off it are read in one
+ * statement, so they agree.
+ */
 export async function standingOf(tx: AppDb, encounterIds: string[]): Promise<Map<string, VisitStanding>> {
   if (encounterIds.length === 0)
     return new Map();
@@ -81,15 +86,16 @@ export async function standingOf(tx: AppDb, encounterIds: string[]): Promise<Map
             SELECT 1 FROM charge_assignments ca
             JOIN invoice_lines il ON il.id = ca.invoice_line_id
             JOIN invoices v ON v.id = il.invoice_id
-            WHERE ca.charge_id = c.id AND v.status <> 'void')) AS waiting_fee_cents
+            WHERE ca.charge_id = c.id AND v.status <> 'void')) AS waiting_fee_cents,
+      coalesce(due.cents, 0) AS due_cents
     FROM encounters e
+    LEFT JOIN (${moneyDueSql(encounterIds)}) due ON due.encounter_id = e.id
     LEFT JOIN orders o ON o.encounter_id = e.id
     LEFT JOIN order_items i ON i.order_id = o.id
     WHERE e.id IN (${sql.join(encounterIds.map(id => sql`${id}::uuid`), sql`, `)})
-    GROUP BY e.id
+    GROUP BY e.id, due.cents
   `);
   const live = await liveEntryOfEach(tx, encounterIds);
-  const due = await moneyDueOf(tx, encounterIds);
 
   return new Map(rows.map((r) => {
     const unfinished = {
@@ -99,7 +105,7 @@ export async function standingOf(tx: AppDb, encounterIds: string[]): Promise<Map
       servicesToDo: Number(r.services_to_do),
     };
     const queue = live.get(r.id) ?? null;
-    const owedCents = Math.max((due.get(r.id) ?? 0) - Number(r.waiting_fee_cents), 0);
+    const owedCents = Math.max(Number(r.due_cents) - Number(r.waiting_fee_cents), 0);
     const state: VisitState = queue?.status === "serving" || owedCents > 0 || Object.values(unfinished).some(n => n > 0)
       ? "unfinished"
       : queue ? "waiting" : "nothing_left";

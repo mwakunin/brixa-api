@@ -65,6 +65,8 @@ const ApprovalSchema = z.object({
 const QuerySchema = z.object({
   /** A Kenyan day: decisions from it on. A week back when not given; at most 31 days. */
   decidedSince: z.iso.date().optional(),
+  /** How many of what waits to skip, for the next page. */
+  offset: z.coerce.number().int().min(0).max(100_000).default(0),
 }).refine(q => !q.decidedSince || q.decidedSince >= addDays(businessDate(), -DECIDED_DAYS), {
   message: `At most ${DECIDED_DAYS} days back`,
   path: ["decidedSince"],
@@ -79,9 +81,10 @@ export const listApprovals = createRoute({
     "Every request of the types the caller decides, by role or as a stand-in today: waivers, credit notes, "
     + "write-offs and their reversals, refunds and payment reversals (finance, the in-charge); price changes "
     + "(the same); stock adjustments (finance, a pharmacist); break-glass reviews (the in-charge). `waiting` "
-    + "leaves out the caller's own requests, payments they took and their own break-glass; newest first. "
+    + "leaves out the caller's own requests, payments they took and their own break-glass; newest first, "
+    + "200 at a time (`offset` for the next page). "
     + "`decided` is every decision since `decidedSince`, by anyone, latest first, 200 at most. `types` lists "
-    + "the types the caller decides, with how many wait. 403 for someone who decides none. Audited.",
+    + "the types the caller decides, with how many wait in all. 403 for someone who decides none. Audited.",
   request: { headers: facilityHeaders, query: QuerySchema },
   responses: {
     [HttpStatusCodes.OK]: jsonContent(z.object({

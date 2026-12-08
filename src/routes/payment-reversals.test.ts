@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 
+import type { AppDb } from "@/db";
 import type { Hospital, Person } from "@/test/hospital";
 
 import db, { pool } from "@/db";
@@ -8,7 +9,7 @@ import { auditLog, documents, user } from "@/db/schema";
 import { runAsFacility } from "@/db/tenant-transaction";
 import { approvePaymentReversal } from "@/lib/payment-reversals";
 import { reversePayment } from "@/lib/payments";
-import { resetDb } from "@/test/helpers";
+import { backendPid, resetDb, waitForBlockedBackend } from "@/test/helpers";
 import { call, hospital, TODAY } from "@/test/hospital";
 
 /** Asking for a payment to be reversed (gap 54). */
@@ -200,17 +201,50 @@ describe("payment reversals in the database", () => {
     await expect(pool.query("DELETE FROM payment_reversals WHERE id = $1", [request.id])).rejects.toMatchObject({ code: "23001" });
   });
 
-  it("reverse a payment once when a request is approved as finance reverses it directly", async () => {
-    const taken = await paid();
-    const request = await (await ask(taken.id)).json();
+  it("reverse a payment once when a request is approved as finance reverses it directly, whichever comes first", async () => {
+    /** Runs `first` and holds its locks until `second` is seen waiting on them; both outcomes, in that order. */
+    async function oneAfterTheOther(first: (tx: AppDb) => Promise<unknown>, second: (tx: AppDb) => Promise<unknown>) {
+      let release!: () => void;
+      let ready!: () => void;
+      const mayCommit = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const started = new Promise<void>((resolve) => {
+        ready = resolve;
+      });
+      let holderPid = 0;
+      const held = runAsFacility(h.facility.id, async (tx) => {
+        try {
+          await first(tx);
+          holderPid = await backendPid(tx);
+        }
+        finally {
+          ready();
+          await mayCommit;
+        }
+      });
+      await started;
+      const waited = runAsFacility(h.facility.id, second);
+      try {
+        expect(await waitForBlockedBackend(holderPid)).toBe(true);
+      }
+      finally {
+        release();
+      }
+      return Promise.allSettled([held, waited]);
+    }
 
-    const results = await Promise.allSettled([
-      runAsFacility(h.facility.id, t => approvePaymentReversal(t, h.facility.id, request.id, h.finance.actor)),
-      runAsFacility(h.facility.id, t => reversePayment(t, h.facility.id, taken.id, "Recorded twice", h.admin.actor)),
-    ]);
+    for (const approvedFirst of [true, false]) {
+      const taken = await paid();
+      const request = await (await ask(taken.id)).json();
+      const approve = (t: AppDb) => approvePaymentReversal(t, h.facility.id, request.id, h.finance.actor);
+      const reverse = (t: AppDb) => reversePayment(t, h.facility.id, taken.id, "Recorded twice", h.admin.actor);
 
-    expect(results.map(r => r.status).sort()).toEqual(["fulfilled", "rejected"]);
-    expect(["already_reversed", "not_pending"]).toContain((results.find(r => r.status === "rejected") as PromiseRejectedResult).reason.code);
-    expect(await payment(taken.id)).toMatchObject({ reversedAt: expect.any(String), reversalRequestId: null });
+      const [held, waited] = await (approvedFirst ? oneAfterTheOther(approve, reverse) : oneAfterTheOther(reverse, approve));
+
+      expect(held.status).toBe("fulfilled");
+      expect(waited).toMatchObject({ status: "rejected", reason: { code: approvedFirst ? "already_reversed" : "not_pending" } });
+      expect(await payment(taken.id)).toMatchObject({ reversedAt: expect.any(String), reversalRequestId: null });
+    }
   });
 });

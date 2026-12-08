@@ -28,10 +28,12 @@ export const listApprovals: TenantRouteHandler<ListApprovalsRoute> = async (c) =
   if (types.length === 0)
     return c.json({ message: HttpStatusPhrases.FORBIDDEN }, HttpStatusCodes.FORBIDDEN);
 
-  const decidedSince = c.req.valid("query").decidedSince ?? addDays(businessDate(), -7);
-  const { waiting, decided } = await list(c.var.db, c.var.facility.id, types, decidedSince, { userId: c.var.user!.id, membershipId: membership.id });
+  const query = c.req.valid("query");
+  const decidedSince = query.decidedSince ?? addDays(businessDate(), -7);
+  const actor = { userId: c.var.user!.id, membershipId: membership.id };
+  const { waiting, waitingByType, decided } = await list(c.var.db, c.var.facility.id, types, decidedSince, query.offset, actor);
   return c.json({
-    types: types.map(type => ({ type, waiting: waiting.filter(a => a.type === type).length })),
+    types: types.map(type => ({ type, waiting: waitingByType.get(type) ?? 0 })),
     waiting: waiting.map(approvalJson),
     decided: decided.map(approvalJson),
   }, HttpStatusCodes.OK);

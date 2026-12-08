@@ -19,7 +19,19 @@ import { memberNames, nameIn } from "./member-names";
  * admin ends it. Each decision a stand-in makes is kept with the request.
  */
 export type StandInRole = (typeof standIns.$inferSelect)["forRole"];
-export type StandInEntity = (typeof standInActs.$inferSelect)["entityType"];
+
+/** Each kind of request a stand-in decides, and the column of `stand_in_acts` that names it. */
+const ACT_COLUMNS = {
+  invoice_adjustment: "invoiceAdjustmentId",
+  adjustment_reversal: "adjustmentReversalId",
+  refund: "refundId",
+  payment_reversal: "paymentReversalId",
+  price_change: "priceChangeId",
+  stock_adjustment: "stockAdjustmentId",
+  break_glass: "breakGlassGrantId",
+} as const satisfies Record<string, keyof typeof standInActs.$inferInsert>;
+
+export type StandInEntity = keyof typeof ACT_COLUMNS;
 
 export const STAND_IN_ROLES = ["finance_manager", "facility_admin"] as const satisfies readonly StandInRole[];
 
@@ -75,7 +87,7 @@ export async function standInFor(tx: AppDb, membershipId: string, roles: readonl
 
 /** Keeps a decision a stand-in made, with the request it decided. */
 export async function recordStandInAct(tx: AppDb, facilityId: string, standInId: string, entityType: StandInEntity, entityId: string): Promise<void> {
-  await tx.insert(standInActs).values({ facilityId, standInId, entityType, entityId });
+  await tx.insert(standInActs).values({ facilityId, standInId, [ACT_COLUMNS[entityType]]: entityId });
 }
 
 export interface StandInInput {
@@ -87,13 +99,14 @@ export interface StandInInput {
 
 /** Names a stand-in; the body has been checked for its days already. */
 export async function nameStandIn(tx: AppDb, facilityId: string, input: StandInInput, actor: PatientActor): Promise<string> {
-  if (input.membershipId === actor.membershipId)
-    throw new StandInError("own_stand_in");
-  const [member] = await tx.select({ roles: memberships.roles })
+  const [member] = await tx.select({ id: memberships.id, roles: memberships.roles })
     .from(memberships)
     .where(and(eq(memberships.id, input.membershipId), eq(memberships.isActive, true)));
   if (!member)
     throw new StandInError("member_not_found");
+  // The id as the database writes it: one typed in capitals is still one's own.
+  if (member.id === actor.membershipId)
+    throw new StandInError("own_stand_in");
   if (member.roles.includes(input.forRole))
     throw new StandInError("holds_role");
 

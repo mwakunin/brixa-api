@@ -314,7 +314,12 @@ export async function closeStaleVisit(tx: AppDb, facilityId: string, id: string)
   return true;
 }
 
-/** The patient's open outpatient visit from an earlier day, closed as a new one begins (see `openEncounter`). */
+/**
+ * The patient's open outpatient visit from an earlier day, closed as a new
+ * one begins (see `openEncounter`). `at`, when the new one was asked for,
+ * says which day it begins; the closure is timed once the visit is locked, so
+ * nothing done in it while this waited is backdated.
+ */
 async function closeEarlierVisit(tx: AppDb, facilityId: string, patientId: string, actor: PatientActor, at: Date) {
   const [open] = await tx
     .select({ id: encounters.id, startedAt: encounters.startedAt })
@@ -323,7 +328,7 @@ async function closeEarlierVisit(tx: AppDb, facilityId: string, patientId: strin
     .for("update")
     .limit(1);
   if (open && open.startedAt < startOfBusinessDay(businessDate(at)))
-    await closeByItself(tx, facilityId, open.id, at, actor, "Closed by itself as the patient began a new visit: it was open from an earlier day");
+    await closeByItself(tx, facilityId, open.id, new Date(), actor, "Closed by itself as the patient began a new visit: it was open from an earlier day");
 }
 
 /**
