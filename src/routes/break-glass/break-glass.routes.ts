@@ -166,6 +166,7 @@ export const setRecordLock = createRoute({
   responses: {
     [HttpStatusCodes.OK]: jsonContent(z.object({ patientId: z.uuid(), recordLock: z.enum(RECORD_LOCKS).nullable(), setAt: z.string().nullable() }), "Locked or unlocked"),
     [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(LockBodySchema), "Invalid request"),
+    ...keyReused,
     ...tenantResponses,
   },
 });
