@@ -953,6 +953,13 @@
       "when": 1796725015732,
       "tag": "0135_same_person_and_paper_numbers",
       "breakpoints": true
+    },
+    {
+      "idx": 136,
+      "version": "7",
+      "when": 1796727179720,
+      "tag": "0136_visits_left_and_open",
+      "breakpoints": true
     }
   ]
 }

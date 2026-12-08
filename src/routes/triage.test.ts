@@ -5,7 +5,7 @@ import db, { pool } from "@/db";
 import { auditLog } from "@/db/schema";
 import { runAsFacility } from "@/db/tenant-transaction";
 import { addDays, businessDate } from "@/lib/dates";
-import { closeStaleVisit } from "@/lib/encounters";
+import { openEncounter } from "@/lib/encounters";
 import { addMembership, backendPid, makeFacility, makeOnboardedFacility, resetDb, signedInUser, waitForBlockedBackend } from "@/test/helpers";
 import { call } from "@/test/hospital";
 
@@ -389,14 +389,15 @@ describe("triage in one step", () => {
     expect(vitals).toMatchObject({ code: "not_open", message: body.message });
   });
 
-  it("reads whether the visit is open under its lock, so a nightly close it waited on refuses it", async () => {
+  it("reads whether the visit is open under its lock, so a close by itself it waited on refuses it", async () => {
     const c = await clinic();
     const { entryId, visit } = await calledIn(c);
+    await pool.query("UPDATE encounters SET started_at = started_at - interval '2 days' WHERE id = $1", [visit.id]);
     let triaged!: Promise<Response>;
 
     await runAsFacility(c.facility.id, async (holder) => {
-      // The nightly close holds the visit as it closes it, and the triage arrives meanwhile.
-      expect(await closeStaleVisit(holder, c.facility.id, visit.id)).toBe(true);
+      // A new visit for the patient closes this one from an earlier day, holding it, and the triage arrives meanwhile.
+      await openEncounter(holder, c.facility.id, { patientId: visit.patientId, kind: "opd", queueAt: null }, c.clerk.actor);
       triaged = Promise.resolve(at(c, c.nurse, "POST", `/queue-entries/${entryId}/triage`, { priority: "urgent" }));
       expect(await waitForBlockedBackend(await backendPid(holder))).toBe(true);
     });

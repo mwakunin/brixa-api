@@ -1,21 +1,24 @@
-import { and, eq, inArray, isNull, lt, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, lt, lte, sql } from "drizzle-orm";
 
 import type { AppDb } from "@/db";
 
 import db from "@/db";
 import { encounters, facilities, jobFailures } from "@/db/schema";
 import { runAsFacility } from "@/db/tenant-transaction";
-import { businessDate, startOfBusinessDay } from "@/lib/dates";
 import { closeStaleVisit } from "@/lib/encounters";
 import { errorLine } from "@/lib/error-summary";
 import { logger } from "@/lib/logger";
+import { AUTO_CLOSE_AFTER_MS, standingOf } from "@/lib/open-visits";
 import { closeFinishedVisit, finishedVisits } from "@/lib/visit-finish";
 
 /**
- * The nightly close of outpatient visits (CLAUDE.md §7): every OPD visit
- * opened before today, Nairobi time, and still open is closed, so yesterday's
- * patients do not linger in queues and the day's counts are final. Emergency
- * attendances and admissions are left alone: they may run overnight.
+ * Outpatient visits closing by themselves 24 hours after they opened (gap
+ * 44, decided 2026-12-08; it replaced the close of every visit still open
+ * after its day): one with nothing left to do closes, marked `auto_closed`,
+ * and a patient still waiting is marked as having left. One with work
+ * unfinished, money owed or a patient being seen stays open, on the front
+ * desk's list at closing. Emergency attendances and admissions are left
+ * alone: they may run overnight.
  *
  * Facility by facility, and each visit in its own tenant transaction, so one
  * visit that cannot be closed leaves the rest closed. A visit that fails, or
@@ -25,9 +28,9 @@ import { closeFinishedVisit, finishedVisits } from "@/lib/visit-finish";
  * recorded before it began, but not one an overlapping run recorded, or met
  * again, since; if resolving fails, that too is recorded and the run carries on.
  * Idempotent: a closed visit is skipped. `now` only chooses which visits are
- * stale; each is closed at the time it is locked. The OWNER connection only lists
- * facilities and records failures. Cloud Scheduler calls it through
- * `POST /internal/jobs/close-visits`.
+ * stale; each is re-checked and closed at the time it is locked. The OWNER
+ * connection only lists facilities and records failures. It runs with the
+ * check every 15 minutes, and nightly (`POST /internal/jobs/close-visits`).
  */
 /** What a run did; the internal route answers with it. */
 export interface VisitCloseTally {
@@ -38,14 +41,19 @@ export interface VisitCloseTally {
 }
 
 export async function closeStaleVisits(now = new Date()): Promise<VisitCloseTally> {
-  const dayStart = startOfBusinessDay(businessDate(now));
+  const openedBy = new Date(now.getTime() - AUTO_CLOSE_AFTER_MS);
   return perVisit(
     "visit_close",
-    tx => tx
-      .select({ id: encounters.id })
-      .from(encounters)
-      .where(and(eq(encounters.kind, "opd"), eq(encounters.status, "open"), lt(encounters.startedAt, dayStart)))
-      .then(rows => rows.map(r => r.id)),
+    async (tx) => {
+      const old = (await tx
+        .select({ id: encounters.id })
+        .from(encounters)
+        .where(and(eq(encounters.kind, "opd"), eq(encounters.status, "open"), lte(encounters.startedAt, openedBy))))
+        .map(r => r.id);
+      // Those that never close by themselves are not locked every 15 minutes.
+      const standing = await standingOf(tx, old);
+      return old.filter(id => standing.get(id)!.state !== "unfinished");
+    },
     closeStaleVisit,
   );
 }

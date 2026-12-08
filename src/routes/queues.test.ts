@@ -354,7 +354,7 @@ describe("a visit's queue", () => {
   });
 });
 
-describe("the nightly close of outpatient visits", () => {
+describe("outpatient visits closing by themselves", () => {
   beforeEach(async () => {
     await resetDb();
   });
@@ -363,7 +363,7 @@ describe("the nightly close of outpatient visits", () => {
     await pool.query("UPDATE encounters SET started_at = started_at - interval '1 day' WHERE id = $1", [encounterId]);
   }
 
-  it("closes yesterday's open visits, marking who still waited as having left", async () => {
+  it("closes visits opened 24 hours ago with nothing left, marking who still waited as having left", async () => {
     const c = await clinic();
     await c.point("Triage", "triage");
     const waited = await c.visit();
@@ -374,36 +374,36 @@ describe("the nightly close of outpatient visits", () => {
     for (const v of [waited, beingSeen, emergency])
       await startedYesterday(v.id);
 
-    expect(await closeStaleVisits()).toMatchObject({ closed: 2, failed: 0 });
+    expect(await closeStaleVisits()).toMatchObject({ closed: 1, failed: 0 });
 
     const status = async (id: string) => (await db.select().from(encounters).where(eq(encounters.id, id)))[0];
-    expect(await status(waited.id)).toMatchObject({ status: "closed", closedBy: null });
-    expect(await status(beingSeen.id)).toMatchObject({ status: "closed", closedBy: null });
+    expect(await status(waited.id)).toMatchObject({ status: "closed", closedBy: null, closedHow: "auto_closed" });
+    // A patient being seen keeps the visit open, however old.
+    expect((await status(beingSeen.id)).status).toBe("open");
     expect((await status(today.id)).status).toBe("open");
     expect((await status(emergency.id)).status).toBe("open");
 
     const entry = async (id: string) => (await db.select().from(queueEntries).where(eq(queueEntries.id, id)))[0];
     expect(await entry(waited.queue.entryId)).toMatchObject({ status: "left", endedBy: null });
-    expect(await entry(beingSeen.queue.entryId)).toMatchObject({ status: "done", endedBy: null });
+    expect((await entry(beingSeen.queue.entryId)).status).toBe("serving");
 
     const closedBy = await db.select({ actorId: auditLog.actorId }).from(auditLog).where(and(eq(auditLog.action, "encounter.closed"), eq(auditLog.entityId, waited.id)));
     expect(closedBy).toEqual([{ actorId: null }]);
     expect(await closeStaleVisits()).toMatchObject({ closed: 0 });
   });
 
-  it("closes a visit at the time it gets to it, after anyone who called the patient in since the run began", async () => {
+  it("closes a visit at the time it gets to it, after anyone who left the queue since the run began", async () => {
     const c = await clinic();
     await c.point("Triage", "triage");
     const runBegan = new Date();
     const visit = await c.visit();
-    await post(c, `/queue-entries/${visit.queue.entryId}/serve`, c.nurse);
-    // Two days back, so the visit is stale whichever side of midnight the run began.
+    await post(c, `/queue-entries/${visit.queue.entryId}/remove`, c.nurse, { outcome: "left" });
     await pool.query("UPDATE encounters SET started_at = started_at - interval '2 days' WHERE id = $1", [visit.id]);
 
     expect(await closeStaleVisits(runBegan)).toMatchObject({ closed: 1, failed: 0 });
+    const [closed] = await db.select().from(encounters).where(eq(encounters.id, visit.id));
     const [entry] = await db.select().from(queueEntries).where(eq(queueEntries.id, visit.queue.entryId));
-    expect(entry.status).toBe("done");
-    expect(entry.endedAt!.getTime()).toBeGreaterThanOrEqual(entry.servingAt!.getTime());
+    expect(closed.endedAt!.getTime()).toBeGreaterThanOrEqual(entry.endedAt!.getTime());
   });
 
   it("closes each visit on its own, so one that fails leaves the rest closed and is named", async () => {

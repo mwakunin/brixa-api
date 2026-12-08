@@ -168,6 +168,18 @@ Decided 2026-11-04 with the product owner:
   - **Searches still find a marked record**, with `sameAs`: the kept record's id and number. So does its record. No new visit, emergency attendance or booking starts on it (`same_person`, naming the kept record); a visit already open carries on, and so does checking in to it.
   - **Undone** with a reason (`POST /patients/{id}/same-person/undo`). Records that moved along to the kept one stay with it.
   - **Who:** the roles that register patients mark and undo; the facility admin lists the marks, oldest first (`GET /patients/same-person`). All three are audited, the list as a read.
+- **A patient who left without being seen** (gap 43): `POST /encounters/{id}/left-unseen` ends their turn in the queue as `left`, cancels a clinic fee no bill asks for yet, and closes the visit when nothing else is left in it.
+  - **Even once called in:** a clinician (doctor, clinical officer, nurse) may mark a patient they called in and found gone; anyone else is refused while the patient is being seen (`being_seen`). The turn keeps who called them in and when, so the trigger `queue_entries_lifecycle` now allows `serving` → `left`, and a CHECK still ties the columns to the status. Such a turn never makes its caller the attending clinician.
+  - **Refused once the patient was seen** (`seen_already`): anything recorded since they were called in (vital signs, a note, a diagnosis, an order) means they were seen, and the clinician finishes with them instead. Refused too when the patient is in no queue (`not_queued`): cancelling the visit, or its closing by itself, covers that.
+  - **The visit stays open** when tests, results, medicines or services are unfinished, or money is owed. The answer says what is left, by kind and count, and what is owed.
+  - **Who:** those who open and close visits (records clerks, nurses, doctors, clinical officers, the facility admin). Audited as `queue.removed`, with `outcome: left` and whether they had been called in. Taking a patient out as queued by mistake stays `POST /queue-entries/{id}/remove`.
+- **The visits still open at closing** (gap 44): `GET /encounters/open` lists every open outpatient visit, from any day, oldest first, 200 at a time (`offset`), for the records clerk and the facility admin. Audited as `encounter.open_listed`.
+  - **Each says where it stands,** worked out in one place (`lib/open-visits.ts`) for this list, for marking a patient as having left, and for closing by itself: its queue and turn, when the patient was last seen, what is unfinished by kind (tests to collect, results to come, medicines to give, services to do; never which, since a clinic's work may be private), and what is owed. A clinic fee for the queue the patient still waits in is not counted as owed, since marking them as having left cancels it.
+  - **Its state:** `unfinished` (being seen, work unfinished, or money owed), `waiting` (in a queue, nothing else left) or `nothing_left`, and when the first two close by themselves (`closesAt`).
+- **A visit closes by itself 24 hours after it opened** (gap 44, replacing the nightly close of every visit from an earlier day), when it is `waiting` or `nothing_left`. A waiting patient's turn ends as `left`, and its unbilled fee is cancelled with no actor. The 15-minute run (`POST /internal/jobs/finish-visits`) and the nightly run both do it.
+  - **An unfinished visit never closes by itself:** a test or medicine is never lost from the lists, nor a debt from the cashier's.
+  - **Until the patient comes back on a later day.** Opening their new visit, or checking in their booking, first closes the visit open from an earlier day, whatever is left in it. Its tests and medicines stay on their lists, and what it owes on its bill. A visit open from today still refuses a second one (`already_open`).
+- **How each visit closed:** `encounters.closed_how` is `by_staff`, `finished` (nothing was pending), `left_unseen` or `auto_closed` (24 hours, or the patient's next visit). A CHECK ties it to the status, and `closed_by` is set exactly when staff closed it. Visits closed before it are backfilled from `closed_by` and the audit trail.
 
 ---
 
@@ -529,8 +541,8 @@ Designed to the level of key rules. Detailed sketches come with their phase (`RO
 - `service_points`: a facility's triage desks and clinics. `kind` is `triage` or `consultation`; the name is unique per facility. Set up by the facility admin, renamed or retired, never removed. One with patients still in its queue cannot be retired.
 - **Only triage and consultation have queues.** The lab, pharmacy and cashier lists will be derived from the work waiting for them (orders not done, charges not paid), so no queue rows are kept for them.
 - `queue_entries`: one patient's turn at one point during a visit.
-  - Lifecycle: `waiting` → `serving` → `done`, or `waiting` → `left` (went unseen) or `cancelled` (sent in error).
-  - Columns: `joined_at`/`joined_by`; `serving_at`/`served_by` (who called the patient in); `ended_at`/`ended_by` (null when the nightly run ended it). A CHECK ties them to the status.
+  - Lifecycle: `waiting` → `serving` → `done`, or `waiting` → `left` (went unseen) or `cancelled` (sent in error). Since gap 44, `serving` → `left` too: called in and found gone (§5.3).
+  - Columns: `joined_at`/`joined_by`; `serving_at`/`served_by` (who called the patient in); `ended_at`/`ended_by` (null when the visit closing by itself ended it). A CHECK ties them to the status.
   - **One queue at a time:** a partial unique index allows one live (`waiting` or `serving`) entry per encounter. Moving on is finishing here and joining the next, in one step.
 - **The trigger `queue_entries_lifecycle`** holds the lifecycle for every role, the owner included:
   - an entry is inserted `waiting`, into an open `opd` or `emergency` encounter, at a service point in use;
@@ -551,11 +563,11 @@ Designed to the level of key rules. Detailed sketches come with their phase (`RO
   - cancelling a visit opened in error cancels its waiting entry, and is refused while a clinician is seeing the patient (`being_seen`): they finish with the patient first.
 - **The attending clinician is derived, not stored:** whoever most recently called the patient in at a consultation point. The encounter's detail shows it, with the queue the patient is in now.
 - **Reading a queue** (`GET /service-points/{id}/queue`) lists those being seen, then those waiting by arrival, each with name, OP number, sex and age. It is audited as `queue.viewed`, since it names patients and where they are.
-- **The nightly close** (`POST /internal/jobs/close-visits`, `src/jobs/visits.ts`):
-  - closes every `opd` visit opened before that Kenyan day and still open, with `closed_by` null (the `encounters_lifecycle` CHECK now allows that for a closed visit) and an audit entry with no actor;
-  - a waiting patient's entry becomes `left`, and one still being seen becomes `done`;
+- **The nightly close** (`POST /internal/jobs/close-visits`, `src/jobs/visits.ts`). Since gap 44 it closes only visits 24 hours old with nothing left to do, as the 15-minute run does too (§5.3):
+  - such a visit closes with `closed_by` null (the `encounters_lifecycle` CHECK now allows that for a closed visit) and an audit entry with no actor;
+  - a waiting patient's entry becomes `left`;
   - emergency attendances and admissions are left alone, since they may run overnight;
-  - each visit is closed at the time the run locks it, not when the run began, so a patient called in meanwhile is never ended before being seen;
+  - each visit is closed at the time the run locks it, not when the run began, and re-checked then, so a patient called in meanwhile is never ended before being seen;
   - each visit is closed in its own transaction, so one that cannot be closed leaves the rest closed. It becomes a `job_failures` row (`visit_close`) naming the visit; a facility whose visits cannot even be listed becomes one with no subject. A later run for that facility with no failure resolves the failures recorded before it began, but not one an overlapping run recorded since.
 - **Not yet:**
   - a visit closing itself once nothing is pending, which needs lab orders that can finish (5b);
@@ -569,8 +581,8 @@ Designed to the level of key rules. Detailed sketches come with their phase (`RO
 - **Charged as the patient joins the clinic's queue**, so a patient paying as they go can pay before they are seen (rule 16: the clinic's work raises it). The charge's source is its queue entry: `charges.queue_entry_id`, a typed source alongside `bed_stay_id`.
   - **Once per visit per clinic:** a patient sent back with results is not charged again unless the earlier fee was cancelled, and a referral to another clinic with a fee is charged there. The service checks this under the encounter's lock; `charges_one_per_queue_entry` allows one fee per turn.
   - **A fee with no price refuses the join** (`fee_unpriced`), and the request writes nothing, so the setup is fixed rather than the fee lost (rule 21).
-- **Leaving unseen cancels the fee while it is unbilled.** That covers taken out of the queue as left or sent in error, the visit cancelled as opened in error, or the nightly close finding the patient still waiting. A fee already billed stands, and is credited or refunded like any billed charge.
-  - The nightly run cancels with `cancelled_by` null. The `charges_cancellation_complete` CHECK now allows that only for a fee, a charge with a queue entry.
+- **Leaving unseen cancels the fee while it is unbilled.** That covers taken out of the queue as left or sent in error, the visit cancelled as opened in error, or the visit closing by itself with the patient still waiting (§5.3). A fee already billed stands, and is credited or refunded like any billed charge.
+  - Closing by itself cancels with `cancelled_by` null. The `charges_cancellation_complete` CHECK now allows that only for a fee, a charge with a queue entry.
   - `charges_cancel_only` freezes `queue_entry_id` with the other columns.
 - **Paying, both ways and with no setting:**
   - `POST /encounters/{id}/bill-now` bills every charge not yet billed, drafted and finalised in one step. It is an interim invoice before the final one, and a supplementary one after it.
@@ -776,7 +788,7 @@ Designed to the level of key rules. Detailed sketches come with their phase (`RO
   - every lab test is resulted or cancelled, and every service done or cancelled. Since P4 slice 3a, every medicine is dispensed, marked not supplied, or cancelled too;
   - no money is due, as the cashier's list counts it (the same SQL, `lib/cashier.ts`);
   - the patient was seen or tested.
-  - It is closed by nobody, re-checked under the encounter's lock. Failures are recorded as `visit_finish` by the runner the nightly close shares (`src/jobs/visits.ts`).
+  - It is closed by nobody, re-checked under the encounter's lock. Failures are recorded as `visit_finish` by the runner the visit close shares (`src/jobs/visits.ts`).
 - **Not yet:** analyser interfaces (out of v1).
 
 **As built (2026-11-17): results back to the clinician.** Decided 2026-11-17 (`ROADMAP.md` P3). Migrations 0105–0106; `src/lib/results-return.ts`, `src/lib/result-reviews.ts`.
@@ -989,7 +1001,7 @@ Designed to the level of key rules. Detailed sketches come with their phase (`RO
 - **`POST /dispenses/{id}/hand-over`** sets each medicine its lines complete to `done`. A medicine given in part stays on the list with what has been given. The dispense's `unpaid` flag (an outpatient's charges not yet paid) is a warning and never blocks.
 - **`POST /dispenses/{id}/cancel`** (prepared only, with a reason) puts each batch's stock back with a `dispense_cancelled` movement and cancels the charges, while none is on a bill (`billed`, then a return in 3b). A prescription with a prepared dispense cannot be cancelled (`being_dispensed`).
 - **`POST /order-items/{id}/not-supplied`** ends a medicine, or its rest, without a charge for what wasn't given. The reason is `out_of_stock`, `patient_declined`, `buying_elsewhere`, or `other` with a note. The medicine becomes `done`; what was given comes from its dispense lines, and why not from `medicines_not_supplied`.
-- **Open visits only.** A visit no longer finishes early while a medicine is undispensed, so the P3 journey marks its medicine not supplied, and the nightly close still ends whatever is left.
+- **Open visits only.** A visit no longer finishes early while a medicine is undispensed, so the P3 journey marks its medicine not supplied. Since gap 44, a visit with a medicine left to give never closes by itself; the patient's next visit on a later day closes it (§5.3).
 - **Who:** pharmacists and pharmacy technicians, under a current licence (`requireClinicalRole`), including a nurse who holds the pharmacy technician role.
 - **Final in the database:** a dispense handed over or cancelled never changes, for any role (`dispenses_final`, migration 0090). A batch that has expired since a dispense was prepared refuses its hand-over (`batch_expired`): the dispense is cancelled, which puts the stock back, and prepared again.
 - **The list's `given`** counts only what was handed over in the prescription's own dose unit; `givenOtherUnits` says some went out in another (a bottle for mL). A line's charge over KES 20 million is refused (`amount_too_large`) before anything is taken.

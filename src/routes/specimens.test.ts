@@ -7,7 +7,6 @@ import db, { pool } from "@/db";
 import { auditLog, charges } from "@/db/schema";
 import { runAsFacility } from "@/db/tenant-transaction";
 import { businessDate } from "@/lib/dates";
-import { closeStaleVisit } from "@/lib/encounters";
 import { viewWorklist } from "@/lib/specimens";
 import { addMembership, resetDb, signedInUser } from "@/test/helpers";
 import { call, hospital, TODAY } from "@/test/hospital";
@@ -189,7 +188,7 @@ describe("the lab's worklist", () => {
     const lastWeek = await orderedVisit("opd", [tests.urine]);
     const today = await orderedVisit("opd", [tests.mrdt]);
     for (const visit of [yesterday, lastWeek])
-      await runAsFacility(h.facility.id, async tx => closeStaleVisit(tx, h.facility.id, visit.encounterId));
+      await call("POST", `/encounters/${visit.encounterId}/close`, h.facility.id, h.nurse);
     // Closed eight days ago: past the week.
     await pool.query("UPDATE encounters SET started_at = started_at - interval '8 days', ended_at = ended_at - interval '8 days' WHERE id = $1", [lastWeek.encounterId]);
 
@@ -353,7 +352,7 @@ describe("finding a specimen", () => {
     const other = await orderedVisit("opd", [tests.mrdt]);
     const another = await (await collect(other.orderId, { specimenType: "blood" })).json();
     // Its visit closed eight days ago, past the worklist's week: the search still finds it.
-    await runAsFacility(h.facility.id, async tx => closeStaleVisit(tx, h.facility.id, other.encounterId));
+    await call("POST", `/encounters/${other.encounterId}/close`, h.facility.id, h.nurse);
     await pool.query("UPDATE encounters SET started_at = started_at - interval '8 days', ended_at = ended_at - interval '8 days' WHERE id = $1", [other.encounterId]);
 
     // The lab number, as typed in any case, and that one first.

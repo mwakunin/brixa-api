@@ -151,18 +151,23 @@ export async function dueNow(tx: AppDb, facilityId: string, actor: PatientActor,
 
 /** Which of these encounters have money due from the patient, as the cashier's list counts it. */
 export async function withMoneyDue(tx: AppDb, encounterIds: string[]): Promise<Set<string>> {
+  return new Set((await moneyDueOf(tx, encounterIds)).keys());
+}
+
+/** What each of these encounters has due, as the cashier's list counts it; one with nothing due is left out. */
+export async function moneyDueOf(tx: AppDb, encounterIds: string[]): Promise<Map<string, number>> {
   if (encounterIds.length === 0)
-    return new Set();
-  const { rows } = await tx.execute<{ encounter_id: string }>(sql`
+    return new Map();
+  const { rows } = await tx.execute<{ encounter_id: string; cents: string }>(sql`
     ${dueClause(sql`
       SELECT id, patient_id, kind, started_at FROM encounters
       WHERE id IN (${sql.join(encounterIds.map(id => sql`${id}::uuid`), sql`, `)})`)}
-    SELECT v.id AS encounter_id
+    SELECT v.id AS encounter_id, coalesce(u.cents, 0) + coalesce(d.cents, 0) + coalesce(o.cents, 0) AS cents
     FROM visits v
     LEFT JOIN unbilled u ON u.encounter_id = v.id
     LEFT JOIN drafted d ON d.encounter_id = v.id
     LEFT JOIN owed o ON o.encounter_id = v.id
     WHERE coalesce(u.cents, 0) > 0 OR coalesce(d.cents, 0) > 0 OR coalesce(o.cents, 0) > 0
   `);
-  return new Set(rows.map(r => r.encounter_id));
+  return new Map(rows.map(r => [r.encounter_id, Number(r.cents)]));
 }

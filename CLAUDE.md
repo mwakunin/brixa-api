@@ -176,7 +176,7 @@ One listed exception: notices about a person's own sign-in are sent straight aft
 | Outbox drain | Cloud Tasks on write, plus a Scheduler sweep | Deliver pending external calls |
 | Appointment reminder | Outbox job held back to the day before (`available_at`), delivered by the outbox sweep. Not a Cloud Task: those schedule at most 30 days ahead | Verify the appointment is still booked for that day and the patient said yes, send SMS |
 | Reconciliation check | Scheduler, daily | Check identities M7 per facility; alert on drift |
-| Visit close | Scheduler, nightly | Fan out per facility; close outpatient visits still open after their day, ending their queue entries |
+| Visit close | Scheduler, nightly and every 15 minutes | Fan out per facility; close outpatient visits 24 hours old with nothing left to do, ending their queue entries (`SCHEMA.md` §5.3) |
 | Visit finish | Scheduler, every 15 minutes | Fan out per facility; close outpatient visits with nothing pending (`src/lib/visit-finish.ts`) |
 | Daily report | Scheduler, daily | Fan out per facility; generate the summary |
 

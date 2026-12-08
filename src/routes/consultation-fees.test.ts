@@ -132,14 +132,14 @@ describe("a clinic's consultation fee", () => {
     expect(await chargesOf(visit.id)).toEqual([expect.objectContaining({ cancellationReason: "The visit was cancelled" })]);
   });
 
-  it("is cancelled by the nightly close for a patient who waited unseen, by nobody", async () => {
+  it("is cancelled, by nobody, as the visit of a patient who waited unseen closes by itself", async () => {
     const visit = await visitAt(await clinic());
     await pool.query("UPDATE encounters SET started_at = started_at - interval '1 day' WHERE id = $1", [visit.id]);
 
     expect(await closeStaleVisits()).toMatchObject({ closed: 1 });
 
     const [fee] = await db.select().from(charges).where(eq(charges.encounterId, visit.id));
-    expect(fee).toMatchObject({ cancelledBy: null, cancellationReason: "Left without being seen; closed by the nightly run" });
+    expect(fee).toMatchObject({ cancelledBy: null, cancellationReason: "Left without being seen; the visit closed by itself" });
     expect(fee.cancelledAt).not.toBeNull();
   });
 });

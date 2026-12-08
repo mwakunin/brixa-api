@@ -361,6 +361,7 @@ export const auditLog = pgTable("audit_log", {
     | "patient.searched"
     | "encounter.opened"
     | "encounter.closed"
+    | "encounter.open_listed"
     | "encounter.cancelled"
     | "encounter.viewed"
     | "encounter.complaint_recorded"
@@ -1314,8 +1315,14 @@ export const encounters = pgTable("encounters", {
   startedAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
   endedAt: timestamp({ withTimezone: true }),
   openedBy: uuid().notNull(),
-  /** Who closed or cancelled it; null for a visit the nightly run closed. */
+  /** Who closed or cancelled it; null for a visit that closed by itself. */
   closedBy: uuid(),
+  /**
+   * How a closed visit closed (decided 2026-12-08, gap 44): by a member of
+   * staff, by itself once nothing was pending, as the patient left without
+   * being seen, or by itself 24 hours on, or when a new visit began.
+   */
+  closedHow: text().$type<"by_staff" | "finished" | "left_unseen" | "auto_closed">(),
   cancelReason: text(),
   /** The visit this one came from, e.g. the emergency attendance an admission followed. */
   parentEncounterId: uuid(),
@@ -1352,6 +1359,13 @@ export const encounters = pgTable("encounters", {
   index("encounters_patient_index").on(t.facilityId, t.patientId, t.startedAt),
   oneOf("encounters_kind_known", t.kind, ["opd", "emergency", "ipd"]),
   oneOf("encounters_status_known", t.status, ["open", "closed", "cancelled"]),
+  oneOf("encounters_closed_how_known", t.closedHow, ["by_staff", "finished", "left_unseen", "auto_closed"]),
+  // Only a closed visit says how; a person closed it exactly when one is named.
+  check(
+    "encounters_closed_how",
+    sql`(${t.status} = 'closed') = (${t.closedHow} IS NOT NULL)
+      AND (${t.closedHow} IS NULL OR (${t.closedHow} IN ('by_staff', 'left_unseen')) = (${t.closedBy} IS NOT NULL))`,
+  ),
   check(
     "encounters_lifecycle",
     sql`(${t.status} = 'open' AND ${t.endedAt} IS NULL AND ${t.closedBy} IS NULL AND ${t.cancelReason} IS NULL)
@@ -1495,11 +1509,14 @@ export const queueEntries = pgTable("queue_entries", {
   status: text().$type<"waiting" | "serving" | "done" | "left" | "cancelled">().default("waiting").notNull(),
   joinedAt: timestamp({ withTimezone: true }).notNull(),
   joinedBy: uuid().notNull(),
-  /** When the patient was called in, and by whom: the clinician who saw them. */
+  /**
+   * When the patient was called in, and by whom: the clinician who saw them,
+   * or, on a turn that ended as `left`, who found they had gone.
+   */
   servingAt: timestamp({ withTimezone: true }),
   servedBy: uuid(),
   endedAt: timestamp({ withTimezone: true }),
-  /** Null when the nightly run ended it. */
+  /** Null when the visit closing by itself ended it. */
   endedBy: uuid(),
   /**
    * How soon the patient must be seen, set as triage finishes with them. The
@@ -1537,7 +1554,7 @@ export const queueEntries = pgTable("queue_entries", {
     sql`(${t.status} = 'waiting' AND ${t.servingAt} IS NULL AND ${t.servedBy} IS NULL AND ${t.endedAt} IS NULL AND ${t.endedBy} IS NULL)
       OR (${t.status} = 'serving' AND ${t.servingAt} IS NOT NULL AND ${t.servedBy} IS NOT NULL AND ${t.endedAt} IS NULL AND ${t.endedBy} IS NULL)
       OR (${t.status} = 'done' AND ${t.servingAt} IS NOT NULL AND ${t.servedBy} IS NOT NULL AND ${t.endedAt} IS NOT NULL)
-      OR (${t.status} = 'left' AND ${t.servingAt} IS NULL AND ${t.servedBy} IS NULL AND ${t.endedAt} IS NOT NULL)
+      OR (${t.status} = 'left' AND (${t.servingAt} IS NULL) = (${t.servedBy} IS NULL) AND ${t.endedAt} IS NOT NULL)
       OR (${t.status} = 'cancelled' AND ${t.servingAt} IS NULL AND ${t.servedBy} IS NULL AND ${t.endedAt} IS NOT NULL AND ${t.endedBy} IS NOT NULL)`,
   ),
   check(

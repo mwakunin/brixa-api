@@ -1,6 +1,6 @@
 import type { SQL } from "drizzle-orm";
 
-import { and, asc, count, desc, eq, ne, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, ne, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import type { AppDb } from "@/db";
@@ -12,7 +12,7 @@ import type { WorklistPatient } from "./worklist-patient";
 
 import { queueReminder } from "./appointment-reminders";
 import { recordAudit } from "./audit";
-import { addDays, businessDate, businessTimeOfDay } from "./dates";
+import { addDays, businessDate, businessTimeOfDay, startOfBusinessDay } from "./dates";
 import { isUniqueViolation, pgConstraintName } from "./db-errors";
 import { openEncounter } from "./encounters";
 import { refuseMarkedRecord } from "./patients";
@@ -315,7 +315,8 @@ export async function cancelAppointment(tx: AppDb, facilityId: string, id: strin
 
 /**
  * Checks a patient in on their appointment's day: opens their outpatient
- * visit, or uses the one already open. The patient goes to triage like any
+ * visit, or uses the one already open today (one from an earlier day closes
+ * by itself as the new one opens, `openEncounter`). The patient goes to triage like any
  * visit (`queueAt` left out), straight to a clinic (`queueAt` names it), or
  * nowhere (`null`). A patient already in a queue stays there, unless a queue
  * was named, which is refused.
@@ -341,7 +342,12 @@ export async function checkIn(
   const [open] = await tx
     .select({ id: encounters.id, kind: encounters.kind, status: encounters.status })
     .from(encounters)
-    .where(and(eq(encounters.patientId, current.patientId), eq(encounters.kind, "opd"), eq(encounters.status, "open")))
+    .where(and(
+      eq(encounters.patientId, current.patientId),
+      eq(encounters.kind, "opd"),
+      eq(encounters.status, "open"),
+      gte(encounters.startedAt, startOfBusinessDay(businessDate(at))),
+    ))
     .for("update")
     .limit(1);
 
