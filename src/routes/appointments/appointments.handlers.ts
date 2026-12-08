@@ -12,6 +12,7 @@ import type { TenantBindings, TenantRouteHandler } from "@/lib/types";
 import * as booking from "@/lib/appointments";
 import { businessDate } from "@/lib/dates";
 import { EncounterError } from "@/lib/encounters";
+import { SamePersonError } from "@/lib/patients";
 import { QueueError } from "@/lib/queues";
 import { queueRefusal } from "@/routes/queues/queues.handlers";
 
@@ -78,6 +79,8 @@ function refusal(c: Context<TenantBindings>, err: unknown): Response | null {
   const queued = queueRefusal(c, err);
   if (queued)
     return queued;
+  if (err instanceof SamePersonError)
+    return c.json({ message: err.message, code: err.code, keptPatient: err.kept }, HttpStatusCodes.CONFLICT);
   if (err instanceof EncounterError)
     return c.json({ message: err.message, code: err.code }, HttpStatusCodes.CONFLICT);
   return null;

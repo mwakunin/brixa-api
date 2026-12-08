@@ -308,6 +308,21 @@ describe("checking in", () => {
     // The second clinic's appointment joins the same visit.
     expect((await (await post(c, `/appointments/${second.id}/check-in`, { queueAt: null })).json()).encounterId).toBe(visit.id);
   });
+
+  it("opens a new visit when the one open is from an earlier day, which closes by itself", async () => {
+    const c = await clinic();
+    const patientId = await c.patient();
+    const old = await (await post(c, "/encounters", { patientId, kind: "opd" })).json();
+    await pool.query("UPDATE encounters SET started_at = started_at - interval '2 days' WHERE id = $1", [old.id]);
+    const appointment = await booked(c, { patientId, date: TODAY() });
+
+    const checked = await (await post(c, `/appointments/${appointment.id}/check-in`, {})).json();
+
+    expect(checked.openedVisit).toBe(true);
+    expect(checked.encounterId).not.toBe(old.id);
+    const { rows: [closed] } = await pool.query("SELECT status, closed_how FROM encounters WHERE id = $1", [old.id]);
+    expect(closed).toEqual({ status: "closed", closed_how: "auto_closed" });
+  });
 });
 
 describe("lists", () => {

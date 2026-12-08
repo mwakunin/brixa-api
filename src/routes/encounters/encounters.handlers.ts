@@ -4,10 +4,13 @@ import * as HttpStatusCodes from "stoker/http-status-codes";
 import * as HttpStatusPhrases from "stoker/http-status-phrases";
 
 import type { EncounterDetail } from "@/lib/encounters";
+import type { OpenVisit } from "@/lib/open-visits";
 import type { PatientActor } from "@/lib/patients";
 import type { TenantBindings, TenantRouteHandler } from "@/lib/types";
 
 import * as encounters from "@/lib/encounters";
+import { listOpenVisits as openVisits } from "@/lib/open-visits";
+import { SamePersonError } from "@/lib/patients";
 import { QueueError } from "@/lib/queues";
 import { queueRefusal } from "@/routes/queues/queues.handlers";
 
@@ -17,10 +20,14 @@ import type {
   CloseEncounterRoute,
   DischargePatientRoute,
   GetEncounterRoute,
+  LeftUnseenRoute,
   ListEncountersRoute,
+  ListOpenVisitsRoute,
   OpenEncounterRoute,
   TransferPatientRoute,
 } from "./encounters.routes";
+
+import { CALLING_IN } from "./encounters.routes";
 
 function actorOf(c: Context<TenantBindings>): PatientActor {
   return { userId: c.var.user!.id, membershipId: c.var.membership.id };
@@ -38,9 +45,10 @@ function encounterJson(e: EncounterDetail) {
     status: e.status,
     startedAt: e.startedAt.toISOString(),
     endedAt: iso(e.endedAt),
+    closedHow: e.closedHow,
     cancelReason: e.cancelReason,
     parentEncounterId: e.parentEncounterId,
-    queue: e.queue && { ...e.queue, joinedAt: e.queue.joinedAt.toISOString(), servingAt: iso(e.queue.servingAt) },
+    queue: liveJson(e.queue),
     attending: e.attending,
     admission: e.admission && {
       admissionNumber: e.admission.admissionNumber,
@@ -49,6 +57,24 @@ function encounterJson(e: EncounterDetail) {
       dischargeDisposition: e.admission.dischargeDisposition,
       stays: e.admission.stays.map(s => ({ ...s, startedAt: s.startedAt.toISOString(), endedAt: iso(s.endedAt) })),
     },
+  };
+}
+
+function liveJson(queue: EncounterDetail["queue"]) {
+  return queue && { ...queue, joinedAt: queue.joinedAt.toISOString(), servingAt: iso(queue.servingAt) };
+}
+
+function openVisitJson(v: OpenVisit) {
+  return {
+    encounterId: v.encounterId,
+    startedAt: v.startedAt.toISOString(),
+    patient: v.patient,
+    queue: liveJson(v.queue),
+    seenAt: iso(v.seenAt),
+    unfinished: v.unfinished,
+    owedCents: v.owedCents,
+    state: v.state,
+    closesAt: iso(v.closesAt),
   };
 }
 
@@ -66,6 +92,8 @@ function refusal(c: Context<TenantBindings>, err: unknown) {
   const queued = queueRefusal(c, err);
   if (queued)
     return queued;
+  if (err instanceof SamePersonError)
+    return c.json({ message: err.message, code: err.code, keptPatient: err.kept }, HttpStatusCodes.CONFLICT);
   if (!(err instanceof encounters.EncounterError))
     return null;
   if (NOT_FOUND.has(err.code))
@@ -110,6 +138,27 @@ export const getEncounter: TenantRouteHandler<GetEncounterRoute> = async (c) => 
   const { id } = c.req.valid("param");
   try {
     return c.json(encounterJson(await encounters.viewEncounter(c.var.db, c.var.facility.id, id, actorOf(c))), HttpStatusCodes.OK);
+  }
+  catch (err) {
+    const refused = refusal(c, err);
+    if (refused)
+      return refused as never;
+    throw err;
+  }
+};
+
+export const listOpenVisits: TenantRouteHandler<ListOpenVisitsRoute> = async (c) => {
+  const { offset } = c.req.valid("query");
+  const visits = await openVisits(c.var.db, c.var.facility.id, actorOf(c), offset);
+  return c.json({ visits: visits.map(openVisitJson) }, HttpStatusCodes.OK);
+};
+
+export const leftUnseen: TenantRouteHandler<LeftUnseenRoute> = async (c) => {
+  const { id } = c.req.valid("param");
+  const clinician = CALLING_IN.some(role => c.var.membership.roles.includes(role));
+  try {
+    const left = await encounters.leftUnseen(c.var.db, c.var.facility.id, id, actorOf(c), clinician);
+    return c.json({ encounter: encounterJson(await encounters.encounterDetail(c.var.db, id)), ...left }, HttpStatusCodes.OK);
   }
   catch (err) {
     const refused = refusal(c, err);

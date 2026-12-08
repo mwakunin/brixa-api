@@ -4,6 +4,7 @@ import { jsonContent } from "stoker/openapi/helpers";
 
 import { unauthorizedSchema } from "@/lib/constants";
 import { MEMBERSHIP_ROLES } from "@/lib/roles";
+import { STAND_IN_ROLES } from "@/lib/stand-ins";
 import { requireAuth } from "@/middlewares/auth";
 
 const tags = ["Me"];
@@ -17,6 +18,8 @@ export const MyFacilitySchema = z.object({
   /** The membership itself: how the API names this person in what it returns, such as who is serving a queue entry. */
   membershipId: z.uuid(),
   roles: z.array(MembershipRoleSchema),
+  /** Whose decisions this person makes here today as a stand-in, and until when (gap 47): they see Approvals. */
+  standingIn: z.array(z.object({ forRole: z.enum(STAND_IN_ROLES), endsOn: z.string() })),
 });
 
 export const listMyFacilities = createRoute({

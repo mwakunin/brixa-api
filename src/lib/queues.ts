@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, gte, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, inArray, isNotNull, ne, sql } from "drizzle-orm";
 
 import type { AppDb } from "@/db";
 
@@ -56,6 +56,8 @@ export type QueueErrorCode
     | "not_waiting"
     | "not_serving"
     | "being_seen"
+    | "not_queued"
+    | "seen_already"
     | "priority_at_triage_only"
     | "come_back_at_clinic_only"
     | "nothing_to_come_back_for"
@@ -83,6 +85,8 @@ export class QueueError extends Error {
       not_waiting: "The patient is no longer waiting in this queue",
       not_serving: "The patient is not being seen in this queue",
       being_seen: "The patient is being seen; the clinician finishes with them first",
+      not_queued: "The patient is in no queue",
+      seen_already: "Something was recorded for the patient since they were called in, so they were seen: finish with them instead",
       priority_at_triage_only: "Only triage sets how soon the patient must be seen",
       come_back_at_clinic_only: "Only a clinic asks a patient to come back with their results",
       nothing_to_come_back_for: "No result is still to come: each is out, or its test was cancelled. Read the results before sending the patient on",
@@ -500,11 +504,61 @@ export async function removeFromQueue(
 }
 
 /**
+ * Marks the patient in a visit's queue as having left without being seen
+ * (gap 43, decided 2026-12-08), from waiting or once called in: the caller
+ * holds the encounter's lock. Only a clinician (`clinician`) ends a call,
+ * and not once anything was recorded for the patient since it: they were
+ * seen, and are finished with instead. The fee of a clinic is cancelled
+ * while no bill asks for it, as for a patient taken out of a queue.
+ */
+export async function markLeft(tx: AppDb, facilityId: string, encounterId: string, actor: PatientActor, clinician: boolean, at: Date): Promise<void> {
+  const [live] = await tx.select().from(queueEntries).where(and(eq(queueEntries.encounterId, encounterId), inArray(queueEntries.status, LIVE))).for("update");
+  if (!live)
+    throw new QueueError("not_queued");
+  const calledIn = live.status === "serving";
+  if (calledIn && !clinician)
+    throw new QueueError("being_seen");
+  if (calledIn && await recordedSince(tx, encounterId, live.servingAt!))
+    throw new QueueError("seen_already");
+
+  await tx.update(queueEntries)
+    .set({ status: "left", endedAt: at, endedBy: actor.membershipId })
+    .where(eq(queueEntries.id, live.id));
+  await recordAudit(tx, {
+    facilityId,
+    actorId: actor.userId,
+    action: "queue.removed",
+    entityType: "queue_entry",
+    entityId: live.id,
+    summary: calledIn ? "The patient had gone when called in" : "The patient left without being seen",
+    detail: { encounterId, servicePointId: live.servicePointId, outcome: "left", calledIn },
+  });
+  await cancelEntryFee(tx, facilityId, live.id, "Left without being seen", actor);
+}
+
+/**
+ * Whether vital signs, a note, a diagnosis, or an order still standing
+ * (made, or done, since) was recorded on the visit since `since`. A diagnosis made, confirmed or ruled
+ * out since was work with the patient; one entered in error was not.
+ */
+async function recordedSince(tx: AppDb, encounterId: string, since: Date): Promise<boolean> {
+  const { rows } = await tx.execute<{ recorded: boolean }>(sql`
+    SELECT EXISTS (SELECT 1 FROM observations WHERE encounter_id = ${encounterId} AND entered_in_error_at IS NULL AND recorded_at >= ${since})
+      OR EXISTS (SELECT 1 FROM clinical_notes WHERE encounter_id = ${encounterId} AND updated_at >= ${since}
+        AND (status = 'draft' OR (status = 'signed' AND entered_in_error_at IS NULL)))
+      OR EXISTS (SELECT 1 FROM diagnoses WHERE encounter_id = ${encounterId} AND end_reason IS DISTINCT FROM 'entered_in_error'
+        AND (diagnosed_at >= ${since} OR confirmed_at >= ${since} OR ended_at >= ${since}))
+      OR EXISTS (SELECT 1 FROM order_items i JOIN orders o ON o.id = i.order_id
+        WHERE o.encounter_id = ${encounterId} AND i.status <> 'cancelled' AND (o.ordered_at >= ${since} OR i.done_at >= ${since})) AS recorded`);
+  return rows[0].recorded;
+}
+
+/**
  * Ends an encounter's live entry as the encounter ends: the caller holds the
  * encounter's lock. Cancelling a visit opened in error cancels its waiting
  * entry, and is refused while a clinician is seeing the patient: once seen,
- * the visit is no longer simply a mistake. The nightly run (no actor) marks a
- * waiting patient as having left and a patient still being seen as done.
+ * the visit is no longer simply a mistake. A visit closing by itself (no
+ * actor) marks a waiting patient as having left and one being seen as done.
  */
 export async function endLiveEntry(tx: AppDb, facilityId: string, encounterId: string, actor: PatientActor | null, at: Date): Promise<void> {
   const [live] = await tx.select().from(queueEntries).where(and(eq(queueEntries.encounterId, encounterId), inArray(queueEntries.status, LIVE))).for("update");
@@ -518,7 +572,7 @@ export async function endLiveEntry(tx: AppDb, facilityId: string, encounterId: s
     .where(eq(queueEntries.id, live.id));
   // A fee stands only for a patient who was seen.
   if (status !== "done")
-    await cancelEntryFee(tx, facilityId, live.id, actor ? "The visit was cancelled" : "Left without being seen; closed by the nightly run", actor);
+    await cancelEntryFee(tx, facilityId, live.id, actor ? "The visit was cancelled" : "Left without being seen; the visit closed by itself", actor);
 }
 
 // ---------------------------------------------------------------------------
@@ -696,8 +750,9 @@ export interface Attending {
 
 /**
  * Each encounter's attending clinician, derived rather than stored (rule 4):
- * whoever most recently called the patient in at a consultation point. One
- * query for a page of encounters; one nobody has seen is left out.
+ * whoever most recently called the patient in at a consultation point, and
+ * did not find them gone. One query for a page of encounters; one nobody
+ * has seen is left out.
  */
 export async function attendingOfEach(tx: AppDb, encounterIds: string[]): Promise<Map<string, Attending>> {
   if (encounterIds.length === 0)
@@ -708,7 +763,7 @@ export async function attendingOfEach(tx: AppDb, encounterIds: string[]): Promis
     .innerJoin(servicePoints, eq(servicePoints.id, queueEntries.servicePointId))
     .innerJoin(memberships, eq(memberships.id, queueEntries.servedBy))
     .innerJoin(user, eq(user.id, memberships.userId))
-    .where(and(inArray(queueEntries.encounterId, encounterIds), eq(servicePoints.kind, "consultation"), isNotNull(queueEntries.servedBy)))
+    .where(and(inArray(queueEntries.encounterId, encounterIds), eq(servicePoints.kind, "consultation"), isNotNull(queueEntries.servedBy), ne(queueEntries.status, "left")))
     .orderBy(queueEntries.encounterId, desc(queueEntries.servingAt));
   return new Map(rows.map(({ encounterId, ...who }) => [encounterId, who]));
 }

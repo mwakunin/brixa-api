@@ -73,7 +73,7 @@ describe("a visit with nothing pending", () => {
 
     expect(await closeFinishedVisits()).toMatchObject({ closed: 1, failed: 0 });
 
-    expect(await status(seen.encounterId)).toMatchObject({ status: "closed", closedBy: null });
+    expect(await status(seen.encounterId)).toMatchObject({ status: "closed", closedBy: null, closedHow: "finished" });
     // Waiting at triage, and nothing done yet: left open.
     expect((await status(justOpened.encounterId)).status).toBe("open");
     const [entry] = await db.select().from(auditLog).where(eq(auditLog.summary, "Closed by itself: nothing was left pending"));

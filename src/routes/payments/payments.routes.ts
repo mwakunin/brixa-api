@@ -6,8 +6,10 @@ import { createErrorSchema } from "stoker/openapi/schemas";
 import { DOCUMENT_READERS } from "@/lib/documents";
 import { ONE_LINE } from "@/lib/validation";
 import { requireMembershipRole } from "@/middlewares/auth";
+import { rateLimits } from "@/middlewares/rate-limit";
 import { facilityHeaders, tenantResponses } from "@/routes/facility/facility.routes";
 import { BILLERS, FINANCE } from "@/routes/invoices/invoices.routes";
+import { tooManyRequests } from "@/routes/patients/patients.routes";
 import { CASHIERS } from "@/routes/shifts/shifts.routes";
 
 /**
@@ -47,9 +49,16 @@ const PaymentRefundSchema = z.object({
   reversedAt: z.string().nullable(),
 });
 
+/** The patient whose account it is, with their outpatient number; none on a payer's account. */
+export const PaymentPatientSchema = z.object({ id: z.uuid(), name: z.string(), opNumber: z.string().nullable() }).nullable();
+
+/** A request to reverse it that waits for a decision (`/payment-reversals`). */
+const ReversalRequestIdSchema = z.uuid().nullable();
+
 const PaymentSchema = z.object({
   id: z.uuid(),
   accountId: z.uuid(),
+  patient: PaymentPatientSchema,
   method: z.enum(["cash", "card", "bank", "mpesa_c2b", "mpesa_stk"]),
   amountCents: z.number().int(),
   reference: z.string().nullable(),
@@ -60,8 +69,10 @@ const PaymentSchema = z.object({
   receivedAt: z.string(),
   /** Null for M-Pesa the system matched by itself. */
   receivedBy: z.uuid().nullable(),
+  receivedByName: z.string().nullable(),
   reversedAt: z.string().nullable(),
   reversalReason: z.string().nullable(),
+  reversalRequestId: ReversalRequestIdSchema,
   /** Credit still on the account from this payment: not applied to a bill, nor refunded. */
   unallocatedCents: z.number().int(),
   allocations: z.array(AllocationSchema),
@@ -102,6 +113,49 @@ export const recordPayment = createRoute({
   },
 });
 
+const FoundPaymentSchema = z.object({
+  id: z.uuid(),
+  receiptNumber: z.string(),
+  /** The receipt, to print (`/documents/{id}/pdf`). */
+  documentId: z.uuid(),
+  method: PaymentSchema.shape.method,
+  amountCents: z.number().int(),
+  reference: z.string().nullable(),
+  receivedAt: z.string(),
+  receivedBy: z.uuid().nullable(),
+  receivedByName: z.string().nullable(),
+  encounterId: z.uuid().nullable(),
+  patient: PaymentPatientSchema,
+  /** Set when reversed: it then counts for nothing. */
+  reversedAt: z.string().nullable(),
+  reversalRequestId: ReversalRequestIdSchema,
+});
+
+const SearchQuerySchema = z.object({
+  q: z.string().trim().min(2).max(100).openapi({ description: "A receipt number, an M-Pesa code or other reference, a patient's number, or their names" }),
+  /** The Kenyan day it was paid: needed to find one by names, and narrowing any search. */
+  on: z.iso.date().optional(),
+});
+
+export const searchPayments = createRoute({
+  tags,
+  method: "get",
+  path: "/payments",
+  summary: "Find a payment",
+  description:
+    "By the receipt number, the M-Pesa code or other reference, or the patient's number, each whole and in any case; "
+    + "by the patient's names only with the day it was paid (`on`). At most 20, newest first, reversed ones too. "
+    + "Audited with the query, and rate limited with the patient search.",
+  middleware: [readersOnly, rateLimits.patientSearch()] as const,
+  request: { headers: facilityHeaders, query: SearchQuerySchema },
+  responses: {
+    [HttpStatusCodes.OK]: jsonContent(z.object({ payments: z.array(FoundPaymentSchema) }), "Matches"),
+    [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(SearchQuerySchema), "Search too short, or not a day"),
+    [HttpStatusCodes.TOO_MANY_REQUESTS]: tooManyRequests,
+    ...tenantResponses,
+  },
+});
+
 export const getPayment = createRoute({
   tags,
   method: "get",
@@ -121,7 +175,7 @@ export const reversePayment = createRoute({
   method: "post",
   path: "/payments/{id}/reverse",
   summary: "Reverse a payment recorded in error",
-  description: "Voids its receipt; its allocations stop counting. Not by whoever took it.",
+  description: "Voids its receipt; its allocations stop counting. Not by whoever took it. A request to reverse it that waits is decided by this: approved, or withdrawn if the one reversing it asked.",
   middleware: [financeOnly] as const,
   request: { headers: facilityHeaders, params: IdParamsSchema, body: jsonContentRequired(ReasonSchema, "Why") },
   responses: {
@@ -194,6 +248,7 @@ export const getAccount = createRoute({
 });
 
 export type RecordPaymentRoute = typeof recordPayment;
+export type SearchPaymentsRoute = typeof searchPayments;
 export type GetPaymentRoute = typeof getPayment;
 export type ReversePaymentRoute = typeof reversePayment;
 export type AllocatePaymentRoute = typeof allocatePayment;

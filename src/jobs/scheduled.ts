@@ -18,7 +18,7 @@ export const SCHEDULED_JOBS = {
   "bed-days": { run: () => accrueAllBedDays(), retryWaitsMs: NIGHTLY_RETRY_WAITS_MS },
   /** Checks every facility's money identities. 02:00 in Nairobi. */
   "reconciliation": { run: () => reconcileAll(), retryWaitsMs: NIGHTLY_RETRY_WAITS_MS },
-  /** Closes outpatient visits left open after their day, and forgets day-old Idempotency-Keys. 03:00 in Nairobi. */
+  /** Closes outpatient visits 24 hours old with nothing left to do, and forgets day-old Idempotency-Keys. 03:00 in Nairobi. */
   "close-visits": {
     run: async () => {
       const tally = await closeStaleVisits();
@@ -27,8 +27,19 @@ export const SCHEDULED_JOBS = {
     },
     retryWaitsMs: NIGHTLY_RETRY_WAITS_MS,
   },
-  /** Closes outpatient visits with nothing pending. Every 15 minutes. */
-  "finish-visits": { run: () => closeFinishedVisits(), retryWaitsMs: [] },
+  /** Closes outpatient visits with nothing pending, and those 24 hours old with nothing left to do. Every 15 minutes. */
+  "finish-visits": {
+    run: async () => {
+      const finished = await closeFinishedVisits();
+      const stale = await closeStaleVisits();
+      return {
+        facilities: finished.facilities,
+        closed: finished.closed + stale.closed,
+        failed: finished.failed + stale.failed,
+      };
+    },
+    retryWaitsMs: [],
+  },
 } as const satisfies Record<string, { run: () => Promise<unknown>; retryWaitsMs: readonly number[] }>;
 
 export type ScheduledJob = keyof typeof SCHEDULED_JOBS;

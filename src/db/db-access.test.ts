@@ -93,8 +93,8 @@ const OWNER_ALLOWLIST = new Map([
   ],
   [
     "jobs/visits.ts",
-    "the nightly close serves every facility; it lists them, and records a "
-    + "facility whose run failed, and closes each facility's visits as that tenant",
+    "the runs that close visits by themselves serve every facility; they list "
+    + "them, record a facility whose run failed, and close each facility's visits as that tenant",
   ],
   [
     "dev/seed.ts",

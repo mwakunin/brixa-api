@@ -5,10 +5,13 @@ import type { AppDb } from "@/db";
 import { billableItems, priceChangeLines, priceChanges, priceListItems, priceLists } from "@/db/schema";
 
 import type { PatientActor } from "./patients";
+import type { Rejection } from "./rejections";
 
 import { recordAudit } from "./audit";
 import { businessDate } from "./dates";
 import { isUniqueViolation } from "./db-errors";
+import { memberNames, nameIn } from "./member-names";
+import { rejectionColumns, rejectionWords } from "./rejections";
 
 /**
  * The item catalogue and its prices (SCHEMA.md §7.2).
@@ -297,19 +300,20 @@ export async function approvePriceChange(tx: AppDb, facilityId: string, id: stri
   });
 }
 
-export async function rejectPriceChange(tx: AppDb, facilityId: string, id: string, actor: PatientActor): Promise<void> {
+export async function rejectPriceChange(tx: AppDb, facilityId: string, id: string, rejection: Rejection, actor: PatientActor): Promise<void> {
   const change = await lockPending(tx, id);
   if (change.requestedBy === actor.membershipId)
     throw new PriceError("same_person");
 
-  await tx.update(priceChanges).set({ status: "rejected", decidedBy: actor.membershipId, decidedAt: new Date() }).where(eq(priceChanges.id, id));
+  await tx.update(priceChanges).set({ status: "rejected", decidedBy: actor.membershipId, decidedAt: new Date(), ...rejectionColumns(rejection) }).where(eq(priceChanges.id, id));
   await recordAudit(tx, {
     facilityId,
     actorId: actor.userId,
     action: "price_change.rejected",
     entityType: "price_change",
     entityId: id,
-    summary: "Rejected a price change",
+    summary: `Rejected a price change: ${rejectionWords(rejection)}`,
+    detail: { reason: rejection.reason },
   });
 }
 
@@ -339,10 +343,13 @@ export interface PriceChangeLine {
 }
 
 export interface ListedPriceChange extends PriceChangeRow {
+  /** Who asked and who decided, by name (gap 32). */
+  requestedByName: string | null;
+  decidedByName: string | null;
   lines: PriceChangeLine[];
 }
 
-/** Price changes, newest first, each with its lines: all, one status's, or one. */
+/** Price changes, newest first, each with its lines and who asked and decided: all, one status's, or one. */
 export async function listPriceChanges(
   tx: AppDb,
   filter: { status?: PriceChangeRow["status"]; id?: string } = {},
@@ -372,5 +379,11 @@ export async function listPriceChanges(
     .where(inArray(priceChangeLines.priceChangeId, changes.map(c => c.id)))
     .orderBy(asc(billableItems.code));
 
-  return changes.map(c => ({ ...c, lines: lines.filter(l => l.priceChangeId === c.id) }));
+  const names = await memberNames(tx, changes.flatMap(c => [c.requestedBy, c.decidedBy]));
+  return changes.map(c => ({
+    ...c,
+    requestedByName: nameIn(names, c.requestedBy),
+    decidedByName: nameIn(names, c.decidedBy),
+    lines: lines.filter(l => l.priceChangeId === c.id),
+  }));
 }

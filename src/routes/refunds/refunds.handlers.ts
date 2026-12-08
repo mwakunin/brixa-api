@@ -88,11 +88,13 @@ function act(run: (c: Context<TenantBindings>, id: string) => Promise<unknown>) 
 }
 
 const approve = act((c, id) => refunds.approveRefund(c.var.db, c.var.facility.id, id, actorOf(c)));
-const reject = act((c, id) => refunds.rejectRefund(c.var.db, c.var.facility.id, id, actorOf(c)));
 const withdraw = act((c, id) => refunds.withdrawRefund(c.var.db, c.var.facility.id, id, actorOf(c)));
 
 export const approveRefund: TenantRouteHandler<ApproveRefundRoute> = async c => approve(c, c.req.valid("param").id) as never;
-export const rejectRefund: TenantRouteHandler<RejectRefundRoute> = async c => reject(c, c.req.valid("param").id) as never;
+export const rejectRefund: TenantRouteHandler<RejectRefundRoute> = async (c) => {
+  const rejection = c.req.valid("json");
+  return act((c, id) => refunds.rejectRefund(c.var.db, c.var.facility.id, id, rejection, actorOf(c)))(c, c.req.valid("param").id) as never;
+};
 export const withdrawRefund: TenantRouteHandler<WithdrawRefundRoute> = async c => withdraw(c, c.req.valid("param").id) as never;
 
 export const payRefund: TenantRouteHandler<PayRefundRoute> = async (c) => {

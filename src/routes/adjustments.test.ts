@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import type { Hospital, Person } from "@/test/hospital";
@@ -7,8 +7,12 @@ import db, { pool } from "@/db";
 import { auditLog, documents, invoiceAdjustments } from "@/db/schema";
 import { runAsFacility } from "@/db/tenant-transaction";
 import { approveAdjustment, requestAdjustment } from "@/lib/adjustments";
+import { pgConstraintName } from "@/lib/db-errors";
 import { resetDb } from "@/test/helpers";
 import { call, hospital, TODAY } from "@/test/hospital";
+
+/** A rejection: every reject says why (gap 32). */
+const WHY = { reason: "not_justified" };
 
 /** The Kenyan year now: read when used, since TODAY is re-read for each test. */
 const year = () => TODAY.slice(0, 4);
@@ -31,8 +35,8 @@ describe("adjustments", () => {
 
   const ask = (body: { kind: string; amountCents: number }, as: Person = h.cashier, invoice = invoiceId) =>
     call("POST", `/invoices/${invoice}/adjustments`, h.facility.id, as, { reason: "Staff discount", ...body });
-  const decide = (id: string, decision: "approve" | "reject" | "withdraw", as: Person) =>
-    call("POST", `/adjustments/${id}/${decision}`, h.facility.id, as);
+  const decide = (id: string, decision: "approve" | "reject" | "withdraw", as: Person, why: unknown = WHY) =>
+    call("POST", `/adjustments/${id}/${decision}`, h.facility.id, as, decision === "reject" ? why : undefined);
   const invoice = async () => (await call("GET", `/invoices/${invoiceId}`, h.facility.id, h.finance)).json();
 
   async function refusal(res: Response) {
@@ -90,8 +94,30 @@ describe("adjustments", () => {
     expect((await ask({ kind: "waiver", amountCents: 800 }, h.nurse)).status).toBe(403);
 
     const rejected = await decide(id, "reject", h.finance);
-    expect(await rejected.json()).toMatchObject({ status: "rejected" });
+    expect(await rejected.json()).toMatchObject({ status: "rejected", rejectionReason: "not_justified", rejectionNote: null });
     expect((await invoice()).balanceCents).toBe(50_800);
+  });
+
+  it("are rejected with why, which the asker sees (gap 32)", async () => {
+    const { id } = await (await ask({ kind: "waiver", amountCents: 800 })).json();
+
+    expect((await decide(id, "reject", h.finance, {})).status).toBe(422);
+    expect((await decide(id, "reject", h.finance, { reason: "other" })).status).toBe(422);
+    expect((await decide(id, "reject", h.finance, { reason: "rude" })).status).toBe(422);
+    expect((await decide(id, "reject", h.finance, { reason: "other", note: "  " })).status).toBe(422);
+
+    const rejected = await decide(id, "reject", h.finance, { reason: "other", note: "Ask the patient's employer first" });
+    expect(await rejected.json()).toMatchObject({ status: "rejected", rejectionReason: "other", rejectionNote: "Ask the patient's employer first" });
+    const { adjustments } = await (await call("GET", `/adjustments?encounterId=${encounterId}`, h.facility.id, h.cashier)).json();
+    expect(adjustments).toMatchObject([{ id, rejectionReason: "other", rejectionNote: "Ask the patient's employer first" }]);
+    const [entry] = await db.select().from(auditLog).where(eq(auditLog.action, "adjustment.rejected"));
+    expect(entry).toMatchObject({ summary: "Rejected a waiver of KES 8.00: Ask the patient's employer first", detail: { reason: "other" } });
+
+    // Pending and approved ones say nothing of a rejection; nor can one be added after.
+    const pending = await (await ask({ kind: "waiver", amountCents: 800 })).json();
+    expect(pending).toMatchObject({ rejectionReason: null, rejectionNote: null });
+    const kept = await db.execute(sql`UPDATE invoice_adjustments SET rejection_reason = 'talk_first' WHERE id = ${pending.id}`).then(() => null, (e: unknown) => e);
+    expect(pgConstraintName(kept)).toBe("invoice_adjustments_rejection");
   });
 
   it("never take off more than is left on the invoice", async () => {
@@ -196,7 +222,7 @@ describe("adjustments", () => {
     const reverse = (id: string, as: Person = h.clerk) =>
       call("POST", `/adjustments/${id}/reversals`, h.facility.id, as, { reason: "Approved in error" });
     const decideReversal = (id: string, decision: "approve" | "reject" | "withdraw", as: Person) =>
-      call("POST", `/adjustment-reversals/${id}/${decision}`, h.facility.id, as);
+      call("POST", `/adjustment-reversals/${id}/${decision}`, h.facility.id, as, decision === "reject" ? { reason: "talk_first", note: "See me" } : undefined);
 
     it("only once a second person approves, and the amount owes again", async () => {
       const id = await approved();
@@ -228,7 +254,8 @@ describe("adjustments", () => {
       expect(await (await decideReversal(own.id, "withdraw", h.finance)).json()).toMatchObject({ status: "withdrawn" });
 
       const again = await (await reverse(id)).json();
-      expect(await (await decideReversal(again.id, "reject", h.admin)).json()).toMatchObject({ status: "rejected" });
+      expect(await (await decideReversal(again.id, "reject", h.admin)).json()).toMatchObject({ status: "rejected", rejectionReason: "talk_first", rejectionNote: "See me" });
+      expect((await call("POST", `/adjustment-reversals/${again.id}/reject`, h.facility.id, h.admin, {})).status).toBe(422);
       expect(await (await decideReversal(again.id, "approve", h.finance)).json())
         .toMatchObject({ code: "not_pending", message: "This reversal request has already been decided" });
       expect((await invoice()).balanceCents).toBe(40_800);

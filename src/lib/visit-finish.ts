@@ -22,8 +22,8 @@ import { withMoneyDue } from "./cashier";
  *     happens in it.
  *
  * A check every 15 minutes (`POST /internal/jobs/finish-visits`) closes the
- * finished ones; the nightly close still takes whatever is left at the end
- * of the day.
+ * finished ones; the same run, and the nightly one, close a visit 24 hours
+ * old with nothing left to do (`jobs/visits.ts`, gap 44).
  */
 
 interface Candidate {
@@ -98,7 +98,7 @@ export async function closeFinishedVisit(tx: AppDb, facilityId: string, id: stri
     return false;
 
   const at = new Date();
-  await tx.update(encounters).set({ status: "closed", endedAt: at, closedBy: null }).where(eq(encounters.id, id));
+  await tx.update(encounters).set({ status: "closed", endedAt: at, closedBy: null, closedHow: "finished" }).where(eq(encounters.id, id));
   await recordAudit(tx, {
     facilityId,
     actorId: null,

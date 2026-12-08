@@ -102,6 +102,20 @@ describe("a document's printed page", () => {
   it("carries no watermark on a document that stands", () => {
     expect(documentDefinition(receipt()).watermark).toBeUndefined();
   });
+
+  it("leaves a line to sign over each blank's label, kept on one page, and none on a document issued without", async () => {
+    const content = { ...receipt().content, blanks: ["Patient's signature", "Witness", "Date"] };
+    const definition = documentDefinition(receipt({ content }));
+    const blanks = (definition.content as Content[]).find(c => typeof c === "object" && "unbreakable" in c) as { stack: { columns: unknown[] }[] };
+    // Two to a row.
+    expect(blanks.stack.map(row => row.columns.length)).toEqual([2, 1]);
+    expect(printedText(blanks)).toContain("Patient's signature");
+    expect(printedText(blanks)).toContain("\"type\":\"line\"");
+    expect((await renderPdf(definition)).subarray(0, 5).toString("latin1")).toBe("%PDF-");
+
+    // Stored before blanks were kept: nothing extra is printed.
+    expect((documentDefinition(receipt()).content as Content[]).some(c => typeof c === "object" && "unbreakable" in c)).toBe(false);
+  });
 });
 
 describe("rendering", () => {

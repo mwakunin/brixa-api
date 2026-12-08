@@ -1,13 +1,14 @@
 import type { SQL } from "drizzle-orm";
 
-import { and, asc, eq, exists, inArray, or, sql } from "drizzle-orm";
+import { and, asc, eq, exists, inArray, isNotNull, or, sql } from "drizzle-orm";
 
 import type { AppDb } from "@/db";
 
-import { patientContacts, patientIdentifiers, patientNumbers, patients } from "@/db/schema";
+import { facilities, memberships, numberSeries, patientContacts, patientIdentifiers, patientNumbers, patients, user } from "@/db/schema";
 
 import { recordAudit } from "./audit";
-import { issueNumber } from "./number-series";
+import { isUniqueViolation, pgConstraintName } from "./db-errors";
+import { formatNumber, issueNumber } from "./number-series";
 import { normalizePhone } from "./phone";
 
 /**
@@ -47,12 +48,24 @@ export interface PatientSummary {
   familyName: string;
   sex: Sex | null;
   dateOfBirth: string;
+  /** The age is "about" when the date was worked out from a stated age (gap 53). */
+  dobIsEstimated: boolean;
   phone: string | null;
   /**
    * The identity document added most recently, which clerks check a match
    * against (decided 2026-11-20). An SHA or registry number does not count.
    */
   idDocument: IdDocument | null;
+  /** Where they live, as they say it: tells apart patients with the same name (gap 53). */
+  residence: string | null;
+  /** Marked as the same person as this record, which is kept (gap 42); null for a record that is not. */
+  sameAs: KeptRecord | null;
+}
+
+/** The record kept of a patient registered twice. */
+export interface KeptRecord {
+  id: string;
+  opNumber: string | null;
 }
 
 /** Someone to reach about a patient, such as a child's guardian. */
@@ -75,13 +88,27 @@ export interface PatientContact {
 
 export class PatientError extends Error {
   constructor(
-    readonly code: "not_found" | "possible_duplicate" | "id_required",
+    readonly code:
+      | "not_found"
+      | "possible_duplicate"
+      | "id_required"
+      | "paper_number_invalid"
+      | "paper_number_taken"
+      | "same_record"
+      | "already_same"
+      | "not_marked",
     readonly candidates: (PatientSummary & { reasons: DuplicateReason[] })[] = [],
+    message?: string,
   ) {
-    super({
+    super(message ?? {
       not_found: "No such patient",
       possible_duplicate: "This looks like a patient already on file",
       id_required: "Add an identity document, or give the reason there is none",
+      paper_number_invalid: "Not a number from the paper series",
+      paper_number_taken: "Another patient already has this number",
+      same_record: "Choose another patient's record",
+      already_same: "These two records are already marked as the same person",
+      not_marked: "This record is not marked as the same person as another",
     }[code]);
     this.name = "PatientError";
   }
@@ -100,7 +127,13 @@ const summaryColumns = {
   familyName: patients.familyName,
   sex: patients.sex,
   dateOfBirth: patients.dateOfBirth,
+  dobIsEstimated: patients.dobIsEstimated,
   phone: patients.phone,
+  residence: patients.residence,
+  sameAs: sql<KeptRecord | null>`CASE WHEN ${patients.sameAsPatientId} IS NULL THEN NULL ELSE json_build_object(
+    'id', ${patients.sameAsPatientId},
+    'opNumber', (SELECT kept.number FROM ${patientNumbers} kept WHERE kept.patient_id = ${patients.sameAsPatientId} AND kept.kind = 'outpatient')
+  ) END`,
   // The latest; of documents added together, as at one registration, the first in IDENTITY_DOCUMENTS' order,
   // so a national ID comes before a passport and never by a random id.
   idDocument: sql<PatientSummary["idDocument"]>`(
@@ -201,6 +234,12 @@ export interface Registration {
   identifiers: { type: IdentifierType; value: string }[];
   noIdReason: PatientRow["noIdReason"];
   unidentified: boolean;
+  residence?: string | null;
+  /**
+   * The number given on paper while the system was down, as the clerk typed
+   * it (gap 52): it becomes the patient's OP number, and none is issued.
+   */
+  paperNumber?: string;
   /** A child's guardian, for example. Never part of the duplicate check. */
   contacts?: ContactInput[];
   /** The clerk has seen the likely duplicates and says this is someone else. */
@@ -208,8 +247,44 @@ export interface Registration {
 }
 
 /**
+ * A paper number as the clerk typed it, as the series prints it: `po 12` is
+ * `PO0012`. Spaces, case and the prefix's punctuation do not matter; the
+ * digits are padded as the facility's OP numbers are, so one number has one
+ * spelling and is accepted once. Null for anything else.
+ */
+export function paperNumberOf(typed: string, prefix: string, padding: number): string | null {
+  const core = (text: string) => text.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const typedCore = core(typed);
+  const prefixCore = core(prefix);
+  if (!typedCore.startsWith(prefixCore))
+    return null;
+  const digits = typedCore.slice(prefixCore.length);
+  if (!/^\d{1,9}$/.test(digits) || Number(digits) < 1)
+    return null;
+  return formatNumber(prefix.toUpperCase(), null, Number(digits), padding);
+}
+
+/** The paper number typed at registration, as stored, or the refusal of it. */
+async function paperNumber(tx: AppDb, facilityId: string, typed: string): Promise<string> {
+  const [series] = await tx
+    .select({ prefix: facilities.paperNumberPrefix, padding: numberSeries.padding })
+    .from(facilities)
+    .innerJoin(numberSeries, and(eq(numberSeries.facilityId, facilities.id), eq(numberSeries.kind, "outpatient")))
+    .where(eq(facilities.id, facilityId))
+    .limit(1);
+  const number = series ? paperNumberOf(typed, series.prefix, series.padding) : null;
+  if (!number) {
+    const example = series ? formatNumber(series.prefix.toUpperCase(), null, 12, series.padding) : "PO0012";
+    throw new PatientError("paper_number_invalid", [], `Type the number from the paper book, such as ${example}`);
+  }
+  return number;
+}
+
+/**
  * Registers a patient and issues their OP number, in one transaction: a
- * failed registration spends no number (SCHEMA.md §6).
+ * failed registration spends no number (SCHEMA.md §6). A patient registered
+ * on paper during a blackout keeps the number they were given there instead,
+ * and the OP series does not move.
  */
 export async function registerPatient(
   tx: AppDb,
@@ -218,6 +293,8 @@ export async function registerPatient(
   actor: PatientActor,
 ): Promise<{ id: string; opNumber: string }> {
   const identifiers = input.identifiers.map(i => ({ type: i.type, value: normalizeIdentifier(i.value) }));
+
+  const paper = input.paperNumber === undefined ? null : await paperNumber(tx, facilityId, input.paperNumber);
 
   if (!input.confirmNotDuplicate) {
     const candidates = await likelyDuplicates(tx, { ...input, identifiers });
@@ -237,11 +314,20 @@ export async function registerPatient(
     noPhoneReason: input.noPhoneReason,
     noIdReason: input.noIdReason,
     unidentified: input.unidentified,
+    residence: input.residence || null,
     registeredBy: actor.membershipId,
   }).returning({ id: patients.id });
 
-  const opNumber = await issueNumber(tx, facilityId, "outpatient");
-  await tx.insert(patientNumbers).values({ facilityId, patientId: patient.id, kind: "outpatient", number: opNumber });
+  const opNumber = paper ?? await issueNumber(tx, facilityId, "outpatient");
+  try {
+    await tx.insert(patientNumbers).values({ facilityId, patientId: patient.id, kind: "outpatient", number: opNumber });
+  }
+  catch (err) {
+    // Only a paper number can already be someone's: the series never repeats one.
+    if (paper && isUniqueViolation(err) && pgConstraintName(err) === "patient_numbers_facility_id_number_key")
+      throw new PatientError("paper_number_taken", [], `${paper} is already another patient's number`);
+    throw err;
+  }
 
   if (identifiers.length > 0) {
     await tx.insert(patientIdentifiers).values(identifiers.map(i => ({
@@ -263,8 +349,8 @@ export async function registerPatient(
     action: "patient.registered",
     entityType: "patient",
     entityId: patient.id,
-    summary: `Registered ${opNumber}`,
-    detail: { opNumber, duplicateWarningOverridden: Boolean(input.confirmNotDuplicate), contacts: contacts.length },
+    summary: paper ? `Registered ${opNumber}, given on paper` : `Registered ${opNumber}`,
+    detail: { opNumber, givenOnPaper: Boolean(paper), duplicateWarningOverridden: Boolean(input.confirmNotDuplicate), contacts: contacts.length },
   });
 
   return { id: patient.id, opNumber };
@@ -280,8 +366,22 @@ export function likePrefix(token: string): string {
 }
 
 /**
+ * Whether a word typed starts a word of one of the patient's names: "wanj"
+ * finds Jane Wanjiru, whose middle names are two. The patient search and the
+ * payment search both read names this way.
+ */
+export function nameWordMatches(word: string): SQL {
+  const start = likePrefix(word);
+  return or(...[patients.givenName, patients.middleNames, patients.familyName].flatMap(name => [
+    sql`lower(${name}) LIKE ${start}`,
+    sql`lower(${name}) LIKE ${`% ${start}`}`,
+    sql`lower(${name}) LIKE ${`%-${start}`}`,
+  ]))!;
+}
+
+/**
  * Finds patients by OP or IP number, phone, identity number, or names (each
- * word typed matches the start of one of the patient's names), in name
+ * word typed matches the start of a word of the patient's names), in name
  * order. At most 20: a search is for finding one person, not for listing the
  * register.
  */
@@ -310,11 +410,7 @@ export async function searchPatients(
   // Four words bound the query's cost; more could only narrow the matches.
   const words = q.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 4);
   if (words.length > 0) {
-    matches.push(and(...words.map(word => or(
-      sql`lower(${patients.givenName}) LIKE ${likePrefix(word)}`,
-      sql`lower(${patients.middleNames}) LIKE ${likePrefix(word)}`,
-      sql`lower(${patients.familyName}) LIKE ${likePrefix(word)}`,
-    )))!);
+    matches.push(and(...words.map(nameWordMatches))!);
   }
 
   const results = await summaries(tx, or(...matches), 20);
@@ -334,6 +430,7 @@ export async function searchPatients(
 }
 
 export interface PatientRecord extends Omit<PatientRow, "facilityId" | "registeredBy" | "updatedAt"> {
+  sameAs: KeptRecord | null;
   numbers: { kind: "outpatient" | "inpatient"; number: string; issuedAt: Date }[];
   identifiers: { type: IdentifierType; value: string; addedAt: Date }[];
   contacts: PatientContact[];
@@ -371,6 +468,7 @@ async function load(tx: AppDb, id: string): Promise<PatientRecord | null> {
   const { facilityId: _f, registeredBy: _r, updatedAt: _u, ...rest } = patient;
   return {
     ...rest,
+    sameAs: patient.sameAsPatientId ? await keptRecord(tx, patient.sameAsPatientId) : null,
     numbers,
     identifiers,
     contacts: contacts.map(c => ({
@@ -408,7 +506,7 @@ export async function viewPatient(tx: AppDb, facilityId: string, id: string, act
 
 export type DemographicChanges = Partial<Pick<
   PatientRow,
-  "givenName" | "middleNames" | "familyName" | "dateOfBirth" | "dobIsEstimated" | "sex" | "phone" | "noPhoneReason" | "noIdReason" | "unidentified"
+  "givenName" | "middleNames" | "familyName" | "dateOfBirth" | "dobIsEstimated" | "sex" | "phone" | "noPhoneReason" | "noIdReason" | "unidentified" | "residence"
 >>;
 
 /**
@@ -632,4 +730,178 @@ export async function updateContact(
   }
 
   return (await load(tx, patientId))!;
+}
+
+// ---------------------------------------------------------------------------
+// Registered twice (gap 42 of the second staff walkthrough, 2026-12-07)
+// ---------------------------------------------------------------------------
+
+/** A record and its OP number. */
+async function keptRecord(tx: AppDb, id: string): Promise<KeptRecord> {
+  const [number] = await tx
+    .select({ opNumber: patientNumbers.number })
+    .from(patientNumbers)
+    .where(and(eq(patientNumbers.patientId, id), eq(patientNumbers.kind, "outpatient")))
+    .limit(1);
+  return { id, opNumber: number?.opNumber ?? null };
+}
+
+/** A new visit or booking refused on a record marked as the same person as another: it starts on the one kept. */
+export class SamePersonError extends Error {
+  readonly code = "same_person";
+
+  constructor(readonly kept: KeptRecord) {
+    super(`This record is marked as the same person as ${kept.opNumber ?? "another"}: use that record`);
+    this.name = "SamePersonError";
+  }
+}
+
+/**
+ * Refuses new work on a record marked as the same person as another. A visit
+ * already open carries on. Read under the patient's lock: a mark being made
+ * is waited for, and refuses this; one begun after waits for this to commit.
+ * A lock that waits for itself, so two bookings for one patient queue here
+ * rather than both reaching their reminders' answer and deadlocking there.
+ */
+export async function refuseMarkedRecord(tx: AppDb, patientId: string): Promise<void> {
+  const [patient] = await tx.select({ sameAs: patients.sameAsPatientId }).from(patients).where(eq(patients.id, patientId)).for("no key update").limit(1);
+  if (patient?.sameAs)
+    throw new SamePersonError(await keptRecord(tx, patient.sameAs));
+}
+
+/**
+ * Marks change one at a time at a facility, so each reads the marks the last
+ * one left; the list reads them between changes (`shared`), so a record and
+ * the one kept agree.
+ */
+async function lockMarks(tx: AppDb, facilityId: string, shared = false) {
+  const key = sql`hashtextextended(${`same_person:${facilityId}`}, 0)`;
+  await tx.execute(shared ? sql`SELECT pg_advisory_xact_lock_shared(${key})` : sql`SELECT pg_advisory_xact_lock(${key})`);
+}
+
+/**
+ * Marks two records as one person registered twice. The older is kept,
+ * whichever the clerk started from; the other is marked as the same person
+ * as it. A mark always points at an unmarked record: a record already marked
+ * stands for the one it is marked to, and records marked as the same person
+ * as the one now marked move along to the one kept.
+ */
+export async function markSamePerson(
+  tx: AppDb,
+  facilityId: string,
+  id: string,
+  otherId: string,
+  actor: PatientActor,
+  at = new Date(),
+): Promise<{ kept: KeptRecord; marked: KeptRecord }> {
+  if (id === otherId)
+    throw new PatientError("same_record");
+  await lockMarks(tx, facilityId);
+
+  const both = await tx.select({ id: patients.id, sameAs: patients.sameAsPatientId }).from(patients).where(inArray(patients.id, [id, otherId]));
+  if (both.length < 2)
+    throw new PatientError("not_found");
+  const roots = [...new Set(both.map(p => p.sameAs ?? p.id))];
+  if (roots.length < 2)
+    throw new PatientError("already_same");
+
+  const [keep, mark] = await tx
+    .select({ id: patients.id })
+    .from(patients)
+    .where(inArray(patients.id, roots))
+    .orderBy(asc(patients.registeredAt), asc(patients.id));
+  await tx
+    .update(patients)
+    .set({ sameAsPatientId: keep.id, sameAsMarkedAt: at, sameAsMarkedBy: actor.membershipId })
+    .where(eq(patients.id, mark.id));
+  const movedAlong = await tx
+    .update(patients)
+    .set({ sameAsPatientId: keep.id })
+    .where(eq(patients.sameAsPatientId, mark.id))
+    .returning({ id: patients.id });
+
+  const kept = await keptRecord(tx, keep.id);
+  const marked = await keptRecord(tx, mark.id);
+  await recordAudit(tx, {
+    facilityId,
+    actorId: actor.userId,
+    action: "patient.marked_same_person",
+    entityType: "patient",
+    entityId: mark.id,
+    summary: `Marked ${marked.opNumber} as the same person as ${kept.opNumber}`,
+    detail: { keptPatientId: kept.id, kept: kept.opNumber, marked: marked.opNumber, movedAlong: movedAlong.map(p => p.id) },
+  });
+  return { kept, marked };
+}
+
+/**
+ * Undoes a mark made in error, with the reason, audited. Records that moved
+ * along to the kept record when this one was marked stay with it.
+ */
+export async function undoSamePerson(tx: AppDb, facilityId: string, id: string, reason: string, actor: PatientActor): Promise<PatientRecord> {
+  await lockMarks(tx, facilityId);
+  const [patient] = await tx
+    .select({ sameAs: patients.sameAsPatientId, markedAt: patients.sameAsMarkedAt, markedBy: patients.sameAsMarkedBy })
+    .from(patients)
+    .where(eq(patients.id, id))
+    .limit(1);
+  if (!patient)
+    throw new PatientError("not_found");
+  if (!patient.sameAs)
+    throw new PatientError("not_marked");
+
+  await tx.update(patients).set({ sameAsPatientId: null, sameAsMarkedAt: null, sameAsMarkedBy: null }).where(eq(patients.id, id));
+  const kept = await keptRecord(tx, patient.sameAs);
+  const own = await keptRecord(tx, id);
+  await recordAudit(tx, {
+    facilityId,
+    actorId: actor.userId,
+    action: "patient.same_person_undone",
+    entityType: "patient",
+    entityId: id,
+    summary: `${own.opNumber} is no longer marked as the same person as ${kept.opNumber}`,
+    detail: { keptPatientId: kept.id, kept: kept.opNumber, markedAt: patient.markedAt, markedBy: patient.markedBy, reason },
+  });
+  return (await load(tx, id))!;
+}
+
+export interface SamePersonMark {
+  patient: PatientSummary;
+  kept: PatientSummary;
+  markedAt: Date;
+  markedBy: string;
+}
+
+/** A page of the list of records marked as the same person as another. */
+export const MARKS_PAGE = 50;
+
+/**
+ * The records marked as the same person as another, oldest mark first, for
+ * the administrator who will join them; audited as a read (rule 9).
+ */
+export async function listSamePerson(tx: AppDb, facilityId: string, actor: PatientActor, offset = 0): Promise<SamePersonMark[]> {
+  await lockMarks(tx, facilityId, true);
+  const rows = await tx
+    .select({ id: patients.id, keptId: patients.sameAsPatientId, markedAt: patients.sameAsMarkedAt, markedBy: user.name })
+    .from(patients)
+    .innerJoin(memberships, eq(memberships.id, patients.sameAsMarkedBy))
+    .innerJoin(user, eq(user.id, memberships.userId))
+    .where(isNotNull(patients.sameAsPatientId))
+    .orderBy(asc(patients.sameAsMarkedAt), asc(patients.id))
+    .limit(MARKS_PAGE)
+    .offset(offset);
+  const ids = [...new Set(rows.flatMap(r => [r.id, r.keptId!]))];
+  const found = ids.length > 0 ? await summaries(tx, inArray(patients.id, ids), ids.length) : [];
+  const byId = new Map(found.map(p => [p.id, p]));
+
+  await recordAudit(tx, {
+    facilityId,
+    actorId: actor.userId,
+    action: "patient.same_person_listed",
+    entityType: "patient",
+    summary: `Listed the records marked as the same person as another (${rows.length})`,
+    detail: { offset, results: rows.length },
+  });
+
+  return rows.map(r => ({ patient: byId.get(r.id)!, kept: byId.get(r.keptId!)!, markedAt: r.markedAt!, markedBy: r.markedBy }));
 }

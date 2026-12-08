@@ -4,7 +4,7 @@ import { jsonContent, jsonContentRequired } from "stoker/openapi/helpers";
 import { createErrorSchema } from "stoker/openapi/schemas";
 
 import { businessDate } from "@/lib/dates";
-import { IDENTITY_DOCUMENTS, normalizeIdentifier } from "@/lib/patients";
+import { IDENTITY_DOCUMENTS, MARKS_PAGE, normalizeIdentifier } from "@/lib/patients";
 import { normalizePhone } from "@/lib/phone";
 import { RECORD_LOCKS } from "@/lib/sensitivity";
 import { ONE_LINE, personNameSchema } from "@/lib/validation";
@@ -64,6 +64,9 @@ const ContactSchema = z.object({
   idDocument: IdDocumentSchema.optional(),
 });
 
+/** Where they live, as they say it: a village, estate or landmark. */
+const ResidenceSchema = z.string().trim().min(1).max(100).regex(ONE_LINE, "One line, without control characters");
+
 /** A date of birth: a real day, not in the future, not before 1900. */
 const DateOfBirthSchema = z.iso.date().refine(d => d >= "1900-01-01" && d <= businessDate(), "Not a possible date of birth");
 
@@ -84,6 +87,14 @@ const RegisterBodySchema = z.object({
   noIdReason: NoIdReasonSchema.optional(),
   /** Brought in unable to say who they are. */
   unidentified: z.boolean().default(false),
+  /** Where they live, if they say: tells apart patients with the same name. Never searched. */
+  residence: ResidenceSchema.optional(),
+  paperNumber: z.string().trim().min(1).max(30).optional().openapi({
+    description:
+      "The number given on paper while the system was down, from the facility's pre-printed series (`paperNumberPrefix` "
+      + "on `GET /facility`, PO0001 onwards), as typed: `po 12` is `PO0012`. It becomes the patient's OP number and none is "
+      + "issued. Each is accepted once.",
+  }),
   /** A child's guardian, for example. Never part of the duplicate check. */
   contacts: z.array(ContactSchema).max(3).default([]).openapi({
     description: "At most three at registration; add more afterwards with `POST /patients/{id}/contacts`.",
@@ -120,6 +131,7 @@ const UpdateBodySchema = z.object({
   noIdReason: NoIdReasonSchema.nullable(),
   /** Only ever to false: a patient once identified stays identified. */
   unidentified: z.literal(false),
+  residence: ResidenceSchema.nullable(),
 }).partial().refine(body => Object.keys(body).length > 0, "Nothing to change").refine(
   body => body.dateOfBirth === undefined || body.estimatedAgeYears === undefined,
   "Give a date of birth or an estimated age, not both",
@@ -139,6 +151,16 @@ const AddIdentifierBodySchema = IdentifierSchema.extend({
   confirmNotDuplicate: z.boolean().default(false),
 });
 
+/** The record kept of a patient registered twice. */
+const KeptRecordSchema = z.object({ id: z.uuid(), opNumber: z.string().nullable() });
+
+/** Refused: a new visit or booking on a record marked as the same person as another. */
+export const SamePersonRefusalSchema = z.object({
+  message: z.string(),
+  code: z.literal("same_person"),
+  keptPatient: KeptRecordSchema,
+});
+
 export const PatientSummarySchema = z.object({
   id: z.uuid(),
   opNumber: z.string().nullable(),
@@ -148,7 +170,16 @@ export const PatientSummarySchema = z.object({
   sex: SexSchema.nullable(),
   dateOfBirth: z.string(),
   age: z.number().int(),
+  /** The age is "about": the date was worked out from a stated age. */
+  dobIsEstimated: z.boolean(),
   phone: z.string().nullable(),
+  /** Where they live, as they said it. */
+  residence: z.string().nullable(),
+  sameAs: KeptRecordSchema.nullable().openapi({
+    description:
+      "Registered twice: this record is marked as the same person as the one kept. Open that one; no new visit or "
+      + "booking starts on this.",
+  }),
   idDocument: z.object({ type: z.enum(IDENTITY_DOCUMENTS), value: z.string() }).nullable().openapi({
     description:
       "The identity document added most recently; of several added together, as at one registration, the first of "
@@ -166,7 +197,6 @@ const ContactRecordSchema = z.object({
 });
 
 const PatientRecordSchema = PatientSummarySchema.omit({ opNumber: true, idDocument: true }).extend({
-  dobIsEstimated: z.boolean(),
   noPhoneReason: NoPhoneReasonSchema.nullable(),
   noIdReason: NoIdReasonSchema.nullable(),
   unidentified: z.boolean(),
@@ -188,6 +218,19 @@ const DuplicateSchema = z.object({
   })),
 });
 
+/** A refusal of the paper number given at registration. */
+const PaperNumberTakenSchema = z.object({ message: z.string(), code: z.literal("paper_number_taken") });
+
+const SamePersonBodySchema = z.object({
+  otherPatientId: z.uuid().openapi({ description: "The other record: the older of the two is kept, whichever this is" }),
+});
+
+const UndoSamePersonBodySchema = z.object({
+  reason: z.string().trim().min(3).max(500).openapi({ description: "Why the two are not the same person after all" }),
+});
+
+const MarksQuerySchema = z.object({ offset: z.coerce.number().int().min(0).max(100_000).default(0) });
+
 const PatientParamsSchema = z.object({ id: z.uuid() });
 const ContactParamsSchema = z.object({ id: z.uuid(), contactId: z.uuid() });
 const SearchQuerySchema = z.object({
@@ -205,7 +248,8 @@ export const registerPatient = createRoute({
   path: "/patients",
   summary: "Register a patient",
   description:
-    "Issues the OP number. If the patient looks like one already on file (same "
+    "Issues the OP number, unless a `paperNumber` was given on paper during a blackout, which becomes it "
+    + "(`paper_number_taken` if another patient has it). If the patient looks like one already on file (same "
     + "ID number, same name and phone, or same names and date of birth), "
     + "answers 409 with the candidates: open the existing record, or send "
     + "again with `confirmNotDuplicate` if this is someone else.",
@@ -213,8 +257,11 @@ export const registerPatient = createRoute({
   request: { headers: facilityHeaders, body: jsonContentRequired(RegisterBodySchema, "The patient") },
   responses: {
     [HttpStatusCodes.CREATED]: jsonContent(PatientRecordSchema, "Registered"),
-    [HttpStatusCodes.CONFLICT]: jsonContent(z.union([DuplicateSchema, KeyReusedSchema]), "Possibly already registered, or an Idempotency-Key already used for another request"),
-    [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(RegisterBodySchema), "Missing or invalid details"),
+    [HttpStatusCodes.CONFLICT]: jsonContent(
+      z.union([DuplicateSchema, PaperNumberTakenSchema, KeyReusedSchema]),
+      "Possibly already registered, a paper number another patient has, or an Idempotency-Key already used for another request",
+    ),
+    [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(RegisterBodySchema), "Missing or invalid details, or not a paper number"),
     ...tenantResponses,
   },
 });
@@ -224,7 +271,9 @@ export const searchPatients = createRoute({
   method: "get",
   path: "/patients",
   summary: "Find a patient",
-  description: "At most 20 matches, in name order. Each search is audited and rate limited per person.",
+  description:
+    "At most 20 matches, in name order. Each search is audited and rate limited per person. A record marked as the "
+    + "same person as another is still found, saying which is kept (`sameAs`).",
   middleware: [rateLimits.patientSearch()] as const,
   request: { headers: facilityHeaders, query: SearchQuerySchema },
   responses: {
@@ -331,6 +380,83 @@ export const updateContact = createRoute({
   },
 });
 
+export const markSamePerson = createRoute({
+  tags,
+  method: "post",
+  path: "/patients/{id}/same-person",
+  summary: "Mark two records as one person registered twice",
+  description:
+    "The older record is kept, whichever the clerk starts from, and the other is marked as the same person as it. "
+    + "Searches still find the marked one, saying which is kept; no new visit or booking starts on it "
+    + "(`same_person`), while a visit already open carries on. A record already marked stands for the one kept, "
+    + "and records marked as the same person as the one now marked move along to it. Joining the two comes later. "
+    + "By the roles that register patients; audited.",
+  middleware: [registrarsOnly] as const,
+  request: {
+    headers: facilityHeaders,
+    params: PatientParamsSchema,
+    body: jsonContentRequired(SamePersonBodySchema, "The other record"),
+  },
+  responses: {
+    [HttpStatusCodes.OK]: jsonContent(z.object({ kept: KeptRecordSchema, marked: KeptRecordSchema }), "Marked"),
+    [HttpStatusCodes.CONFLICT]: jsonContent(
+      z.union([z.object({ message: z.string(), code: z.literal("already_same") }), KeyReusedSchema]),
+      "Already marked as the same person, or an Idempotency-Key already used for another request",
+    ),
+    [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(SamePersonBodySchema), "Not another record"),
+    ...tenantResponses,
+  },
+});
+
+export const undoSamePerson = createRoute({
+  tags,
+  method: "post",
+  path: "/patients/{id}/same-person/undo",
+  summary: "Undo a mark made in error",
+  description:
+    "The record is no longer the same person as the one kept. Records that moved along to the kept record when "
+    + "this one was marked stay with it. By the roles that register patients, with the reason; audited.",
+  middleware: [registrarsOnly] as const,
+  request: {
+    headers: facilityHeaders,
+    params: PatientParamsSchema,
+    body: jsonContentRequired(UndoSamePersonBodySchema, "Why"),
+  },
+  responses: {
+    [HttpStatusCodes.OK]: jsonContent(PatientRecordSchema, "Undone"),
+    [HttpStatusCodes.CONFLICT]: jsonContent(
+      z.union([z.object({ message: z.string(), code: z.literal("not_marked") }), KeyReusedSchema]),
+      "Not marked, or an Idempotency-Key already used for another request",
+    ),
+    [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(UndoSamePersonBodySchema), "No reason"),
+    ...tenantResponses,
+  },
+});
+
+export const listSamePerson = createRoute({
+  tags,
+  method: "get",
+  path: "/patients/same-person",
+  summary: "Records marked as the same person as another",
+  description:
+    `Oldest mark first, ${MARKS_PAGE} at a time: each marked record, the one kept, who marked it and when. `
+    + "For the facility admin, who joins them; audited.",
+  middleware: [requireMembershipRole("facility_admin")] as const,
+  request: { headers: facilityHeaders, query: MarksQuerySchema },
+  responses: {
+    [HttpStatusCodes.OK]: jsonContent(z.object({
+      marks: z.array(z.object({
+        patient: PatientSummarySchema,
+        kept: PatientSummarySchema,
+        markedAt: z.string(),
+        markedBy: z.string(),
+      })),
+    }), "The marks"),
+    [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(MarksQuerySchema), "Invalid offset"),
+    ...tenantResponses,
+  },
+});
+
 export type RegisterPatientRoute = typeof registerPatient;
 export type SearchPatientsRoute = typeof searchPatients;
 export type GetPatientRoute = typeof getPatient;
@@ -338,3 +464,6 @@ export type UpdatePatientRoute = typeof updatePatient;
 export type AddIdentifierRoute = typeof addIdentifier;
 export type AddContactRoute = typeof addContact;
 export type UpdateContactRoute = typeof updateContact;
+export type MarkSamePersonRoute = typeof markSamePerson;
+export type UndoSamePersonRoute = typeof undoSamePerson;
+export type ListSamePersonRoute = typeof listSamePerson;

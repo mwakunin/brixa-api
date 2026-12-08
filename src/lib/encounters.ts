@@ -4,18 +4,22 @@ import type { AppDb } from "@/db";
 
 import { admissions, beds, bedStays, encounters, patientNumbers, patients, wards } from "@/db/schema";
 
+import type { VisitStanding } from "./open-visits";
 import type { PatientActor } from "./patients";
 import type { LiveEntry } from "./queues";
 
 import { recordAudit } from "./audit";
 import { accrueBedDays, liveChargeCount } from "./charges";
+import { businessDate, startOfBusinessDay } from "./dates";
 import { isExclusionViolation, isUniqueViolation } from "./db-errors";
 import { hasStandingDiagnoses } from "./diagnoses";
 import { hasStandingNotes } from "./notes";
 import { issueNumber } from "./number-series";
 import { hasStandingObservations } from "./observations";
+import { AUTO_CLOSE_AFTER_MS, standingOf } from "./open-visits";
 import { hasStandingOrders } from "./orders";
-import { attendingOfEach, defaultFirstPoint, endLiveEntry, joinLocked, liveEntryOf, liveEntryOfEach } from "./queues";
+import { refuseMarkedRecord } from "./patients";
+import { attendingOfEach, defaultFirstPoint, endLiveEntry, joinLocked, liveEntryOf, liveEntryOfEach, markLeft } from "./queues";
 import { closedVisit } from "./visit-closed";
 import { bedOccupied, bedWithWard } from "./wards";
 
@@ -133,6 +137,11 @@ async function endOpenStay(tx: AppDb, admissionId: string, at: Date, actor: Pati
  * point, `null` joins none (a walk-in for the lab), and leaving it out joins
  * the facility's triage point when it has exactly one; an emergency
  * attendance joins the emergency area instead, while one is marked.
+ *
+ * A new outpatient visit first closes the patient's open one from an earlier
+ * day, whatever is left in it (decided 2026-12-08, gap 44): its tests stay
+ * with the lab, and what it owes on the patient's account. One from today
+ * still refuses the new one (`already_open`).
  */
 export async function openEncounter(
   tx: AppDb,
@@ -142,6 +151,11 @@ export async function openEncounter(
   at = new Date(),
 ): Promise<EncounterRow> {
   await patientExists(tx, input.patientId);
+  // The open visit's lock before the patient's, the order triage takes them in.
+  const earlier = input.kind === "opd" ? await lockOpenVisit(tx, input.patientId) : undefined;
+  await refuseMarkedRecord(tx, input.patientId);
+  if (earlier && earlier.startedAt < startOfBusinessDay(businessDate(at)))
+    await closeByItself(tx, facilityId, earlier.id, new Date(), actor, "Closed by itself as the patient began a new visit: it was open from an earlier day");
 
   let encounter: EncounterRow;
   try {
@@ -188,7 +202,7 @@ export async function closeEncounter(tx: AppDb, facilityId: string, id: string, 
     throw new EncounterError("still_queued");
 
   const [closed] = await tx.update(encounters)
-    .set({ status: "closed", endedAt: at, closedBy: actor.membershipId })
+    .set({ status: "closed", endedAt: at, closedBy: actor.membershipId, closedHow: "by_staff" })
     .where(eq(encounters.id, id))
     .returning();
 
@@ -201,6 +215,41 @@ export async function closeEncounter(tx: AppDb, facilityId: string, id: string, 
     summary: "Closed the visit",
   });
   return closed;
+}
+
+/**
+ * The patient in the visit's queue has gone (gap 43, decided 2026-12-08):
+ * they are marked as having left (`markLeft`), and the visit closes as left
+ * without being seen unless work is unfinished or money owed. Then it stays
+ * open, on the list at closing, and the answer says what is left.
+ */
+export async function leftUnseen(
+  tx: AppDb,
+  facilityId: string,
+  id: string,
+  actor: PatientActor,
+  clinician: boolean,
+  at = new Date(),
+): Promise<Pick<VisitStanding, "owedCents" | "unfinished">> {
+  await lockEncounter(tx, id);
+  await markLeft(tx, facilityId, id, actor, clinician, at);
+  const { state, unfinished, owedCents } = (await standingOf(tx, [id])).get(id)!;
+  if (state !== "nothing_left")
+    return { unfinished, owedCents };
+
+  await tx.update(encounters)
+    .set({ status: "closed", endedAt: at, closedBy: actor.membershipId, closedHow: "left_unseen" })
+    .where(eq(encounters.id, id));
+  await recordAudit(tx, {
+    facilityId,
+    actorId: actor.userId,
+    action: "encounter.closed",
+    entityType: "encounter",
+    entityId: id,
+    summary: "Closed: the patient left without being seen",
+    detail: { how: "left_unseen" },
+  });
+  return { unfinished, owedCents };
 }
 
 /**
@@ -249,32 +298,58 @@ export async function cancelEncounter(tx: AppDb, facilityId: string, id: string,
 }
 
 /**
- * Closes an outpatient visit still open after its day, for the nightly run:
- * a waiting patient is marked as having left, one still being seen as done,
- * and nobody is named as closing it. Skips a visit closed since it was listed.
- *
- * Timed once the visit is locked, not when the run began: anyone who queued
- * or called the patient in since then has done so by now, so nothing ends
- * before it started.
+ * Closes an outpatient visit 24 hours after it opened, with nothing left to
+ * do (gap 44, decided 2026-12-08): a patient still waiting is marked as
+ * having left, and nobody is named as closing it. Re-checked once locked,
+ * and timed then, so a visit whose patient was called in, or given work,
+ * since it was listed stays open; so does one closed since.
  */
 export async function closeStaleVisit(tx: AppDb, facilityId: string, id: string): Promise<boolean> {
   const [encounter] = await tx.select().from(encounters).where(eq(encounters.id, id)).for("update").limit(1);
   if (!encounter || encounter.status !== "open" || encounter.kind !== "opd")
     return false;
   const at = new Date();
+  if (at.getTime() - encounter.startedAt.getTime() < AUTO_CLOSE_AFTER_MS || (await standingOf(tx, [id])).get(id)!.state === "unfinished")
+    return false;
 
+  await closeByItself(tx, facilityId, id, at, null, "Closed by itself 24 hours after it opened, with nothing left to do");
+  return true;
+}
+
+/**
+ * The patient's open outpatient visit, locked before the patient is, the
+ * order triage takes them in (`openEncounter`, checking in a booking).
+ * `openEncounter` closes it when it is from an earlier day than the new one,
+ * timed once it is locked, so nothing done in it while this waited is
+ * backdated.
+ */
+export async function lockOpenVisit(tx: AppDb, patientId: string): Promise<{ id: string; startedAt: Date } | undefined> {
+  const [open] = await tx
+    .select({ id: encounters.id, startedAt: encounters.startedAt })
+    .from(encounters)
+    .where(and(eq(encounters.patientId, patientId), eq(encounters.kind, "opd"), eq(encounters.status, "open")))
+    .for("update")
+    .limit(1);
+  return open;
+}
+
+/**
+ * Closes a locked visit as `auto_closed`, by nobody: a waiting patient is
+ * marked as having left, one being seen as done. `actor` is whoever began
+ * the patient's new visit, for the audit, or null for the run.
+ */
+async function closeByItself(tx: AppDb, facilityId: string, id: string, at: Date, actor: PatientActor | null, summary: string) {
   await endLiveEntry(tx, facilityId, id, null, at);
-  await tx.update(encounters).set({ status: "closed", endedAt: at, closedBy: null }).where(eq(encounters.id, id));
+  await tx.update(encounters).set({ status: "closed", endedAt: at, closedBy: null, closedHow: "auto_closed" }).where(eq(encounters.id, id));
   await recordAudit(tx, {
     facilityId,
-    actorId: null,
+    actorId: actor?.userId ?? null,
     action: "encounter.closed",
     entityType: "encounter",
     entityId: id,
-    summary: "Closed by the nightly run: the visit was still open after its day",
-    detail: { by: "nightly_run" },
+    summary,
+    detail: { by: actor ? "new_visit" : "auto_close" },
   });
-  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -424,7 +499,7 @@ export async function dischargePatient(
     .set({ dischargedAt: at, dischargedBy: actor.membershipId, dischargeDisposition: disposition })
     .where(eq(admissions.id, admission.id));
   await tx.update(encounters)
-    .set({ status: "closed", endedAt: at, closedBy: actor.membershipId })
+    .set({ status: "closed", endedAt: at, closedBy: actor.membershipId, closedHow: "by_staff" })
     .where(eq(encounters.id, encounterId));
   await accrueBedDays(tx, facilityId, encounterId, at);
 

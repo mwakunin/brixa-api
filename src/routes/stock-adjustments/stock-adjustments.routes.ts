@@ -5,8 +5,8 @@ import { createErrorSchema } from "stoker/openapi/schemas";
 
 import { STOCK_READERS } from "@/lib/goods-received";
 import { SHORTFALL_APPROVERS, TRANSFER_STAFF } from "@/lib/transfers";
-import { ONE_LINE } from "@/lib/validation";
-import { requireMembershipRole } from "@/middlewares/auth";
+import { ONE_LINE, rejectBodySchema, rejectionSchema } from "@/lib/validation";
+import { requireApprover, requireMembershipRole, requireRoleOrStandIn } from "@/middlewares/auth";
 import { facilityHeaders, tenantResponses } from "@/routes/facility/facility.routes";
 
 /**
@@ -16,8 +16,8 @@ import { facilityHeaders, tenantResponses } from "@/routes/facility/facility.rou
  */
 const tags = ["Stock adjustments"];
 const staff = requireMembershipRole(...TRANSFER_STAFF);
-const approvers = requireMembershipRole(...SHORTFALL_APPROVERS);
-const readers = requireMembershipRole(...STOCK_READERS);
+const approvers = requireApprover("stock_adjustment", ...SHORTFALL_APPROVERS);
+const readers = requireRoleOrStandIn(...STOCK_READERS);
 
 const RefusalSchema = z.object({ message: z.string(), code: z.string(), line: z.number().optional() });
 const IdParamsSchema = z.object({ id: z.uuid() });
@@ -30,8 +30,15 @@ const AdjustmentSchema = z.object({
   kind: z.enum(KINDS),
   reason: z.string(),
   status: z.enum(STATUSES),
+  /** Memberships, with their people's names. */
+  requestedBy: z.uuid(),
+  requestedByName: z.string().nullable(),
   requestedAt: z.string(),
+  decidedBy: z.uuid().nullable(),
+  decidedByName: z.string().nullable(),
   decidedAt: z.string().nullable(),
+  /** Why a second person rejected it, shown to the asker; null unless rejected. */
+  ...rejectionSchema,
   /** Signed, at the batches' cost: below zero a loss. */
   valueCents: z.number(),
   lines: z.array(z.object({ batchId: z.uuid(), batchNumber: z.string().nullable(), expiresOn: z.string().nullable(), code: z.string(), name: z.string(), quantity: z.number(), valueCents: z.number() })),
@@ -114,7 +121,21 @@ function decision(path: string, summary: string, description: string, middleware
 }
 
 export const approveAdjustment = decision("/stock-adjustments/{id}/approve", "Approve a stock adjustment", "By someone other than its asker (rule 24) and, for a stock take's correction, than anyone whose count stands on a line of it (`counted_it`); its batches move now.", approvers);
-export const rejectAdjustment = decision("/stock-adjustments/{id}/reject", "Reject a stock adjustment", "By someone other than its asker; nothing moves.", approvers);
+export const rejectAdjustment = createRoute({
+  tags,
+  method: "post",
+  path: "/stock-adjustments/{id}/reject",
+  summary: "Reject a stock adjustment",
+  description: "By someone other than its asker, with why: one of four reasons, `other` with a note. Nothing moves; the asker sees why.",
+  middleware: [approvers] as const,
+  request: { headers: facilityHeaders, params: IdParamsSchema, body: jsonContentRequired(rejectBodySchema, "Why") },
+  responses: {
+    [HttpStatusCodes.OK]: jsonContent(AdjustmentSchema, "Rejected"),
+    ...refusals,
+    [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(rejectBodySchema), "Not an adjustment id, or no reason"),
+    ...tenantResponses,
+  },
+});
 export const withdrawAdjustment = decision("/stock-adjustments/{id}/withdraw", "Withdraw a stock adjustment", "By its asker, while pending.", staff);
 
 export type RequestAdjustmentRoute = typeof requestAdjustment;

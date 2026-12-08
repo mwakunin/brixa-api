@@ -7,7 +7,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { Hospital, StaffMember } from "@/test/hospital";
 
 import db from "@/db";
-import { auditLog, charges } from "@/db/schema";
+import { auditLog, charges, user } from "@/db/schema";
 import { runAsFacility } from "@/db/tenant-transaction";
 import { addDays, businessDate } from "@/lib/dates";
 import { pgErrorCode } from "@/lib/db-errors";
@@ -260,5 +260,17 @@ describe("a stock adjustment", () => {
     expect(pgErrorCode(undo)).toBe("23001");
     expect((await call("GET", "/stock-adjustments?status=approved", h.facility.id, h.auditor)).status).toBe(200);
     expect((await call("GET", "/stock-adjustments", h.facility.id, h.cashier)).status).toBe(403);
+  });
+
+  it("are listed naming who asked and who decided (gap 32)", async () => {
+    await db.update(user).set({ name: "Juma Stores" }).where(eq(user.id, storekeeper.id));
+    await db.update(user).set({ name: "Baraka Mwangi" }).where(eq(user.id, h.finance.id));
+    const asked = await created(await ask({ storeId: pharmacy, kind: "damaged", reason: "Flood", lines: [{ batchId: p1, quantity: -1 }] }));
+    expect(asked).toMatchObject({ requestedBy: storekeeper.actor.membershipId, requestedByName: "Juma Stores", decidedBy: null, decidedByName: null });
+    expect((await post(`/stock-adjustments/${asked.id}/reject`, h.finance)).status).toBe(422);
+    await post(`/stock-adjustments/${asked.id}/reject`, h.finance, { reason: "other", note: "Count it again" });
+
+    const { adjustments } = await (await call("GET", "/stock-adjustments", h.facility.id, h.auditor)).json();
+    expect(adjustments).toMatchObject([{ id: asked.id, requestedByName: "Juma Stores", decidedBy: h.finance.actor.membershipId, decidedByName: "Baraka Mwangi", rejectionReason: "other", rejectionNote: "Count it again" }]);
   });
 });

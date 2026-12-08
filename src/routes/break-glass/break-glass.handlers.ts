@@ -16,7 +16,7 @@ function actorOf(c: Context<TenantBindings>) {
 function refusal(c: Context, err: unknown) {
   if (!(err instanceof sensitivity.SensitivityError))
     return null;
-  if (err.code === "already_reviewed")
+  if (err.code === "already_reviewed" || err.code === "own_grant")
     return c.json({ message: err.message, code: err.code }, HttpStatusCodes.CONFLICT);
   return c.json({ message: HttpStatusPhrases.NOT_FOUND }, HttpStatusCodes.NOT_FOUND);
 }

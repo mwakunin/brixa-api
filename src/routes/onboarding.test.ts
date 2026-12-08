@@ -5,7 +5,7 @@ import type { MembershipRole } from "@/lib/types";
 
 import app from "@/app";
 import db, { authDb, pool } from "@/db";
-import { auditLog, invitations, memberships, numberSeries, outbox, signInEvents, user } from "@/db/schema";
+import { auditLog, facilities, invitations, memberships, numberSeries, outbox, signInEvents, user } from "@/db/schema";
 import { enrolForDevelopment } from "@/dev/two-factor";
 import { drainOutbox } from "@/jobs/outbox-worker";
 import { auth } from "@/lib/auth";
@@ -161,6 +161,28 @@ describe("onboarding a facility", () => {
     const { res } = await onboard(superadmin, { numbering: { outpatientPrefix: "OP 1" } });
 
     expect(res.status).toBe(422);
+  });
+
+  it("keeps the prefix of the numbers given on paper during a blackout, told apart from the OP and IP prefixes", async () => {
+    const superadmin = await signedInUser({ role: "superadmin" });
+
+    const { res } = await onboard(superadmin);
+    const [facility] = await db.select({ prefix: facilities.paperNumberPrefix }).from(facilities).where(eq(facilities.id, (await res.json()).id));
+    expect(facility.prefix).toBe("PO");
+
+    const clash = await onboard(superadmin, { kmhfrCode: "12346", numbering: { outpatientPrefix: "OP-", paperNumberPrefix: "op" } });
+    expect(clash.res.status).toBe(422);
+    expect((await clash.res.json()).error.issues).toEqual([
+      expect.objectContaining({ path: ["numbering", "paperNumberPrefix"], message: "The paper numbers' prefix must differ from the OP and IP prefixes, and neither may begin the other" }),
+    ]);
+    // Nor may one begin the other: paper number 12 of P1 would be P10012, as OP number 10012 of P is.
+    const overlap = await onboard(superadmin, { kmhfrCode: "12348", numbering: { outpatientPrefix: "P", paperNumberPrefix: "P1" } });
+    expect(overlap.res.status).toBe(422);
+    const within = await onboard(superadmin, { kmhfrCode: "12349", numbering: { inpatientPrefix: "PO-IP", paperNumberPrefix: "PO" } });
+    expect(within.res.status).toBe(422);
+    const own = await onboard(superadmin, { kmhfrCode: "12347", numbering: { paperNumberPrefix: "pb" } });
+    const [chosen] = await db.select({ prefix: facilities.paperNumberPrefix }).from(facilities).where(eq(facilities.id, (await own.res.json()).id));
+    expect(chosen.prefix).toBe("PB");
   });
 });
 

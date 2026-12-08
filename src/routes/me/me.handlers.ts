@@ -4,7 +4,9 @@ import * as HttpStatusCodes from "stoker/http-status-codes";
 import type { AppRouteHandler } from "@/lib/types";
 
 import db from "@/db";
-import { facilities, memberships } from "@/db/schema";
+import { facilities, memberships, standIns } from "@/db/schema";
+import { businessDate } from "@/lib/dates";
+import { standingInOn } from "@/lib/stand-ins";
 
 import type { ListMyFacilitiesRoute } from "./me.routes";
 
@@ -15,7 +17,9 @@ import type { ListMyFacilitiesRoute } from "./me.routes";
  * and the policies would show the app connection nothing. The query is bound
  * to the signed-in user's own id, so it can return only that user's own
  * memberships and the names of those facilities: nothing about any other
- * person, and nothing a membership would not already show them.
+ * person, and nothing a membership would not already show them. With each,
+ * whose decisions the person makes today as a stand-in (gap 47), so the
+ * staff app shows them Approvals.
  */
 export const listMyFacilities: AppRouteHandler<ListMyFacilitiesRoute> = async (c) => {
   const user = c.var.user!;
@@ -36,5 +40,22 @@ export const listMyFacilities: AppRouteHandler<ListMyFacilitiesRoute> = async (c
     ))
     .orderBy(asc(facilities.name), asc(facilities.id));
 
-  return c.json({ facilities: rows }, HttpStatusCodes.OK);
+  const today = businessDate();
+  const standing = await db
+    .select({ membershipId: standIns.membershipId, forRole: standIns.forRole, endsOn: standIns.endsOn })
+    .from(standIns)
+    .innerJoin(memberships, eq(memberships.id, standIns.membershipId))
+    .where(and(
+      eq(memberships.userId, user.id),
+      eq(memberships.isActive, true),
+      standingInOn(today),
+    ))
+    .orderBy(asc(standIns.endsOn));
+
+  return c.json({
+    facilities: rows.map(row => ({
+      ...row,
+      standingIn: standing.filter(s => s.membershipId === row.membershipId).map(({ forRole, endsOn }) => ({ forRole, endsOn })),
+    })),
+  }, HttpStatusCodes.OK);
 };

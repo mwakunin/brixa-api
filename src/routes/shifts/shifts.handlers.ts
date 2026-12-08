@@ -19,6 +19,7 @@ function shiftJson(shift: ShiftSummary) {
   return {
     id: shift.id,
     cashierId: shift.cashierId,
+    cashierName: shift.cashierName,
     openedAt: shift.openedAt.toISOString(),
     openingFloatCents: shift.openingFloatCents,
     closedAt: shift.closedAt?.toISOString() ?? null,

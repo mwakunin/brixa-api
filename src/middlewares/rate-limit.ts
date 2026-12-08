@@ -178,7 +178,7 @@ export function rateLimit(options: RateLimitOptions): MiddlewareHandler<AppBindi
   });
 }
 
-/** One instance, so the patient and specimen searches share one count, in memory too when Redis is down. */
+/** One instance, so the patient, specimen and payment searches share one count, in memory too when Redis is down. */
 let patientSearch: MiddlewareHandler<AppBindings> | undefined;
 
 /** Presets, so call sites read as intent rather than arithmetic. */

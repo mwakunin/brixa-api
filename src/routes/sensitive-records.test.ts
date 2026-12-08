@@ -355,6 +355,35 @@ describe("a locked record", () => {
     expect((await c.read(encounterId, "notes", c.cccNurse)).restricted).toEqual([]);
     expect((await audits(c, "patient.record_unlocked"))[0].detail).toEqual({ from: "staff", to: null, reason: "Left the staff" });
   });
+
+  it("shows the last visit's date and clinic to every clinician, and its records only to whoever recorded them", async () => {
+    const c = await clinic();
+    const earlier = await (await call("POST", "/encounters", c.facility.id, c.nurse, { patientId: await c.patient(), kind: "emergency", queueAt: c.gopd })).json();
+    const diagnosisId = await c.diagnose(earlier.id, "1F40.Z");
+    expect((await call("POST", `/encounters/${earlier.id}/prescriptions`, c.facility.id, c.doctor, { items: [{ drugCode: "PCM-500-TAB", doseAmount: "1", frequency: "tds", durationDays: 3 }] })).status).toBe(201);
+    const { encounterId } = await c.visit(c.gopd, earlier.patientId);
+    expect((await call("PUT", `/patients/${earlier.patientId}/record-lock`, c.facility.id, c.admin, { recordLock: "staff", reason: "A nurse here" })).status).toBe(200);
+    const consultation = async (who: StaffMember) => (await call("GET", `/encounters/${encounterId}/consultation`, c.facility.id, who)).json();
+    const title = (await c.read(earlier.id, "diagnoses", c.doctor)).diagnoses.find((d: { id: string }) => d.id === diagnosisId).title;
+
+    // The lock restricts clinical records, not where the patient queued: the clinic is no sensitive one.
+    const toAuthor = await consultation(c.doctor);
+    expect(toAuthor.lastVisit).toEqual({
+      encounterId: earlier.id,
+      startedAt: expect.any(String),
+      restricted: false,
+      clinic: "General OPD",
+      diagnoses: [title],
+      medicines: [expect.stringMatching(/paracetamol/i)],
+    });
+    expect(toAuthor.restricted).toEqual([]);
+
+    const toOther = await consultation(c.other);
+    expect(toOther.lastVisit).toEqual({ encounterId: earlier.id, startedAt: expect.any(String), restricted: false, clinic: "General OPD", diagnoses: [], medicines: [] });
+    expect(toOther.restricted).toHaveLength(2);
+    expect(JSON.stringify(toOther)).not.toMatch(/paracetamol|1F40/i);
+    expect(JSON.stringify(toOther)).not.toContain(title);
+  }, 60_000);
 });
 
 describe("restricted records, under review", () => {

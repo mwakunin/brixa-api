@@ -58,7 +58,8 @@ export const approveAdjustment: TenantRouteHandler<ApproveAdjustmentRoute> = asy
 
 export const rejectAdjustment: TenantRouteHandler<RejectAdjustmentRoute> = async (c) => {
   const { id } = c.req.valid("param");
-  return answer(c, () => adjustments.closeStockAdjustment(c.var.db, c.var.facility.id, id, "rejected", actorOf(c))) as never;
+  const rejection = c.req.valid("json");
+  return answer(c, () => adjustments.closeStockAdjustment(c.var.db, c.var.facility.id, id, rejection, actorOf(c))) as never;
 };
 
 export const withdrawAdjustment: TenantRouteHandler<WithdrawAdjustmentRoute> = async (c) => {

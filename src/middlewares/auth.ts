@@ -6,10 +6,12 @@ import * as HttpStatusPhrases from "stoker/http-status-phrases";
 
 import type { Session } from "@/lib/auth";
 import type { ClinicalRole } from "@/lib/professions";
+import type { StandInEntity } from "@/lib/stand-ins";
 import type { AppBindings, Membership, MembershipRole, TenantBindings, UserRole } from "@/lib/types";
 
 import { auth } from "@/lib/auth";
 import { businessDate, printedDate } from "@/lib/dates";
+import { recordStandInAct, standInFor } from "@/lib/stand-ins";
 
 /**
  * A session made by the password alone, for someone who has an
@@ -133,6 +135,44 @@ export function requireMembershipRole(...allowed: MembershipRole[]): MiddlewareH
       return c.json({ message: HttpStatusPhrases.FORBIDDEN }, HttpStatusCodes.FORBIDDEN);
 
     await next();
+  });
+}
+
+/**
+ * `requireMembershipRole`, or a stand-in today for one of these roles (gap
+ * 47): for the lists a stand-in reads to decide, such as a price change's
+ * lines.
+ */
+export function requireRoleOrStandIn(...allowed: MembershipRole[]): MiddlewareHandler<TenantBindings> {
+  return createMiddleware<TenantBindings>(async (c, next) => {
+    const membership = c.var.membership;
+    if (!membership.roles.some(role => allowed.includes(role)) && !(await standInFor(c.var.db, membership.id, allowed)))
+      return c.json({ message: HttpStatusPhrases.FORBIDDEN }, HttpStatusCodes.FORBIDDEN);
+
+    await next();
+  });
+}
+
+/**
+ * For deciding a request in Approvals: `requireMembershipRole` over these
+ * roles, or a stand-in for one of them today (gap 47). A stand-in's decision
+ * that stands is kept with the request decided, the route's `{id}`, so
+ * Approvals can say who stood in.
+ */
+export function requireApprover(entityType: StandInEntity, ...allowed: MembershipRole[]): MiddlewareHandler<TenantBindings> {
+  return createMiddleware<TenantBindings>(async (c, next) => {
+    const membership = c.var.membership;
+    if (membership.roles.some(role => allowed.includes(role))) {
+      await next();
+      return;
+    }
+    const standIn = await standInFor(c.var.db, membership.id, allowed);
+    if (!standIn)
+      return c.json({ message: HttpStatusPhrases.FORBIDDEN }, HttpStatusCodes.FORBIDDEN);
+
+    await next();
+    if (c.res.status < 400)
+      await recordStandInAct(c.var.db, c.var.facility.id, standIn.id, entityType, c.req.param("id")!);
   });
 }
 

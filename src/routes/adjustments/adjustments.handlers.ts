@@ -83,8 +83,9 @@ export const approveAdjustment: TenantRouteHandler<ApproveAdjustmentRoute> = asy
 
 export const rejectAdjustment: TenantRouteHandler<RejectAdjustmentRoute> = async (c) => {
   const { id } = c.req.valid("param");
+  const rejection = c.req.valid("json");
   return answer(c, HttpStatusCodes.OK, async () => {
-    await adjustments.rejectAdjustment(c.var.db, c.var.facility.id, id, actorOf(c));
+    await adjustments.rejectAdjustment(c.var.db, c.var.facility.id, id, rejection, actorOf(c));
     return id;
   }) as never;
 };
@@ -141,7 +142,7 @@ export const listReversals: TenantRouteHandler<ListReversalsRoute> = async (c) =
   return c.json({ reversals: rows.map(reversalJson) }, HttpStatusCodes.OK);
 };
 
-/** Approve, reject or withdraw: the same answer, a different act. */
+/** Approve or withdraw: the same answer, a different act. */
 function decided(c: Context<TenantBindings>, id: string, run: (tx: AppDb, facilityId: string, id: string, actor: PatientActor) => Promise<void>) {
   return reversalAnswer(c, HttpStatusCodes.OK, async () => {
     await run(c.var.db, c.var.facility.id, id, actorOf(c));
@@ -150,5 +151,8 @@ function decided(c: Context<TenantBindings>, id: string, run: (tx: AppDb, facili
 }
 
 export const approveReversal: TenantRouteHandler<ApproveReversalRoute> = async c => decided(c, c.req.valid("param").id, adjustments.approveReversal) as never;
-export const rejectReversal: TenantRouteHandler<RejectReversalRoute> = async c => decided(c, c.req.valid("param").id, adjustments.rejectReversal) as never;
+export const rejectReversal: TenantRouteHandler<RejectReversalRoute> = async (c) => {
+  const rejection = c.req.valid("json");
+  return decided(c, c.req.valid("param").id, (tx, facilityId, id, actor) => adjustments.rejectReversal(tx, facilityId, id, rejection, actor)) as never;
+};
 export const withdrawReversal: TenantRouteHandler<WithdrawReversalRoute> = async c => decided(c, c.req.valid("param").id, adjustments.withdrawReversal) as never;

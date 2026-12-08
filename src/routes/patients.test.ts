@@ -1,16 +1,18 @@
 import { and, eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 
+import type { AppDb } from "@/db";
 import type { MembershipRole } from "@/lib/types";
 
 import app from "@/app";
 import db from "@/db";
 import { auditLog, memberships } from "@/db/schema";
 import { runAsFacility } from "@/db/tenant-transaction";
-import { dateOfBirthForAge } from "@/lib/dates";
+import { setSmsReminders } from "@/lib/appointments";
+import { addDays, businessDate, dateOfBirthForAge } from "@/lib/dates";
 import { registerSeries } from "@/lib/number-series";
-import { addIdentifier } from "@/lib/patients";
-import { facilityHeaders, makeFacility, nextIp, resetDb, signedInUserAt } from "@/test/helpers";
+import { addIdentifier, markSamePerson, refuseMarkedRecord } from "@/lib/patients";
+import { backendPid, facilityHeaders, makeFacility, nextIp, resetDb, signedInUserAt, waitForBlockedBackend } from "@/test/helpers";
 
 type Person = Awaited<ReturnType<typeof signedInUserAt>>;
 
@@ -154,6 +156,51 @@ describe("registering a patient", () => {
     expect((await register(wanjiru(), cashier)).status).toBe(403);
     expect((await register(wanjiru(), nurse)).status).toBe(201);
   });
+
+  it("keeps where they live, one line", async () => {
+    const res = await register(wanjiru({ residence: " Mlimani village, near the church " }));
+
+    expect(await res.json()).toMatchObject({ residence: "Mlimani village, near the church" });
+    expect((await register(wanjiru({ residence: "Mlimani\nvillage", confirmNotDuplicate: true }))).status).toBe(422);
+  });
+
+  /** Someone the duplicate check takes for another person. */
+  const akinyi = (overrides: Record<string, unknown> = {}) =>
+    wanjiru({ givenName: "Akinyi", phone: "0799 000 111", identifiers: [{ type: "national_id", value: "555" }], ...overrides });
+
+  it("enters a patient registered on paper during a blackout with their PO number, and issues no OP number", async () => {
+    const res = await register(wanjiru({ paperNumber: " po 12 " }));
+
+    expect(res.status).toBe(201);
+    const patient = await res.json();
+    expect(patient.numbers).toEqual([expect.objectContaining({ kind: "outpatient", number: "PO0012" })]);
+    const [entry] = await auditOf("patient.registered");
+    expect(entry).toMatchObject({ summary: "Registered PO0012, given on paper", detail: expect.objectContaining({ opNumber: "PO0012", givenOnPaper: true }) });
+    // The OP series did not move.
+    expect((await (await register(akinyi())).json()).numbers[0].number).toBe("OP0001");
+    // Found by it as by any OP number.
+    const found = await (await call("GET", "/patients?q=po0012", facility.id, clerk)).json();
+    expect(found.patients).toEqual([expect.objectContaining({ id: patient.id, opNumber: "PO0012" })]);
+  });
+
+  it("accepts each PO number once", async () => {
+    expect((await register(wanjiru({ paperNumber: "PO0012" }))).status).toBe(201);
+
+    const again = await register(akinyi({ paperNumber: "PO-12" }));
+
+    expect(again.status).toBe(409);
+    expect(await again.json()).toEqual({ code: "paper_number_taken", message: "PO0012 is already another patient's number" });
+    expect(await auditOf("patient.registered")).toHaveLength(1);
+  });
+
+  it.each(["OP0012", "PO", "PO0", "PO12A", "12"])("refuses %s as a PO number", async (typed) => {
+    const res = await register(wanjiru({ paperNumber: typed }));
+
+    expect(res.status).toBe(422);
+    expect((await res.json()).error.issues).toEqual([
+      expect.objectContaining({ path: ["paperNumber"], message: "Type the number from the paper book, such as PO0012" }),
+    ]);
+  });
 });
 
 describe("finding and opening a patient", () => {
@@ -165,7 +212,7 @@ describe("finding and opening a patient", () => {
     await resetDb();
     facility = await facilityWithRegister();
     clerk = await signedInUserAt(facility.id, ["records_clerk"]);
-    patient = await (await call("POST", "/patients", facility.id, clerk, wanjiru({ middleNames: "Njeri" }))).json();
+    patient = await (await call("POST", "/patients", facility.id, clerk, wanjiru({ middleNames: "Njeri Wairimu" }))).json();
   });
 
   async function search(q: string, as: Person = clerk) {
@@ -179,6 +226,7 @@ describe("finding and opening a patient", () => {
     ["the ID number, with spaces", "12 345 678"],
     ["the start of two names", "wan kam"],
     ["a middle name", "Njeri"],
+    ["the start of a name's second word", "wair kam"],
   ])("finds them by %s", async (_label, q) => {
     expect((await search(q)).ids).toEqual([patient.id]);
   });
@@ -235,6 +283,28 @@ describe("finding and opening a patient", () => {
 
     const found = await (await call("GET", "/patients?q=Kamau", facility.id, clerk)).json();
     expect(found.patients[0].idDocument).toEqual({ type: "passport", value: "AK123456" });
+  });
+
+  it("says where each match lives, and whether their age is estimated", async () => {
+    const estimated = await (await call("POST", "/patients", facility.id, clerk, wanjiru({
+      givenName: "Akinyi",
+      dateOfBirth: undefined,
+      estimatedAgeYears: 40,
+      residence: "Soko estate",
+      confirmNotDuplicate: true,
+    }))).json();
+
+    const found = await (await call("GET", "/patients?q=Kamau", facility.id, clerk)).json();
+
+    expect(found.patients).toEqual([
+      expect.objectContaining({ id: estimated.id, age: 40, dobIsEstimated: true, residence: "Soko estate", sameAs: null }),
+      expect.objectContaining({ id: patient.id, dobIsEstimated: false, residence: null, sameAs: null }),
+    ]);
+  });
+
+  it("does not search where a patient lives", async () => {
+    await call("PATCH", `/patients/${patient.id}`, facility.id, clerk, { residence: "Mlimani village" });
+    expect((await search("Mlimani")).ids).toEqual([]);
   });
 
   it("shows no identity document for a patient who has none", async () => {
@@ -326,6 +396,18 @@ describe("correcting a patient's details", () => {
       familyName: { from: "Kamau", to: "Kamau-Otieno" },
       phone: { from: "+254712345678", to: "+254722000111" },
     });
+  });
+
+  it("corrects where they live, and clears it", async () => {
+    const patient = await registered(wanjiru({ residence: "Soko estate" }));
+
+    expect(await (await patch(patient.id, { residence: "Mlimani village" })).json()).toMatchObject({ residence: "Mlimani village" });
+    expect(await (await patch(patient.id, { residence: null })).json()).toMatchObject({ residence: null });
+
+    expect((await auditOf("patient.updated")).map(entry => entry.detail)).toEqual(expect.arrayContaining([
+      { residence: { from: "Soko estate", to: "Mlimani village" } },
+      { residence: { from: "Mlimani village", to: null } },
+    ]));
   });
 
   it("removes the old phone when told there is none any more", async () => {
@@ -564,5 +646,270 @@ describe("a patient's contacts", () => {
     const opened = await call("GET", `/patients/${patient.id}`, facility.id, cashier);
     expect((await opened.json()).contacts).toHaveLength(1);
     expect((await call("POST", `/patients/${patient.id}/contacts`, facility.id, cashier, { name: "John Otieno" })).status).toBe(403);
+  });
+});
+
+describe("a patient registered twice", () => {
+  let facility: Awaited<ReturnType<typeof facilityWithRegister>>;
+  let clerk: Person;
+  let admin: Person;
+
+  beforeEach(async () => {
+    await resetDb();
+    facility = await facilityWithRegister();
+    clerk = await signedInUserAt(facility.id, ["records_clerk"]);
+    admin = await signedInUserAt(facility.id, ["facility_admin"]);
+  });
+
+  /** Registers one more record of the family, in order: each registered after the last. */
+  async function registered(givenName: string) {
+    return (await (await call("POST", "/patients", facility.id, clerk, wanjiru({ givenName, confirmNotDuplicate: true }))).json()).id as string;
+  }
+
+  const mark = (id: string, otherPatientId: string, as: Person = clerk) =>
+    call("POST", `/patients/${id}/same-person`, facility.id, as, { otherPatientId });
+  const undo = (id: string, as: Person = clerk) =>
+    call("POST", `/patients/${id}/same-person/undo`, facility.id, as, { reason: "Two sisters, not one person" });
+  const openVisit = (patientId: string, kind = "opd") =>
+    call("POST", "/encounters", facility.id, clerk, { patientId, kind, queueAt: null });
+
+  async function found(id: string) {
+    const { patients } = await (await call("GET", "/patients?q=Kamau", facility.id, clerk)).json();
+    return patients.find((p: { id: string }) => p.id === id);
+  }
+
+  it("keeps the older record, whichever the clerk starts from, and search says which is kept", async () => {
+    const older = await registered("Amina");
+    const newer = await registered("Aminah");
+
+    const res = await mark(older, newer);
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ kept: { id: older, opNumber: "OP0001" }, marked: { id: newer, opNumber: "OP0002" } });
+    expect(await found(newer)).toMatchObject({ sameAs: { id: older, opNumber: "OP0001" } });
+    expect(await found(older)).toMatchObject({ sameAs: null });
+    expect(await (await call("GET", `/patients/${newer}`, facility.id, clerk)).json()).toMatchObject({ sameAs: { id: older, opNumber: "OP0001" } });
+    const [entry] = await auditOf("patient.marked_same_person");
+    expect(entry).toMatchObject({ actorId: clerk.id, entityId: newer, summary: "Marked OP0002 as the same person as OP0001" });
+  });
+
+  it("points every mark at a record that is not marked", async () => {
+    const first = await registered("Akinyi");
+    const second = await registered("Amina");
+    const third = await registered("Aminah");
+    const fourth = await registered("Ameena");
+
+    expect(await (await mark(third, second)).json()).toMatchObject({ kept: { id: second } });
+    // The second is now marked, so the third, marked as the same person as it, moves along to the first.
+    expect(await (await mark(second, first)).json()).toMatchObject({ kept: { id: first }, marked: { id: second } });
+    expect(await found(third)).toMatchObject({ sameAs: { id: first } });
+    expect((await auditOf("patient.marked_same_person")).find(e => e.entityId === second)!.detail).toMatchObject({ movedAlong: [third] });
+    // A marked record stands for the one kept.
+    expect(await (await mark(fourth, third)).json()).toMatchObject({ kept: { id: first }, marked: { id: fourth } });
+
+    const again = await mark(third, fourth);
+    expect(again.status).toBe(409);
+    expect(await again.json()).toMatchObject({ code: "already_same" });
+    expect((await mark(first, first)).status).toBe(422);
+  });
+
+  it("refuses a new visit or booking on the marked record, naming the one kept, while a visit already open carries on", async () => {
+    const older = await registered("Amina");
+    const newer = await registered("Aminah");
+    const visit = await (await openVisit(newer)).json();
+    await mark(newer, older);
+
+    const refused = await openVisit(newer, "emergency");
+
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({
+      code: "same_person",
+      message: "This record is marked as the same person as OP0001: use that record",
+      keptPatient: { id: older, opNumber: "OP0001" },
+    });
+    const gopd = (await (await call("POST", "/service-points", facility.id, admin, { name: "General OPD", kind: "consultation" })).json()).id;
+    const booking = await call("POST", "/appointments", facility.id, clerk, { patientId: newer, servicePointId: gopd, date: addDays(businessDate(), 2) });
+    expect(booking.status).toBe(409);
+    expect(await booking.json()).toMatchObject({ code: "same_person", keptPatient: { id: older } });
+    expect((await call("POST", `/encounters/${visit.id}/close`, facility.id, clerk)).status).toBe(200);
+    expect((await openVisit(older)).status).toBe(201);
+  });
+
+  it("checks in a marked record's booking only to a visit open from today: one from an earlier day is not carried on", async () => {
+    const older = await registered("Amina");
+    const newer = await registered("Aminah");
+    const gopd = (await (await call("POST", "/service-points", facility.id, admin, { name: "General OPD", kind: "consultation" })).json()).id;
+    const booking = await (await call("POST", "/appointments", facility.id, clerk, { patientId: newer, servicePointId: gopd, date: businessDate(), smsReminders: false })).json();
+    const visit = await (await openVisit(newer)).json();
+    await db.execute(sql`UPDATE encounters SET started_at = started_at - interval '2 days' WHERE id = ${visit.id}`);
+    await mark(newer, older);
+
+    const refused = await call("POST", `/appointments/${booking.id}/check-in`, facility.id, clerk, {});
+
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ code: "same_person", keptPatient: { id: older } });
+    expect((await (await call("GET", `/encounters/${visit.id}`, facility.id, clerk)).json()).status).toBe("open");
+  });
+
+  /** Runs `first` in a transaction that waits, once it has run, until `go` is called; then `then`. */
+  function held(first: (tx: AppDb) => Promise<unknown>, then: (tx: AppDb) => Promise<unknown> = async () => {}) {
+    let go!: () => void;
+    let ready!: () => void;
+    const mayGo = new Promise<void>((resolve) => {
+      go = resolve;
+    });
+    const started = new Promise<void>((resolve) => {
+      ready = resolve;
+    });
+    let pid = 0;
+    const done = runAsFacility(facility.id, async (tx) => {
+      try {
+        await first(tx);
+        pid = await backendPid(tx);
+      }
+      finally {
+        ready();
+      }
+      await mayGo;
+      await then(tx);
+    });
+    return { started, done, go, pid: () => pid };
+  }
+
+  async function clerkActor() {
+    const [membership] = await db.select({ id: memberships.id }).from(memberships).where(and(eq(memberships.userId, clerk.id), eq(memberships.facilityId, facility.id)));
+    return { userId: clerk.id, membershipId: membership.id };
+  }
+
+  it("books two of a patient's appointments at once one after the other, never deadlocked", async () => {
+    const patient = await registered("Amina");
+    const gopd = (await (await call("POST", "/service-points", facility.id, admin, { name: "General OPD", kind: "consultation" })).json()).id;
+    const actor = await clerkActor();
+    // A first booking, held between its mark check and its reminders' answer.
+    const first = held(tx => refuseMarkedRecord(tx, patient), tx => setSmsReminders(tx, facility.id, patient, false, actor));
+    await first.started;
+
+    const second = call("POST", "/appointments", facility.id, clerk, { patientId: patient, servicePointId: gopd, date: businessDate(), smsReminders: false });
+    try {
+      expect(await waitForBlockedBackend(first.pid())).toBe(true);
+    }
+    finally {
+      first.go();
+    }
+
+    const [booked] = await Promise.allSettled([first.done]);
+    expect(booked.status).toBe("fulfilled");
+    expect((await second).status).toBe(201);
+  });
+
+  it("lists the marks once a mark being made is made, so a record and the one kept never disagree", async () => {
+    const older = await registered("Amina");
+    const newer = await registered("Aminah");
+    const actor = await clerkActor();
+    const marking = held(tx => markSamePerson(tx, facility.id, newer, older, actor));
+    await marking.started;
+
+    const listed = call("GET", "/patients/same-person", facility.id, admin);
+    try {
+      expect(await waitForBlockedBackend(marking.pid())).toBe(true);
+    }
+    finally {
+      marking.go();
+      await marking.done;
+    }
+
+    expect((await (await listed).json()).marks).toEqual([
+      expect.objectContaining({ patient: expect.objectContaining({ id: newer }), kept: expect.objectContaining({ id: older }) }),
+    ]);
+  });
+
+  it("waits for a mark being made, so a visit asked for meanwhile is refused", async () => {
+    const older = await registered("Amina");
+    const newer = await registered("Aminah");
+    const [membership] = await db.select({ id: memberships.id }).from(memberships).where(and(eq(memberships.userId, clerk.id), eq(memberships.facilityId, facility.id)));
+    let release!: () => void;
+    let ready!: () => void;
+    const mayCommit = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const started = new Promise<void>((resolve) => {
+      ready = resolve;
+    });
+    let holderPid = 0;
+    const marking = runAsFacility(facility.id, async (tx) => {
+      try {
+        await markSamePerson(tx, facility.id, newer, older, { userId: clerk.id, membershipId: membership.id });
+        holderPid = await backendPid(tx);
+      }
+      finally {
+        ready();
+        await mayCommit;
+      }
+    });
+    await started;
+
+    const opened = openVisit(newer);
+    try {
+      expect(await waitForBlockedBackend(holderPid)).toBe(true);
+    }
+    finally {
+      release();
+      await marking;
+    }
+
+    const res = await opened;
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ code: "same_person", keptPatient: { id: older } });
+  });
+
+  it("undoes a mark made in error, with the reason", async () => {
+    const older = await registered("Amina");
+    const newer = await registered("Aminah");
+    await mark(newer, older);
+
+    const res = await undo(newer);
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ id: newer, sameAs: null });
+    expect((await openVisit(newer)).status).toBe(201);
+    const [entry] = await auditOf("patient.same_person_undone");
+    expect(entry).toMatchObject({
+      entityId: newer,
+      summary: "OP0002 is no longer marked as the same person as OP0001",
+      detail: expect.objectContaining({ kept: "OP0001", reason: "Two sisters, not one person" }),
+    });
+    const again = await undo(newer);
+    expect(again.status).toBe(409);
+    expect(await again.json()).toMatchObject({ code: "not_marked" });
+  });
+
+  it("is marked and undone by front-desk staff, nurses and the admin, not the cashier", async () => {
+    const older = await registered("Amina");
+    const newer = await registered("Aminah");
+    const cashier = await signedInUserAt(facility.id, ["cashier"]);
+    const nurse = await signedInUserAt(facility.id, ["nurse"]);
+
+    expect((await mark(newer, older, cashier)).status).toBe(403);
+    expect((await mark(newer, older, nurse)).status).toBe(200);
+    expect((await undo(newer, cashier)).status).toBe(403);
+    expect((await undo(newer, admin)).status).toBe(200);
+  });
+
+  it("lists the marks for the facility admin alone, oldest first, audited", async () => {
+    const older = await registered("Amina");
+    const newer = await registered("Aminah");
+    const newest = await registered("Ameena");
+    await mark(newest, older);
+    await mark(newer, older);
+
+    expect((await call("GET", "/patients/same-person", facility.id, clerk)).status).toBe(403);
+    const res = await call("GET", "/patients/same-person", facility.id, admin);
+
+    expect(res.status).toBe(200);
+    expect((await res.json()).marks).toEqual([
+      { patient: expect.objectContaining({ id: newest, opNumber: "OP0003" }), kept: expect.objectContaining({ id: older, opNumber: "OP0001" }), markedAt: expect.any(String), markedBy: "Test User" },
+      { patient: expect.objectContaining({ id: newer, opNumber: "OP0002" }), kept: expect.objectContaining({ id: older }), markedAt: expect.any(String), markedBy: "Test User" },
+    ]);
+    expect(await auditOf("patient.same_person_listed")).toEqual([expect.objectContaining({ actorId: admin.id, detail: { offset: 0, results: 2 } })]);
   });
 });

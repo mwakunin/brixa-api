@@ -4,8 +4,8 @@ import { jsonContent, jsonContentRequired } from "stoker/openapi/helpers";
 import { createErrorSchema } from "stoker/openapi/schemas";
 
 import { DOCUMENT_READERS } from "@/lib/documents";
-import { ONE_LINE } from "@/lib/validation";
-import { requireMembershipRole } from "@/middlewares/auth";
+import { ONE_LINE, rejectBodySchema, rejectionSchema } from "@/lib/validation";
+import { requireApprover, requireMembershipRole } from "@/middlewares/auth";
 import { facilityHeaders, tenantResponses } from "@/routes/facility/facility.routes";
 import { BILLERS, FINANCE } from "@/routes/invoices/invoices.routes";
 import { CASHIERS } from "@/routes/shifts/shifts.routes";
@@ -19,6 +19,7 @@ const tags = ["Refunds"];
 
 const billersOnly = requireMembershipRole(...BILLERS);
 const financeOnly = requireMembershipRole(...FINANCE);
+const refundDeciders = requireApprover("refund", ...FINANCE);
 const cashiersOnly = requireMembershipRole(...CASHIERS);
 const readersOnly = requireMembershipRole(...DOCUMENT_READERS.refund);
 
@@ -33,18 +34,25 @@ const RefundSchema = z.object({
   paymentId: z.uuid(),
   /** The receipt of the payment it returns. */
   receiptNumber: z.string(),
+  /** The patient refunded, with their outpatient number; none on a payer's account. */
+  patient: z.object({ id: z.uuid(), name: z.string(), opNumber: z.string().nullable() }).nullable(),
   /** Its own document (to print, `/documents/{id}/pdf`) and number, once paid out. */
   documentId: z.uuid().nullable(),
   number: z.string().nullable(),
   amountCents: z.number().int(),
   reason: z.string(),
   status: StatusSchema,
-  /** Memberships. */
+  /** Memberships, with their people's names. */
   requestedBy: z.uuid(),
+  requestedByName: z.string().nullable(),
   requestedAt: z.string(),
   decidedBy: z.uuid().nullable(),
+  decidedByName: z.string().nullable(),
   decidedAt: z.string().nullable(),
+  /** Why a second person rejected it, shown to the asker; null unless rejected. */
+  ...rejectionSchema,
   paidBy: z.uuid().nullable(),
+  paidByName: z.string().nullable(),
   paidAt: z.string().nullable(),
   method: MethodSchema.nullable(),
   reference: z.string().nullable(),
@@ -117,7 +125,7 @@ export const approveRefund = createRoute({
   path: "/refunds/{id}/approve",
   summary: "Approve a refund",
   description: "By someone other than the requester. Holds its share of the payment from now on.",
-  middleware: [financeOnly] as const,
+  middleware: [refundDeciders] as const,
   request: { headers: facilityHeaders, params: IdParamsSchema },
   responses: actionResponses,
 });
@@ -127,9 +135,13 @@ export const rejectRefund = createRoute({
   method: "post",
   path: "/refunds/{id}/reject",
   summary: "Reject a refund",
-  middleware: [financeOnly] as const,
-  request: { headers: facilityHeaders, params: IdParamsSchema },
-  responses: actionResponses,
+  description: "By someone other than the requester, with why: one of four reasons, `other` with a note. The requester sees it.",
+  middleware: [refundDeciders] as const,
+  request: { headers: facilityHeaders, params: IdParamsSchema, body: jsonContentRequired(rejectBodySchema, "Why") },
+  responses: {
+    ...actionResponses,
+    [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(rejectBodySchema), "Not a refund id, or no reason"),
+  },
 });
 
 export const withdrawRefund = createRoute({

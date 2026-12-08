@@ -9,6 +9,7 @@ import type { TenantBindings, TenantRouteHandler } from "@/lib/types";
 import { facilities } from "@/db/schema";
 import { recordAudit } from "@/lib/audit";
 import { normalizePhone } from "@/lib/phone";
+import { currentStandIns } from "@/lib/stand-ins";
 
 import type { GetFacilityRoute, UpdateFacilityRoute } from "./facility.routes";
 
@@ -29,17 +30,20 @@ async function facilityRow(tx: AppDb) {
       phone: facilities.phone,
       address: facilities.address,
       smsSenderId: facilities.smsSenderId,
+      paperNumberPrefix: facilities.paperNumberPrefix,
     })
     .from(facilities);
   return row;
 }
 
-function facilityJson(c: Context<TenantBindings>, row: Awaited<ReturnType<typeof facilityRow>>) {
-  return { ...row, membershipId: c.var.membership.id, roles: c.var.membership.roles };
+/** With the caller's membership: their roles, and whose they hold today as a stand-in (gap 47). */
+async function facilityJson(c: Context<TenantBindings>, row: Awaited<ReturnType<typeof facilityRow>>) {
+  const standingIn = (await currentStandIns(c.var.db, c.var.membership.id)).map(({ forRole, endsOn }) => ({ forRole, endsOn }));
+  return { ...row, membershipId: c.var.membership.id, roles: c.var.membership.roles, standingIn };
 }
 
 export const getFacility: TenantRouteHandler<GetFacilityRoute> = async (c) => {
-  return c.json(facilityJson(c, await facilityRow(c.var.db)), HttpStatusCodes.OK);
+  return c.json(await facilityJson(c, await facilityRow(c.var.db)), HttpStatusCodes.OK);
 };
 
 const NAMED = { phone: "phone number", address: "address" } as const;
@@ -65,5 +69,5 @@ export const updateFacility: TenantRouteHandler<UpdateFacilityRoute> = async (c)
       detail: Object.fromEntries(changed.map(key => [key, { from: current[key], to: wanted[key] }])),
     });
   }
-  return c.json(facilityJson(c, await facilityRow(c.var.db)), HttpStatusCodes.OK);
+  return c.json(await facilityJson(c, await facilityRow(c.var.db)), HttpStatusCodes.OK);
 };

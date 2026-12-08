@@ -93,6 +93,21 @@ export function oneOf(name: string, column: unknown, values: readonly string[]):
 }
 
 /**
+ * Why a request was rejected (gap 32, `lib/rejections.ts`), kept in its
+ * `rejection_reason` and `rejection_note`: set exactly when the request is
+ * rejected, a note never blank, and always with `other`. Added NOT VALID
+ * (migration 0138): a request rejected before reasons were kept has none.
+ */
+function rejectionCheck(table: string, t: { status: unknown; rejectionReason: unknown; rejectionNote: unknown }): CheckBuilder {
+  return check(
+    `${table}_rejection`,
+    sql`(${t.status} = 'rejected') = (${t.rejectionReason} IS NOT NULL)
+        AND (${t.rejectionNote} IS NULL OR (${t.rejectionReason} IS NOT NULL AND length(btrim(${t.rejectionNote})) > 0))
+        AND (${t.rejectionReason} IS DISTINCT FROM 'other' OR ${t.rejectionNote} IS NOT NULL)`,
+  );
+}
+
+/**
  * A number as an M-Pesa payer might type it, made comparable: uppercased,
  * spaces and separators dropped (`inv-2026 000123` reads as `INV2026000123`).
  * One definition for the matching queries (`lib/mpesa.ts`) and the indexes
@@ -203,6 +218,13 @@ export const facilities = pgTable("facilities", {
    * on the superadmin plane, since an unregistered one fails every message.
    */
   smsSenderId: text(),
+  /**
+   * The prefix of the pre-printed numbers given on paper while the system is
+   * down, PO0001 onwards (gap 52). The API never issues one: a patient
+   * registered on paper is entered with theirs, which becomes their OP number.
+   * Chosen at onboarding, unlike the facility's OP and IP prefixes.
+   */
+  paperNumberPrefix: text().default("PO").notNull(),
   createdAt: createdAt(),
 }, t => [
   // `suspended` is what stops a facility's requests; a status this table does
@@ -213,6 +235,7 @@ export const facilities = pgTable("facilities", {
   check("facilities_address_length", sql`${t.address} IS NULL OR char_length(${t.address}) BETWEEN 1 AND 200`),
   // An alphanumeric sender is at most 11 characters.
   check("facilities_sms_sender_id_shape", sql`${t.smsSenderId} IS NULL OR ${t.smsSenderId} ~ '^[A-Za-z0-9][A-Za-z0-9 ]{0,10}$'`),
+  check("facilities_paper_number_prefix_shape", sql`${t.paperNumberPrefix} ~ '^[A-Za-z0-9/-]{1,12}$'`),
 ]);
 
 /**
@@ -353,6 +376,7 @@ export const auditLog = pgTable("audit_log", {
     | "patient.searched"
     | "encounter.opened"
     | "encounter.closed"
+    | "encounter.open_listed"
     | "encounter.cancelled"
     | "encounter.viewed"
     | "encounter.complaint_recorded"
@@ -387,6 +411,14 @@ export const auditLog = pgTable("audit_log", {
     | "allocation.reversed"
     | "account.viewed"
     | "payment.viewed"
+    | "payment.searched"
+    | "payment.reversal_requested"
+    | "payment.reversal_rejected"
+    | "payment.reversal_withdrawn"
+    | "payment.reversals_listed"
+    | "stand_in.named"
+    | "stand_in.ended"
+    | "approval.listed"
     | "refund.requested"
     | "refund.approved"
     | "refund.rejected"
@@ -463,6 +495,9 @@ export const auditLog = pgTable("audit_log", {
     | "patient.break_glass"
     | "patient.record_locked"
     | "patient.record_unlocked"
+    | "patient.marked_same_person"
+    | "patient.same_person_undone"
+    | "patient.same_person_listed"
     | "break_glass.listed"
     | "break_glass.reviewed"
     | "membership.sensitive_access_changed"
@@ -910,6 +945,22 @@ export const patients = pgTable("patients", {
   recordLock: text().$type<"staff" | "relative" | "known_person">(),
   recordLockSetAt: timestamp({ withTimezone: true }),
   recordLockSetBy: uuid(),
+  /**
+   * Where they live, as they say it: a village, estate or landmark (gap 53 of
+   * the second staff walkthrough, 2026-12-07). One optional line, shown with
+   * each search result to tell apart patients with the same name; never searched.
+   */
+  residence: text(),
+  /**
+   * Registered twice (gap 42): this record is the same person as the one kept,
+   * the older of the two. Searches still find it, saying which record is kept;
+   * no new visit or booking starts on it. Always points at an unmarked record.
+   * Who marked it and when; undone with a reason, audited. Joining the two
+   * comes later.
+   */
+  sameAsPatientId: uuid(),
+  sameAsMarkedAt: timestamp({ withTimezone: true }),
+  sameAsMarkedBy: uuid(),
   registeredAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
   /** The membership that registered them. */
   registeredBy: uuid().notNull(),
@@ -940,6 +991,23 @@ export const patients = pgTable("patients", {
     sql`num_nonnulls(${t.recordLock}, ${t.recordLockSetAt}, ${t.recordLockSetBy}) IN (0, 3)`,
   ),
   oneOf("patients_record_lock_known", t.recordLock, ["staff", "relative", "known_person"]),
+  check("patients_residence_length", sql`${t.residence} IS NULL OR char_length(${t.residence}) BETWEEN 1 AND 100`),
+  foreignKey({
+    name: "patients_same_as_fk",
+    columns: [t.facilityId, t.sameAsPatientId],
+    foreignColumns: [t.facilityId, t.id],
+  }),
+  foreignKey({
+    name: "patients_same_as_marked_by_fk",
+    columns: [t.facilityId, t.sameAsMarkedBy],
+    foreignColumns: [memberships.facilityId, memberships.id],
+  }),
+  check(
+    "patients_same_as_recorded",
+    sql`num_nonnulls(${t.sameAsPatientId}, ${t.sameAsMarkedAt}, ${t.sameAsMarkedBy}) IN (0, 3)`,
+  ),
+  check("patients_same_as_another", sql`${t.sameAsPatientId} IS DISTINCT FROM ${t.id}`),
+  index("patients_same_as_index").on(t.sameAsPatientId).where(sql`${t.sameAsPatientId} IS NOT NULL`),
   index("patients_family_name_index").on(t.facilityId, sql`lower(${t.familyName})`),
   index("patients_phone_index").on(t.facilityId, t.phone),
   oneOf("patients_sex_known", t.sex, ["male", "female", "intersex"]),
@@ -1154,6 +1222,9 @@ export const priceChanges = pgTable("price_changes", {
   requestedAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
   decidedBy: uuid(),
   decidedAt: timestamp({ withTimezone: true }),
+  /** Why it was rejected (gap 32): `lib/rejections.ts`. */
+  rejectionReason: text().$type<"not_justified" | "wrong_amount_or_item" | "talk_first" | "other">(),
+  rejectionNote: text(),
 }, t => [
   unique("price_changes_facility_id_id_key").on(t.facilityId, t.id),
   foreignKey({ name: "price_changes_price_list_fk", columns: [t.facilityId, t.priceListId], foreignColumns: [priceLists.facilityId, priceLists.id] }),
@@ -1169,6 +1240,8 @@ export const priceChanges = pgTable("price_changes", {
           AND ${t.decidedBy} <> ${t.requestedBy})
       OR (${t.status} = 'withdrawn' AND ${t.decidedBy} IS NOT NULL AND ${t.decidedBy} = ${t.requestedBy} AND ${t.decidedAt} IS NOT NULL)`,
   ),
+  oneOf("price_changes_rejection_reason_known", t.rejectionReason, ["not_justified", "wrong_amount_or_item", "talk_first", "other"]),
+  rejectionCheck("price_changes", t),
 ]);
 
 export const priceChangeLines = pgTable("price_change_lines", {
@@ -1270,8 +1343,14 @@ export const encounters = pgTable("encounters", {
   startedAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
   endedAt: timestamp({ withTimezone: true }),
   openedBy: uuid().notNull(),
-  /** Who closed or cancelled it; null for a visit the nightly run closed. */
+  /** Who closed or cancelled it; null for a visit that closed by itself. */
   closedBy: uuid(),
+  /**
+   * How a closed visit closed (decided 2026-12-08, gap 44): by a member of
+   * staff, by itself once nothing was pending, as the patient left without
+   * being seen, or by itself 24 hours on, or when a new visit began.
+   */
+  closedHow: text().$type<"by_staff" | "finished" | "left_unseen" | "auto_closed">(),
   cancelReason: text(),
   /** The visit this one came from, e.g. the emergency attendance an admission followed. */
   parentEncounterId: uuid(),
@@ -1308,6 +1387,13 @@ export const encounters = pgTable("encounters", {
   index("encounters_patient_index").on(t.facilityId, t.patientId, t.startedAt),
   oneOf("encounters_kind_known", t.kind, ["opd", "emergency", "ipd"]),
   oneOf("encounters_status_known", t.status, ["open", "closed", "cancelled"]),
+  oneOf("encounters_closed_how_known", t.closedHow, ["by_staff", "finished", "left_unseen", "auto_closed"]),
+  // Only a closed visit says how; a person closed it exactly when one is named.
+  check(
+    "encounters_closed_how",
+    sql`(${t.status} = 'closed') = (${t.closedHow} IS NOT NULL)
+      AND (${t.closedHow} IS NULL OR (${t.closedHow} IN ('by_staff', 'left_unseen')) = (${t.closedBy} IS NOT NULL))`,
+  ),
   check(
     "encounters_lifecycle",
     sql`(${t.status} = 'open' AND ${t.endedAt} IS NULL AND ${t.closedBy} IS NULL AND ${t.cancelReason} IS NULL)
@@ -1451,11 +1537,14 @@ export const queueEntries = pgTable("queue_entries", {
   status: text().$type<"waiting" | "serving" | "done" | "left" | "cancelled">().default("waiting").notNull(),
   joinedAt: timestamp({ withTimezone: true }).notNull(),
   joinedBy: uuid().notNull(),
-  /** When the patient was called in, and by whom: the clinician who saw them. */
+  /**
+   * When the patient was called in, and by whom: the clinician who saw them,
+   * or, on a turn that ended as `left`, who found they had gone.
+   */
   servingAt: timestamp({ withTimezone: true }),
   servedBy: uuid(),
   endedAt: timestamp({ withTimezone: true }),
-  /** Null when the nightly run ended it. */
+  /** Null when the visit closing by itself ended it. */
   endedBy: uuid(),
   /**
    * How soon the patient must be seen, set as triage finishes with them. The
@@ -1493,7 +1582,7 @@ export const queueEntries = pgTable("queue_entries", {
     sql`(${t.status} = 'waiting' AND ${t.servingAt} IS NULL AND ${t.servedBy} IS NULL AND ${t.endedAt} IS NULL AND ${t.endedBy} IS NULL)
       OR (${t.status} = 'serving' AND ${t.servingAt} IS NOT NULL AND ${t.servedBy} IS NOT NULL AND ${t.endedAt} IS NULL AND ${t.endedBy} IS NULL)
       OR (${t.status} = 'done' AND ${t.servingAt} IS NOT NULL AND ${t.servedBy} IS NOT NULL AND ${t.endedAt} IS NOT NULL)
-      OR (${t.status} = 'left' AND ${t.servingAt} IS NULL AND ${t.servedBy} IS NULL AND ${t.endedAt} IS NOT NULL)
+      OR (${t.status} = 'left' AND (${t.servingAt} IS NULL) = (${t.servedBy} IS NULL) AND ${t.endedAt} IS NOT NULL)
       OR (${t.status} = 'cancelled' AND ${t.servingAt} IS NULL AND ${t.servedBy} IS NULL AND ${t.endedAt} IS NOT NULL AND ${t.endedBy} IS NOT NULL)`,
   ),
   check(
@@ -2948,6 +3037,9 @@ export const stockAdjustments = pgTable("stock_adjustments", {
   requestedAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
   decidedBy: uuid(),
   decidedAt: timestamp({ withTimezone: true }),
+  /** Why it was rejected (gap 32): `lib/rejections.ts`. */
+  rejectionReason: text().$type<"not_justified" | "wrong_amount_or_item" | "talk_first" | "other">(),
+  rejectionNote: text(),
 }, t => [
   unique("stock_adjustments_facility_id_id_key").on(t.facilityId, t.id),
   foreignKey({ name: "stock_adjustments_store_fk", columns: [t.facilityId, t.storeId], foreignColumns: [stores.facilityId, stores.id] }),
@@ -2964,6 +3056,8 @@ export const stockAdjustments = pgTable("stock_adjustments", {
       AND (${t.status} = 'pending') = (${t.decidedBy} IS NULL)
       AND (${t.decidedBy} IS NULL OR (${t.status} = 'withdrawn') = (${t.decidedBy} = ${t.requestedBy}))`,
   ),
+  oneOf("stock_adjustments_rejection_reason_known", t.rejectionReason, ["not_justified", "wrong_amount_or_item", "talk_first", "other"]),
+  rejectionCheck("stock_adjustments", t),
 ]);
 
 /**
@@ -3454,6 +3548,9 @@ export const invoiceAdjustments = pgTable("invoice_adjustments", {
   requestedAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
   decidedBy: uuid(),
   decidedAt: timestamp({ withTimezone: true }),
+  /** Why it was rejected (gap 32): `lib/rejections.ts`. */
+  rejectionReason: text().$type<"not_justified" | "wrong_amount_or_item" | "talk_first" | "other">(),
+  rejectionNote: text(),
   /** An approved credit note's printed document, carrying its number. */
   documentId: uuid(),
   /** Set once, when a second person approves reversing it (`adjustment_reversals`). */
@@ -3496,6 +3593,8 @@ export const invoiceAdjustments = pgTable("invoice_adjustments", {
     "invoice_adjustments_credit_note_document",
     sql`(${t.kind} = 'credit_note' AND ${t.status} = 'approved') = (${t.documentId} IS NOT NULL)`,
   ),
+  oneOf("invoice_adjustments_rejection_reason_known", t.rejectionReason, ["not_justified", "wrong_amount_or_item", "talk_first", "other"]),
+  rejectionCheck("invoice_adjustments", t),
 ]);
 
 /**
@@ -3559,7 +3658,11 @@ export const adjustmentReversals = pgTable("adjustment_reversals", {
   requestedAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
   decidedBy: uuid(),
   decidedAt: timestamp({ withTimezone: true }),
+  /** Why it was rejected (gap 32): `lib/rejections.ts`. */
+  rejectionReason: text().$type<"not_justified" | "wrong_amount_or_item" | "talk_first" | "other">(),
+  rejectionNote: text(),
 }, t => [
+  unique("adjustment_reversals_facility_id_id_key").on(t.facilityId, t.id),
   foreignKey({ name: "adjustment_reversals_adjustment_fk", columns: [t.facilityId, t.adjustmentId], foreignColumns: [invoiceAdjustments.facilityId, invoiceAdjustments.id] }),
   foreignKey({ name: "adjustment_reversals_requested_by_fk", columns: [t.facilityId, t.requestedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
   foreignKey({ name: "adjustment_reversals_decided_by_fk", columns: [t.facilityId, t.decidedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
@@ -3573,6 +3676,8 @@ export const adjustmentReversals = pgTable("adjustment_reversals", {
           AND ${t.decidedBy} <> ${t.requestedBy})
       OR (${t.status} = 'withdrawn' AND ${t.decidedBy} IS NOT NULL AND ${t.decidedBy} = ${t.requestedBy} AND ${t.decidedAt} IS NOT NULL)`,
   ),
+  oneOf("adjustment_reversals_rejection_reason_known", t.rejectionReason, ["not_justified", "wrong_amount_or_item", "talk_first", "other"]),
+  rejectionCheck("adjustment_reversals", t),
 ]);
 
 // ---------------------------------------------------------------------------
@@ -3922,6 +4027,9 @@ export const refunds = pgTable("refunds", {
   requestedAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
   decidedBy: uuid(),
   decidedAt: timestamp({ withTimezone: true }),
+  /** Why it was rejected (gap 32): `lib/rejections.ts`. */
+  rejectionReason: text().$type<"not_justified" | "wrong_amount_or_item" | "talk_first" | "other">(),
+  rejectionNote: text(),
   /** Set together when the money is paid out. */
   paidAt: timestamp({ withTimezone: true }),
   paidBy: uuid(),
@@ -3936,6 +4044,7 @@ export const refunds = pgTable("refunds", {
   reversedBy: uuid(),
   reversalReason: text(),
 }, t => [
+  unique("refunds_facility_id_id_key").on(t.facilityId, t.id),
   // M1: the refund's account is its payment's.
   foreignKey({
     name: "refunds_payment_fk",
@@ -3986,6 +4095,127 @@ export const refunds = pgTable("refunds", {
         AND ${t.reversalReason} IS NOT NULL AND length(btrim(${t.reversalReason})) > 0
         AND (${t.paidBy} IS NULL OR ${t.reversedBy} <> ${t.paidBy}))`,
   ),
+  oneOf("refunds_rejection_reason_known", t.rejectionReason, ["not_justified", "wrong_amount_or_item", "talk_first", "other"]),
+  rejectionCheck("refunds", t),
+]);
+
+/**
+ * A request to reverse a payment (gap 54, decided 2026-12-08), built like
+ * an adjustment's reversal: anyone who handles bills asks; finance or the
+ * in-charge decides, never the asker nor whoever took the payment, and
+ * approving reverses the payment at once. Finance may still reverse a
+ * payment directly, which decides a request waiting on it. At most one
+ * waits per payment.
+ */
+export const paymentReversals = pgTable("payment_reversals", {
+  id: uuid().primaryKey().defaultRandom(),
+  facilityId: uuid().notNull().references(() => facilities.id),
+  paymentId: uuid().notNull(),
+  reason: text().$type<"wrong_patient" | "wrong_amount" | "recorded_twice" | "other">().notNull(),
+  /** Needed for `other`; allowed with any. */
+  note: text(),
+  status: text().$type<"pending" | "approved" | "rejected" | "withdrawn">().default("pending").notNull(),
+  requestedBy: uuid().notNull(),
+  requestedAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
+  decidedBy: uuid(),
+  decidedAt: timestamp({ withTimezone: true }),
+  /** Why it was rejected (gap 32): `lib/rejections.ts`. */
+  rejectionReason: text().$type<"not_justified" | "wrong_amount_or_item" | "talk_first" | "other">(),
+  rejectionNote: text(),
+}, t => [
+  unique("payment_reversals_facility_id_id_key").on(t.facilityId, t.id),
+  foreignKey({ name: "payment_reversals_payment_fk", columns: [t.facilityId, t.paymentId], foreignColumns: [payments.facilityId, payments.id] }),
+  foreignKey({ name: "payment_reversals_requested_by_fk", columns: [t.facilityId, t.requestedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
+  foreignKey({ name: "payment_reversals_decided_by_fk", columns: [t.facilityId, t.decidedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
+  uniqueIndex("payment_reversals_one_pending").on(t.paymentId).where(sql`${t.status} = 'pending'`),
+  index("payment_reversals_status_idx").on(t.facilityId, t.status, t.requestedAt),
+  oneOf("payment_reversals_status_known", t.status, ["pending", "approved", "rejected", "withdrawn"]),
+  oneOf("payment_reversals_reason_known", t.reason, ["wrong_patient", "wrong_amount", "recorded_twice", "other"]),
+  check("payment_reversals_note", sql`(${t.note} IS NULL OR length(btrim(${t.note})) > 0) AND (${t.reason} <> 'other' OR ${t.note} IS NOT NULL)`),
+  check(
+    "payment_reversals_decision",
+    sql`(${t.status} = 'pending' AND ${t.decidedBy} IS NULL AND ${t.decidedAt} IS NULL)
+      OR (${t.status} IN ('approved', 'rejected') AND ${t.decidedBy} IS NOT NULL AND ${t.decidedAt} IS NOT NULL
+          AND ${t.decidedBy} <> ${t.requestedBy})
+      OR (${t.status} = 'withdrawn' AND ${t.decidedBy} IS NOT NULL AND ${t.decidedBy} = ${t.requestedBy} AND ${t.decidedAt} IS NOT NULL)`,
+  ),
+  oneOf("payment_reversals_rejection_reason_known", t.rejectionReason, ["not_justified", "wrong_amount_or_item", "talk_first", "other"]),
+  rejectionCheck("payment_reversals", t),
+]);
+
+/**
+ * A stand-in (gap 47, decided 2026-12-08): someone the facility admin names
+ * to decide, from one day to another, what finance or the in-charge (the
+ * facility admin) decides in Approvals, and nothing else of theirs. At most
+ * 31 days; it ends by itself after its last day, or earlier when ended.
+ * Never one's own naming.
+ */
+export const standIns = pgTable("stand_ins", {
+  id: uuid().primaryKey().defaultRandom(),
+  facilityId: uuid().notNull().references(() => facilities.id),
+  /** Who stands in. */
+  membershipId: uuid().notNull(),
+  /** Whose decisions they make. */
+  forRole: text().$type<"finance_manager" | "facility_admin">().notNull(),
+  /** Kenyan days, the last included. */
+  startsOn: date({ mode: "string" }).notNull(),
+  endsOn: date({ mode: "string" }).notNull(),
+  namedBy: uuid().notNull(),
+  namedAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
+  /** Ended before its last day. */
+  endedAt: timestamp({ withTimezone: true }),
+  endedBy: uuid(),
+}, t => [
+  unique("stand_ins_facility_id_id_key").on(t.facilityId, t.id),
+  foreignKey({ name: "stand_ins_membership_fk", columns: [t.facilityId, t.membershipId], foreignColumns: [memberships.facilityId, memberships.id] }),
+  foreignKey({ name: "stand_ins_named_by_fk", columns: [t.facilityId, t.namedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
+  foreignKey({ name: "stand_ins_ended_by_fk", columns: [t.facilityId, t.endedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
+  // The look-up every decision by someone without the role makes.
+  index("stand_ins_membership_idx").on(t.facilityId, t.membershipId, t.endsOn),
+  oneOf("stand_ins_for_role_known", t.forRole, ["finance_manager", "facility_admin"]),
+  check("stand_ins_days", sql`${t.endsOn} >= ${t.startsOn} AND ${t.endsOn} - ${t.startsOn} <= 30`),
+  check("stand_ins_not_own", sql`${t.membershipId} <> ${t.namedBy}`),
+  check("stand_ins_ended", sql`(${t.endedAt} IS NULL) = (${t.endedBy} IS NULL)`),
+]);
+
+/**
+ * A decision made by a stand-in (gap 47): which request, so Approvals says
+ * "standing in". Written with the decision, never changed.
+ */
+export const standInActs = pgTable("stand_in_acts", {
+  id: uuid().primaryKey().defaultRandom(),
+  facilityId: uuid().notNull().references(() => facilities.id),
+  standInId: uuid().notNull(),
+  /** The request decided: exactly one, each by its own table (rule 22). */
+  invoiceAdjustmentId: uuid(),
+  adjustmentReversalId: uuid(),
+  refundId: uuid(),
+  paymentReversalId: uuid(),
+  priceChangeId: uuid(),
+  stockAdjustmentId: uuid(),
+  breakGlassGrantId: uuid(),
+  actedAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
+}, t => [
+  foreignKey({ name: "stand_in_acts_stand_in_fk", columns: [t.facilityId, t.standInId], foreignColumns: [standIns.facilityId, standIns.id] }),
+  foreignKey({ name: "stand_in_acts_invoice_adjustment_fk", columns: [t.facilityId, t.invoiceAdjustmentId], foreignColumns: [invoiceAdjustments.facilityId, invoiceAdjustments.id] }),
+  foreignKey({ name: "stand_in_acts_adjustment_reversal_fk", columns: [t.facilityId, t.adjustmentReversalId], foreignColumns: [adjustmentReversals.facilityId, adjustmentReversals.id] }),
+  foreignKey({ name: "stand_in_acts_refund_fk", columns: [t.facilityId, t.refundId], foreignColumns: [refunds.facilityId, refunds.id] }),
+  foreignKey({ name: "stand_in_acts_payment_reversal_fk", columns: [t.facilityId, t.paymentReversalId], foreignColumns: [paymentReversals.facilityId, paymentReversals.id] }),
+  foreignKey({ name: "stand_in_acts_price_change_fk", columns: [t.facilityId, t.priceChangeId], foreignColumns: [priceChanges.facilityId, priceChanges.id] }),
+  foreignKey({ name: "stand_in_acts_stock_adjustment_fk", columns: [t.facilityId, t.stockAdjustmentId], foreignColumns: [stockAdjustments.facilityId, stockAdjustments.id] }),
+  foreignKey({ name: "stand_in_acts_break_glass_grant_fk", columns: [t.facilityId, t.breakGlassGrantId], foreignColumns: [breakGlassGrants.facilityId, breakGlassGrants.id] }),
+  // A request is decided once.
+  uniqueIndex("stand_in_acts_invoice_adjustment_key").on(t.invoiceAdjustmentId),
+  uniqueIndex("stand_in_acts_adjustment_reversal_key").on(t.adjustmentReversalId),
+  uniqueIndex("stand_in_acts_refund_key").on(t.refundId),
+  uniqueIndex("stand_in_acts_payment_reversal_key").on(t.paymentReversalId),
+  uniqueIndex("stand_in_acts_price_change_key").on(t.priceChangeId),
+  uniqueIndex("stand_in_acts_stock_adjustment_key").on(t.stockAdjustmentId),
+  uniqueIndex("stand_in_acts_break_glass_grant_key").on(t.breakGlassGrantId),
+  check(
+    "stand_in_acts_one_request",
+    sql`num_nonnulls(${t.invoiceAdjustmentId}, ${t.adjustmentReversalId}, ${t.refundId}, ${t.paymentReversalId}, ${t.priceChangeId}, ${t.stockAdjustmentId}, ${t.breakGlassGrantId}) = 1`,
+  ),
 ]);
 
 /** What a membership may hold: taken from the column, never restated. */
@@ -3993,6 +4223,12 @@ export type MembershipRole = (typeof memberships.$inferSelect)["roles"][number];
 
 /** What an audit entry may record: taken from the column, never restated. */
 export type AuditAction = (typeof auditLog.$inferInsert)["action"];
+
+/** Why a request was rejected (gap 32): taken from the column, never restated. */
+export type RejectionReason = NonNullable<(typeof refunds.$inferSelect)["rejectionReason"]>;
+
+/** Why a payment should be reversed (gap 54): taken from the column. */
+export type PaymentReversalReason = (typeof paymentReversals.$inferSelect)["reason"];
 
 /**
  * Every table scoped by `facility_id`. `facilities` itself is scoped by its
@@ -4055,6 +4291,9 @@ export const TENANT_TABLES = [
   "payments",
   "allocations",
   "refunds",
+  "payment_reversals",
+  "stand_ins",
+  "stand_in_acts",
   "mpesa_settings",
   "mpesa_transactions",
   "mpesa_stk_requests",
