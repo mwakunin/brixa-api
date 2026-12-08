@@ -77,7 +77,7 @@ async function audits(c: Clinic, action: string, actorId?: string) {
     eq(auditLog.facilityId, c.facility.id),
     eq(auditLog.action, action as never),
     actorId ? eq(auditLog.actorId, actorId) : undefined,
-  ));
+  )).orderBy(auditLog.at);
 }
 
 /** A lab test ordered by the doctor, collected and resulted by the lab, verified: its report issued. */

@@ -352,6 +352,9 @@ describe("finding a specimen", () => {
     const urine = await (await collect(order.id, { specimenType: "urine" })).json();
     const other = await orderedVisit("opd", [tests.mrdt]);
     const another = await (await collect(other.orderId, { specimenType: "blood" })).json();
+    // Its visit closed eight days ago, past the worklist's week: the search still finds it.
+    await runAsFacility(h.facility.id, async tx => closeStaleVisit(tx, h.facility.id, other.encounterId));
+    await pool.query("UPDATE encounters SET started_at = started_at - interval '8 days', ended_at = ended_at - interval '8 days' WHERE id = $1", [other.encounterId]);
 
     // The lab number, as typed in any case, and that one first.
     expect(await found(blood.accessionNumber.toLowerCase())).toEqual([blood.accessionNumber]);
