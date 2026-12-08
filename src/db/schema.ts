@@ -2773,17 +2773,25 @@ export const goodsReceived = pgTable("goods_received", {
   /** The Kenyan day it arrived, which may be before the day it was entered. */
   receivedOn: date({ mode: "string" }).notNull(),
   receivedBy: uuid().notNull(),
+  /**
+   * Who checked the delivery against its note: another member, never its
+   * receiver (gap 46, board 14). Null only on notes from before it was asked.
+   */
+  checkedBy: uuid(),
   createdAt: createdAt(),
 }, t => [
   unique("goods_received_facility_id_id_key").on(t.facilityId, t.id),
   unique("goods_received_number_key").on(t.facilityId, t.number),
   foreignKey({ name: "goods_received_store_fk", columns: [t.facilityId, t.storeId], foreignColumns: [stores.facilityId, stores.id] }),
   foreignKey({ name: "goods_received_received_by_fk", columns: [t.facilityId, t.receivedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
+  foreignKey({ name: "goods_received_checked_by_fk", columns: [t.facilityId, t.checkedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
   index("goods_received_store_index").on(t.facilityId, t.storeId, t.receivedOn),
   check(
     "goods_received_text_present",
     sql`length(btrim(${t.supplier})) > 0 AND (${t.supplierReference} IS NULL OR length(btrim(${t.supplierReference})) > 0)`,
   ),
+  // NOT VALID in its migration: notes from before it was asked name no checker.
+  check("goods_received_checked", sql`${t.checkedBy} IS NOT NULL AND ${t.checkedBy} <> ${t.receivedBy}`),
 ]);
 
 /**
@@ -3030,8 +3038,10 @@ export const stockAdjustments = pgTable("stock_adjustments", {
   id: uuid().primaryKey().defaultRandom(),
   facilityId: uuid().notNull().references(() => facilities.id),
   storeId: uuid().notNull(),
-  kind: text().$type<"expired" | "damaged" | "lost" | "found" | "correction">().notNull(),
-  reason: text().notNull(),
+  /** `other` moves stock either way, and says why in its reason (board 14). */
+  kind: text().$type<"expired" | "damaged" | "lost" | "found" | "correction" | "other">().notNull(),
+  /** The asker's words; needed for `other` only (board 14). */
+  reason: text(),
   status: text().$type<"pending" | "approved" | "rejected" | "withdrawn">().notNull(),
   requestedBy: uuid().notNull(),
   requestedAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
@@ -3046,9 +3056,9 @@ export const stockAdjustments = pgTable("stock_adjustments", {
   foreignKey({ name: "stock_adjustments_requested_by_fk", columns: [t.facilityId, t.requestedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
   foreignKey({ name: "stock_adjustments_decided_by_fk", columns: [t.facilityId, t.decidedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
   index("stock_adjustments_status_index").on(t.facilityId, t.status),
-  oneOf("stock_adjustments_kind_known", t.kind, ["expired", "damaged", "lost", "found", "correction"]),
+  oneOf("stock_adjustments_kind_known", t.kind, ["expired", "damaged", "lost", "found", "correction", "other"]),
   oneOf("stock_adjustments_status_known", t.status, ["pending", "approved", "rejected", "withdrawn"]),
-  check("stock_adjustments_reason_present", sql`length(btrim(${t.reason})) > 0`),
+  check("stock_adjustments_reason_present", sql`(${t.reason} IS NULL OR length(btrim(${t.reason})) > 0) AND (${t.kind} <> 'other' OR ${t.reason} IS NOT NULL)`),
   // Decided once, by someone other than its requester (rule 24); withdrawn by the requester.
   check(
     "stock_adjustments_decision",

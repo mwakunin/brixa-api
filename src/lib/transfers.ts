@@ -35,8 +35,12 @@ export const MAX_TRANSFER_BATCHES = 4000;
 export const TRANSFER_STAFF = ["pharmacist", "pharm_tech", "storekeeper"] as const satisfies readonly MembershipRole[];
 /** Who requests for and receives into a ward's store, and no other. */
 export const WARD_STAFF = ["nurse", "ward_nurse"] as const satisfies readonly MembershipRole[];
-/** Who accepts the loss a short receipt leaves (rule 24): never its receiver. */
-export const SHORTFALL_APPROVERS = ["finance_manager", "pharmacist"] as const satisfies readonly MembershipRole[];
+/**
+ * Who accepts the loss a short receipt leaves (rule 24), never its receiver; and
+ * who approves a write-off, stock found, a count's correction and an unfit return:
+ * the in-charge or the finance manager, never the stores' staff (board 14, decided 2026-12-07).
+ */
+export const SHORTFALL_APPROVERS = ["facility_admin", "finance_manager"] as const satisfies readonly MembershipRole[];
 export const TRANSFER_READERS = [...TRANSFER_STAFF, ...WARD_STAFF, "facility_admin", "finance_manager", "auditor"] as const satisfies readonly MembershipRole[];
 
 /** A member acting on a transfer, with the roles that decide which stores they may act for. */

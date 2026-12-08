@@ -47,7 +47,7 @@ async function alerts(query = "", who: StaffMember = storekeeper) {
 }
 
 async function received(storeId: string, stockItemId: string, batchNumber: string, expiresOn: string, units: number): Promise<string> {
-  const note = await created(await post("/goods-received", storekeeper, { storeId, supplier: "MEDS", lines: [{ stockItemId, batchNumber, expiresOn, units, totalCostCents: units * 100 }] }));
+  const note = await created(await post("/goods-received", storekeeper, { storeId, supplier: "MEDS", checkedBy: h.admin.actor.membershipId, lines: [{ stockItemId, batchNumber, expiresOn, units, totalCostCents: units * 100 }] }));
   return note.items[0].batchId;
 }
 

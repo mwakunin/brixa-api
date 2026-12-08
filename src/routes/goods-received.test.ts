@@ -56,7 +56,7 @@ beforeEach(async () => {
 const receive = (body: Record<string, unknown>, who: StaffMember = storekeeper) => call("POST", "/goods-received", h.facility.id, who, body);
 
 function delivery(lines: Record<string, unknown>[], extra: Record<string, unknown> = {}) {
-  return { storeId: pharmacy, supplier: "Mission for Essential Drugs and Supplies", supplierReference: "DN-4471", lines, ...extra };
+  return { storeId: pharmacy, supplier: "Mission for Essential Drugs and Supplies", supplierReference: "DN-4471", checkedBy: h.admin.actor.membershipId, lines, ...extra };
 }
 
 const pcmLine = (extra: Record<string, unknown> = {}) => ({ stockItemId: paracetamol, batchNumber: "PC2611A", expiresOn: inDays(400), packs: 3, totalCostCents: 450_000, ...extra });
@@ -148,6 +148,33 @@ describe("receiving goods", () => {
     expect((await receive(delivery([pcmLine()], { supplier: " " }))).status).toBe(422);
   });
 
+  it("names who checked it: another member here, never its receiver (gap 46)", async () => {
+    const former = await staff(["storekeeper"]);
+    await db.execute(sql`UPDATE memberships SET is_active = false WHERE id = ${former.actor.membershipId}`);
+    const elsewhere = await hospital();
+    const refused = async (checkedBy: string) => {
+      const res = await receive(delivery([pcmLine()], { checkedBy }));
+      expect(res.status).toBe(409);
+      return (await res.json()).code;
+    };
+
+    expect((await receive(delivery([pcmLine()], { checkedBy: undefined }))).status).toBe(422);
+    expect(await refused(storekeeper.actor.membershipId.toUpperCase())).toBe("checker_is_receiver");
+    for (const checkedBy of [randomUUID(), former.actor.membershipId, elsewhere.admin.actor.membershipId])
+      expect(await refused(checkedBy)).toBe("checker_not_found");
+
+    await db.execute(sql`UPDATE "user" SET name = 'Zawadi Checker' WHERE id = ${h.nurse.id}`);
+    const note = await created(await receive(delivery([pcmLine()], { checkedBy: h.nurse.actor.membershipId.toUpperCase() })));
+    expect(note).toMatchObject({ receivedByName: "Test User", checkedByName: "Zawadi Checker" });
+    const [entry] = await db.select().from(auditLog).where(eq(auditLog.action, "goods.received"));
+    expect(entry.detail).toMatchObject({ checkedBy: h.nurse.actor.membershipId });
+
+    // The database holds a new note to it too; notes from before it was asked keep none.
+    const write = (checkedBy: string | null) => db.execute(sql`INSERT INTO goods_received (facility_id, number, store_id, supplier, received_on, received_by, checked_by) VALUES (${h.facility.id}, ${`GRN-X-${randomUUID()}`}, ${pharmacy}, 'MEDS', ${businessDate()}, ${storekeeper.actor.membershipId}, ${checkedBy})`).then(() => null, (e: unknown) => e);
+    for (const checkedBy of [null, storekeeper.actor.membershipId])
+      expect(pgConstraintName(await write(checkedBy))).toBe("goods_received_checked");
+  });
+
   it("takes a delivery that arrived on an earlier day", async () => {
     const res = await receive(delivery([pcmLine()], { receivedOn: inDays(-3) }));
 
@@ -205,7 +232,7 @@ describe("the stock view", () => {
   it("shows an item with a reorder level and nothing on hand, and marks a batch past its expiry", async () => {
     await call("PUT", `/stores/${pharmacy}/reorder-levels`, h.facility.id, h.admin, { levels: [{ stockItemId: gloves, level: 200 }] });
     // Received a month ago, in date then; its last day was yesterday.
-    await runAsFacility(h.facility.id, tx => receiveGoods(tx, h.facility.id, { storeId: pharmacy, supplier: "KEMSA", lines: [pcmLine({ expiresOn: inDays(-1) })] }, storekeeper.actor, inDays(-30)));
+    await runAsFacility(h.facility.id, tx => receiveGoods(tx, h.facility.id, { storeId: pharmacy, supplier: "KEMSA", checkedBy: h.admin.actor.membershipId, lines: [pcmLine({ expiresOn: inDays(-1) })] }, storekeeper.actor, inDays(-30)));
 
     const items = await stockOf();
 
@@ -268,7 +295,7 @@ describe("retiring what holds stock", () => {
     let holderPid = 0;
     const delivering = runAsFacility(h.facility.id, async (tx) => {
       try {
-        await receiveGoods(tx, h.facility.id, { storeId: pharmacy, supplier: "KEMSA", lines: [pcmLine()] }, storekeeper.actor);
+        await receiveGoods(tx, h.facility.id, { storeId: pharmacy, supplier: "KEMSA", checkedBy: h.admin.actor.membershipId, lines: [pcmLine()] }, storekeeper.actor);
         holderPid = await backendPid(tx);
       }
       finally {

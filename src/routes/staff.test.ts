@@ -110,6 +110,37 @@ describe("the facility admin's staff list", () => {
   });
 });
 
+describe("the staff's names", () => {
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  it("are every active member's here, by name, for any member to choose who checked or witnessed, unaudited", async () => {
+    const facility = await makeFacility();
+    const other = await makeFacility();
+    const storekeeper = await signedInUserAt(facility.id, ["storekeeper"]);
+    const zawadi = await signedInUser({ name: "Zawadi Witness" });
+    const witness = await addMembership(zawadi.id, facility.id, ["nurse"]);
+    const elsewhere = await memberWith(other.id, ["doctor"]);
+    const former = await signedInUser();
+    const left = await addMembership(former.id, facility.id, ["cashier"], { isActive: false });
+    const audited = (await db.select().from(auditLog)).length;
+
+    const res = await app.request("/staff/names", { headers: facilityHeaders(facility.id, storekeeper) });
+
+    expect(res.status).toBe(200);
+    const { staff } = await res.json();
+    expect(staff).toHaveLength(2);
+    expect(staff).toContainEqual({ id: witness.id, name: "Zawadi Witness" });
+    expect(staff.map((m: { id: string }) => m.id)).not.toContain(elsewhere.id);
+    expect(staff.map((m: { id: string }) => m.id)).not.toContain(left.id);
+    expect(Object.keys(staff[0]).sort()).toEqual(["id", "name"]);
+    const names = staff.map((m: { name: string }) => m.name);
+    expect(names).toEqual([...names].sort());
+    expect((await db.select().from(auditLog)).length).toBe(audited);
+  });
+});
+
 describe("renewing a licence", () => {
   beforeEach(async () => {
     await resetDb();

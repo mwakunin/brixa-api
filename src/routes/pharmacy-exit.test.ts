@@ -80,6 +80,7 @@ describe("the stores (the P4 exit)", () => {
     await api("POST", "/goods-received", storekeeper, {
       storeId: main,
       supplier: "KEMSA",
+      checkedBy: h.admin.actor.membershipId,
       lines: [
         { stockItemId: paracetamol, batchNumber: "P1", expiresOn: inDays(60), units: 1000, totalCostCents: 100_000 },
         { stockItemId: paracetamol, batchNumber: "P2", expiresOn: inDays(400), units: 2000, totalCostCents: 200_000 },

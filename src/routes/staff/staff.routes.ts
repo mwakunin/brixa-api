@@ -178,6 +178,22 @@ export const listMembers = createRoute({
   },
 });
 
+export const listNames = createRoute({
+  tags,
+  method: "get",
+  path: "/staff/names",
+  summary: "Every member's name, to choose a checker or a witness",
+  description:
+    "Every active member here, by name, with their membership's id: for any "
+    + "member to name who checked a delivery or witnessed a controlled drug. "
+    + "Names only, so not audited.",
+  request: { headers: facilityHeaders },
+  responses: {
+    [HttpStatusCodes.OK]: jsonContent(z.object({ staff: z.array(z.object({ id: z.uuid(), name: z.string() })) }), "By name"),
+    ...tenantResponses,
+  },
+});
+
 export const setLicence = createRoute({
   tags,
   method: "put",
@@ -293,6 +309,7 @@ export type EndAccessRoute = typeof endAccess;
 export type SetSensitiveAccessRoute = typeof setSensitiveAccess;
 export type CreateInvitationRoute = typeof createInvitation;
 export type ListMembersRoute = typeof listMembers;
+export type ListNamesRoute = typeof listNames;
 export type SetLicenceRoute = typeof setLicence;
 export type ListInvitationsRoute = typeof listInvitations;
 export type RevokeInvitationRoute = typeof revokeInvitation;

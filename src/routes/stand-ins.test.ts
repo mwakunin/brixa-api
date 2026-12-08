@@ -218,7 +218,7 @@ describe("approvals", () => {
     })]);
 
     const admin = await (await approvals(h.admin)).json();
-    expect(admin.types.map((t: { type: string }) => t.type)).toEqual(["waiver", "credit_note", "write_off", "adjustment_reversal", "refund", "payment_reversal", "price_change", "break_glass"]);
+    expect(admin.types.map((t: { type: string }) => t.type)).toEqual(["waiver", "credit_note", "write_off", "adjustment_reversal", "refund", "payment_reversal", "price_change", "stock_adjustment", "break_glass"]);
     expect(admin.waiting.map((a: { type: string; id: string }) => [a.type, a.id])).toEqual([
       ["payment_reversal", reversal.id],
       ["price_change", change.id],

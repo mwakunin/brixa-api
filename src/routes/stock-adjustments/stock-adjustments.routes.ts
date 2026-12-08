@@ -11,8 +11,8 @@ import { facilityHeaders, tenantResponses } from "@/routes/facility/facility.rou
 
 /**
  * Write-offs, stock found and corrections: asked for by the stores' staff,
- * approved by the finance manager or a pharmacist other than the asker
- * (rule 24). A batch moves only on approval.
+ * approved by the in-charge or the finance manager (board 14), never the
+ * asker (rule 24). A batch moves only on approval.
  */
 const tags = ["Stock adjustments"];
 const staff = requireMembershipRole(...TRANSFER_STAFF);
@@ -21,14 +21,14 @@ const readers = requireRoleOrStandIn(...STOCK_READERS);
 
 const RefusalSchema = z.object({ message: z.string(), code: z.string(), line: z.number().optional() });
 const IdParamsSchema = z.object({ id: z.uuid() });
-const KINDS = ["expired", "damaged", "lost", "found", "correction"] as const;
+const KINDS = ["expired", "damaged", "lost", "found", "correction", "other"] as const;
 const STATUSES = ["pending", "approved", "rejected", "withdrawn"] as const;
 
 const AdjustmentSchema = z.object({
   id: z.uuid(),
   storeId: z.uuid(),
   kind: z.enum(KINDS),
-  reason: z.string(),
+  reason: z.string().nullable(),
   status: z.enum(STATUSES),
   /** Memberships, with their people's names. */
   requestedBy: z.uuid(),
@@ -46,15 +46,16 @@ const AdjustmentSchema = z.object({
 
 const RequestBodySchema = z.strictObject({
   storeId: z.uuid(),
-  /** A write-off (`expired`, `damaged`, `lost`) takes stock off; `found` puts it on an existing batch; `correction` either. */
+  /** A write-off (`expired`, `damaged`, `lost`) takes stock off; `found` puts it on an existing batch; `correction` and `other` either. */
   kind: z.enum(KINDS),
-  reason: z.string().trim().min(3).max(200).regex(ONE_LINE, "One line"),
+  /** Needed for `other` alone (board 14). */
+  reason: z.string().trim().min(3).max(200).regex(ONE_LINE, "One line").optional(),
   lines: z.array(z.strictObject({
     batchId: z.uuid(),
     /** In base units: below zero off the shelf, above zero onto it. */
     quantity: z.number().int().min(-100_000_000).max(100_000_000).refine(q => q !== 0, "Not zero"),
   })).min(1).max(200).refine(l => new Set(l.map(x => x.batchId.toLowerCase())).size === l.length, "Each batch once"),
-});
+}).refine(b => b.kind !== "other" || b.reason !== undefined, { message: "Say why", path: ["reason"] });
 
 const ListQuerySchema = z.object({
   status: z.enum(STATUSES).optional(),
@@ -75,7 +76,7 @@ export const requestAdjustment = createRoute({
   method: "post",
   path: "/stock-adjustments",
   summary: "Ask for a stock adjustment",
-  description: "Naming batches and quantities, with a reason; `expired` only for batches past their date. Nothing moves until it is approved.",
+  description: "Naming batches and quantities; a reason for `other`, optional otherwise (board 14); `expired` only for batches past their date. Nothing moves until it is approved.",
   middleware: [staff] as const,
   request: { headers: facilityHeaders, body: jsonContentRequired(RequestBodySchema, "The adjustment") },
   responses: {

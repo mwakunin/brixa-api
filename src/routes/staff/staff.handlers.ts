@@ -14,7 +14,7 @@ import * as practitioners from "@/lib/practitioners";
 import * as sensitivity from "@/lib/sensitivity";
 import { invitationRefusal } from "@/routes/invitation-errors";
 
-import type { ChangeRolesRoute, CreateInvitationRoute, EndAccessRoute, ListInvitationsRoute, ListMembersRoute, RevokeInvitationRoute, SetLicenceRoute, SetSensitiveAccessRoute } from "./staff.routes";
+import type { ChangeRolesRoute, CreateInvitationRoute, EndAccessRoute, ListInvitationsRoute, ListMembersRoute, ListNamesRoute, RevokeInvitationRoute, SetLicenceRoute, SetSensitiveAccessRoute } from "./staff.routes";
 
 type InvitationRow = typeof invitations.$inferSelect;
 type OutboxStatus = (typeof outbox.$inferSelect)["status"];
@@ -152,6 +152,10 @@ export const revokeInvitation: TenantRouteHandler<RevokeInvitationRoute> = async
 
 export const listMembers: TenantRouteHandler<ListMembersRoute> = async (c) => {
   return c.json({ members: await practitioners.listMembers(c.var.db) }, HttpStatusCodes.OK);
+};
+
+export const listNames: TenantRouteHandler<ListNamesRoute> = async (c) => {
+  return c.json({ staff: await practitioners.listNames(c.var.db) }, HttpStatusCodes.OK);
 };
 
 export const setLicence: TenantRouteHandler<SetLicenceRoute> = async (c) => {

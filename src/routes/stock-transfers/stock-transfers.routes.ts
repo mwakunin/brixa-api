@@ -171,7 +171,7 @@ export const requestTransfer = startStep("/stock-transfers", "Ask another store 
 export const sendDirect = startStep("/stock-transfers/send", "Send stock to another store without a request", "Each line by quantity (earliest expiry first, never an expired batch) or by the batches named. The stock leaves the store now.", staff, DirectBodySchema);
 export const sendTransfer = nextStep("/stock-transfers/{id}/send", "Send what a request asked for", "Sending approves it. Only items asked for, and never more of one; less may be sent, with no back-order. Each line by quantity, earliest expiry first, or by the batches named.", staff, SendBodySchema);
 export const receiveTransfer = nextStep("/stock-transfers/{id}/receive", "Receive a transfer", "Once, by someone other than its sender. A batch not named arrived whole; less than was sent needs `shortfallReason`, and its loss waits for a second person.", staffOrWard, ReceiveBodySchema);
-export const acceptShortfall = nextStep("/stock-transfers/{id}/accept-shortfall", "Accept a shortfall's loss", "By the finance manager or a pharmacist other than its receiver (rule 24).", approvers, z.strictObject({}));
+export const acceptShortfall = nextStep("/stock-transfers/{id}/accept-shortfall", "Accept a shortfall's loss", "By the in-charge or the finance manager (board 14), never its receiver (rule 24).", approvers, z.strictObject({}));
 export const cancelTransfer = nextStep("/stock-transfers/{id}/cancel", "Cancel a request", "By whoever asked for it, before it is sent.", staffOrWard, CloseBodySchema);
 export const declineTransfer = nextStep("/stock-transfers/{id}/decline", "Decline a request", "By the sending store's staff, before it is sent.", staff, CloseBodySchema);
 

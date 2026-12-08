@@ -17,9 +17,10 @@ import { lockBatches } from "./stock-levels";
 
 /**
  * Stock adjustments (SCHEMA.md §8, P4 slice 3b, decided 2026-11-15):
- * write-offs (expired, damaged, lost), stock found, and corrections. The
- * stores' staff ask, with a reason; the finance manager or a pharmacist
- * approves, never the asker (rule 24). A batch moves only on approval.
+ * write-offs (expired, damaged, lost), stock found, corrections, and
+ * `other`, which says why (board 14). The stores' staff ask, a reason
+ * optional but for `other`; the in-charge or the finance manager
+ * approves (board 14), never the asker (rule 24). A batch moves only on approval.
  */
 
 type AdjustmentRow = typeof stockAdjustments.$inferSelect;
@@ -66,7 +67,7 @@ export class StockAdjustmentError extends Error {
 const MAX_VALUE_CENTS = 2_147_483_647;
 
 /** Which way each kind moves stock: off the shelf, onto it, or either. */
-const SIGN: Record<StockAdjustmentKind, -1 | 1 | 0> = { expired: -1, damaged: -1, lost: -1, found: 1, correction: 0 };
+const SIGN: Record<StockAdjustmentKind, -1 | 1 | 0> = { expired: -1, damaged: -1, lost: -1, found: 1, correction: 0, other: 0 };
 
 interface BatchFacts {
   id: string;
@@ -99,7 +100,8 @@ async function batchFacts(tx: AppDb, storeId: string, ids: string[]): Promise<Ma
 export async function requestStockAdjustment(
   tx: AppDb,
   facilityId: string,
-  input: { storeId: string; kind: StockAdjustmentKind; reason: string; lines: { batchId: string; quantity: number }[] },
+  /** A reason is needed for `other` alone, which the route and the database both hold to. */
+  input: { storeId: string; kind: StockAdjustmentKind; reason?: string | null; lines: { batchId: string; quantity: number }[] },
   actor: DispenseActor,
   today = businessDate(),
 ): Promise<AdjustmentRow> {
@@ -131,7 +133,7 @@ export async function requestStockAdjustment(
     return { batchId: line.batchId, quantity: line.quantity, valueCents };
   });
 
-  const [adjustment] = await tx.insert(stockAdjustments).values({ facilityId, storeId: store.id, kind: input.kind, reason: input.reason, status: "pending", requestedBy: actor.membershipId }).returning();
+  const [adjustment] = await tx.insert(stockAdjustments).values({ facilityId, storeId: store.id, kind: input.kind, reason: input.reason ?? null, status: "pending", requestedBy: actor.membershipId }).returning();
   await tx.insert(stockAdjustmentLines).values(values.map(v => ({ facilityId, adjustmentId: adjustment.id, ...v })));
   await recordAudit(tx, {
     facilityId,
@@ -140,7 +142,7 @@ export async function requestStockAdjustment(
     entityType: "stock_adjustment",
     entityId: adjustment.id,
     summary: `Asked for a stock adjustment (${input.kind}) of ${values.length} batch${values.length === 1 ? "" : "es"}`,
-    detail: { storeId: store.id, kind: input.kind, reason: input.reason, lines: values },
+    detail: { storeId: store.id, kind: input.kind, reason: input.reason ?? null, lines: values },
   });
   return adjustment;
 }
@@ -232,7 +234,7 @@ export interface ShownStockAdjustment {
   id: string;
   storeId: string;
   kind: StockAdjustmentKind;
-  reason: string;
+  reason: string | null;
   status: StockAdjustmentStatus;
   /** Memberships, each with their person's name (gap 32). */
   requestedBy: string;

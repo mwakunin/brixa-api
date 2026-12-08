@@ -55,7 +55,7 @@ async function stockItem(code: string, drugCode: string, baseUnit: string): Prom
 }
 
 async function receive(storeId: string, stockItemId: string, batchNumber: string, units: number) {
-  return created(await post("/goods-received", storekeeper, { storeId, supplier: "KEMSA", lines: [{ stockItemId, batchNumber, expiresOn: inDays(300), units, totalCostCents: units * 100 }] }));
+  return created(await post("/goods-received", storekeeper, { storeId, supplier: "KEMSA", checkedBy: h.admin.actor.membershipId, lines: [{ stockItemId, batchNumber, expiresOn: inDays(300), units, totalCostCents: units * 100 }] }));
 }
 
 async function page(storeId: string, drugCode = "MOR-10-INJ") {
@@ -192,7 +192,7 @@ describe("the controlled-drug register", () => {
     // The drug's first receipt in the store, its page not yet committed.
     const first = runAsFacility(h.facility.id, async (tx) => {
       try {
-        await receiveGoods(tx, h.facility.id, { storeId: main, supplier: "KEMSA", lines: [{ stockItemId: morphine, batchNumber: "M1", expiresOn: inDays(300), units: 10, totalCostCents: 1000 }] }, storekeeper.actor);
+        await receiveGoods(tx, h.facility.id, { storeId: main, supplier: "KEMSA", checkedBy: h.admin.actor.membershipId, lines: [{ stockItemId: morphine, batchNumber: "M1", expiresOn: inDays(300), units: 10, totalCostCents: 1000 }] }, storekeeper.actor);
         holderPid = await backendPid(tx);
       }
       finally {
@@ -248,7 +248,7 @@ describe("the controlled-drug register", () => {
 
     // ...while a delivery brings ibuprofen, then morphine.
     const line = (stockItemId: string, batchNumber: string) => ({ stockItemId, batchNumber, expiresOn: inDays(300), units: 5, totalCostCents: 500 });
-    const arriving = runAsFacility(h.facility.id, tx => receiveGoods(tx, h.facility.id, { storeId: main, supplier: "KEMSA", lines: [line(ibuprofen, "I2"), line(morphine, "M2")] }, storekeeper.actor));
+    const arriving = runAsFacility(h.facility.id, tx => receiveGoods(tx, h.facility.id, { storeId: main, supplier: "KEMSA", checkedBy: h.admin.actor.membershipId, lines: [line(ibuprofen, "I2"), line(morphine, "M2")] }, storekeeper.actor));
     try {
       expect(await waitForBlockedBackend(holderPid)).toBe(true);
     }

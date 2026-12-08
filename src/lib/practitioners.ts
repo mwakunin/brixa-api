@@ -211,6 +211,19 @@ export async function listMembers(tx: AppDb, today = businessDate()): Promise<Me
   return rows.map(r => present(r, today));
 }
 
+/**
+ * Every active member's name, by name, for any member to choose who checked a
+ * delivery or witnessed a controlled drug. Names only, so not audited.
+ */
+export async function listNames(tx: AppDb): Promise<{ id: string; name: string }[]> {
+  return tx
+    .select({ id: memberships.id, name: user.name })
+    .from(memberships)
+    .innerJoin(user, eq(user.id, memberships.userId))
+    .where(eq(memberships.isActive, true))
+    .orderBy(asc(user.name), asc(memberships.id));
+}
+
 /** An active member, locked. Only the membership row: the app role may not lock `user`. */
 async function lockedMember(tx: AppDb, membershipId: string): Promise<MemberRow> {
   const [member] = await tx

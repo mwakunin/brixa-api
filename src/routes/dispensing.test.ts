@@ -51,7 +51,7 @@ async function stocked(code: string, drugCode: string, baseUnit: string, unitPri
     await post(`/price-changes/${change.id}/approve`, h.finance);
   }
   const stockItem = (await created(await post("/stock-items", h.admin, { billableItemId: item, drugCode, baseUnit, packSize: 1 }))).id;
-  await created(await post("/goods-received", storekeeper, { storeId: pharmacy, supplier: "MEDS", lines: [{ stockItemId: stockItem, batchNumber: `B-${code}`, expiresOn: addDays(businessDate(), 300), units, totalCostCents: units * 100 }] }));
+  await created(await post("/goods-received", storekeeper, { storeId: pharmacy, supplier: "MEDS", checkedBy: h.admin.actor.membershipId, lines: [{ stockItemId: stockItem, batchNumber: `B-${code}`, expiresOn: addDays(businessDate(), 300), units, totalCostCents: units * 100 }] }));
   return stockItem;
 }
 
@@ -65,7 +65,7 @@ beforeEach(async () => {
   storekeeper = await staff(["storekeeper"]);
   pharmacy = (await created(await post("/stores", h.admin, { name: "Pharmacy", kind: "pharmacy" }))).id;
   paracetamol = (await created(await post("/stock-items", h.admin, { billableItemId: h.items.tablet, drugCode: "PCM-500-TAB", baseUnit: "tablet", packSize: 100 }))).id;
-  await created(await post("/goods-received", storekeeper, { storeId: pharmacy, supplier: "MEDS", lines: [{ stockItemId: paracetamol, batchNumber: "P1", expiresOn: addDays(businessDate(), 300), units: 3000, totalCostCents: 300_000 }] }));
+  await created(await post("/goods-received", storekeeper, { storeId: pharmacy, supplier: "MEDS", checkedBy: h.admin.actor.membershipId, lines: [{ stockItemId: paracetamol, batchNumber: "P1", expiresOn: addDays(businessDate(), 300), units: 3000, totalCostCents: 300_000 }] }));
 });
 
 /** An open outpatient visit with a prescription; answers the order and its medicines' ids. */
@@ -445,7 +445,7 @@ describe("a prescription opened at the pharmacy", () => {
     return res.json();
   };
   const receive = async (stockItemId: string, batchNumber: string, days: number, units: number) =>
-    created(await post("/goods-received", storekeeper, { storeId: pharmacy, supplier: "MEDS", lines: [{ stockItemId, batchNumber, expiresOn: addDays(businessDate(), days), units, totalCostCents: units * 100 }] }));
+    created(await post("/goods-received", storekeeper, { storeId: pharmacy, supplier: "MEDS", checkedBy: h.admin.actor.membershipId, lines: [{ stockItemId, batchNumber, expiresOn: addDays(businessDate(), days), units, totalCostCents: units * 100 }] }));
   const viewed = async (encounterId: string) =>
     (await db.select({ summary: auditLog.summary, actorId: auditLog.actorId }).from(auditLog).where(and(eq(auditLog.entityId, encounterId), eq(auditLog.action, "encounter.viewed"))));
 
@@ -497,7 +497,7 @@ describe("a prescription opened at the pharmacy", () => {
     await stocked("AMX-500", "AMX-500-CAP", "capsule", 500, 100);
     // Stock elsewhere is not on this shelf.
     const main = (await created(await post("/stores", h.admin, { name: "Main store", kind: "main" }))).id;
-    await created(await post("/goods-received", storekeeper, { storeId: main, supplier: "MEDS", lines: [{ stockItemId: empty, batchNumber: "ELSEWHERE", expiresOn: addDays(businessDate(), 300), units: 900, totalCostCents: 1000 }] }));
+    await created(await post("/goods-received", storekeeper, { storeId: main, supplier: "MEDS", checkedBy: h.admin.actor.membershipId, lines: [{ stockItemId: empty, batchNumber: "ELSEWHERE", expiresOn: addDays(businessDate(), 300), units: 900, totalCostCents: 1000 }] }));
     const rx = await prescribed([{ drugCode: "PCM-500-TAB", doseAmount: "1", frequency: "tds", durationDays: 5 }, { drugCode: "AMX-500-CAP", doseAmount: "1", frequency: "tds", durationDays: 5 }]);
 
     const { medicines } = await opened(rx.orderId);

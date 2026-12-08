@@ -43,6 +43,8 @@ const ReceiveBodySchema = z.strictObject({
   supplierReference: oneLine(60).optional(),
   /** The day it arrived; today unless given. */
   receivedOn: z.iso.date().optional(),
+  /** The membership of who checked it against its note: another member here, never the receiver (gap 46). */
+  checkedBy: z.uuid(),
   lines: z.array(LineBodySchema).min(1).max(100),
 });
 
@@ -62,6 +64,8 @@ const ListedNoteSchema = z.object({
   supplierReference: z.string().nullable(),
   receivedOn: z.string(),
   receivedByName: z.string(),
+  /** Null only on a note from before a checker was asked. */
+  checkedByName: z.string().nullable(),
   createdAt: z.string(),
   lines: z.number(),
   totalCostCents: z.number(),
@@ -98,7 +102,9 @@ export const receiveGoods = createRoute({
     "Numbered `GRN-`. Each line is its own batch at its own cost, on the "
     + "store's shelf at once. A drug's line needs its batch number and expiry; "
     + "an expired batch is refused, and one expiring within 90 days is taken "
-    + "with a warning. A refused line refuses the whole note, naming the line.",
+    + "with a warning. A refused line refuses the whole note, naming the line. "
+    + "Another member here checks it against its note, never its receiver "
+    + "(`checker_is_receiver`, `checker_not_found`).",
   middleware: [receivers] as const,
   request: { headers: facilityHeaders, body: jsonContentRequired(ReceiveBodySchema, "The delivery") },
   responses: {

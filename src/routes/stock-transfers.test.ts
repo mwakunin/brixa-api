@@ -64,6 +64,7 @@ beforeEach(async () => {
   const note = await created(await call("POST", "/goods-received", h.facility.id, storekeeper, {
     storeId: main,
     supplier: "MEDS",
+    checkedBy: h.admin.actor.membershipId,
     lines: [
       { stockItemId: paracetamol, batchNumber: "LATER", expiresOn: inDays(400), packs: 3, totalCostCents: 300_000 },
       { stockItemId: paracetamol, batchNumber: "SOON", expiresOn: inDays(100), packs: 1, totalCostCents: 100_000 },
@@ -152,7 +153,7 @@ describe("sending", () => {
     const named = await created(await direct([{ stockItemId: paracetamol, batches: [{ batchId: later, quantity: 100 }] }]));
     expect(named.batches).toEqual([expect.objectContaining({ batchNumber: "LATER", quantitySent: 100 })]);
 
-    await runAsFacility(h.facility.id, tx => receiveGoods(tx, h.facility.id, { storeId: main, supplier: "MEDS", lines: [{ stockItemId: paracetamol, batchNumber: "OLD", expiresOn: inDays(-1), units: 50, totalCostCents: 5000 }] }, storekeeper.actor, inDays(-30)));
+    await runAsFacility(h.facility.id, tx => receiveGoods(tx, h.facility.id, { storeId: main, supplier: "MEDS", checkedBy: h.admin.actor.membershipId, lines: [{ stockItemId: paracetamol, batchNumber: "OLD", expiresOn: inDays(-1), units: 50, totalCostCents: 5000 }] }, storekeeper.actor, inDays(-30)));
     const old = (await (await call("GET", `/stores/${main}/stock`, h.facility.id, storekeeper)).json()).items[0].batches[0];
     expect(old).toMatchObject({ batchNumber: "OLD", expired: true });
 
@@ -273,14 +274,18 @@ describe("a shortfall", () => {
     expect(await refusal(await receive({ received: [{ batchId: soon, quantity: 1001 }] }))).toBe("more_than_sent");
     expect(await refusal(await receive({ received: [{ batchId: randomUUID(), quantity: 1 }] }))).toBe("batch_not_in_transfer");
 
-    const received = await (await receive({ received: [{ batchId: soon.toUpperCase(), quantity: 990 }], shortfallReason: "One strip of ten missing" })).json();
+    // An in-charge who is also a pharmacist receives it, and so does not accept its loss.
+    const inCharge = await staff(["pharmacist", "facility_admin"]);
+    const received = await (await receive({ received: [{ batchId: soon.toUpperCase(), quantity: 990 }], shortfallReason: "One strip of ten missing" }, inCharge)).json();
     expect(received).toMatchObject({ status: "received", awaitingAcceptance: true, shortfallReason: "One strip of ten missing" });
     expect(await onHand(pharmacy)).toBe(1490);
     const queue = (await (await call("GET", "/stock-transfers?awaitingAcceptance=true", h.facility.id, h.finance)).json()).transfers;
     expect(queue.map((t: { id: string }) => t.id)).toEqual([transferId]);
 
-    expect(await refusal(await post(`/stock-transfers/${transferId}/accept-shortfall`, pharmacist))).toBe("same_person");
-    expect((await post(`/stock-transfers/${transferId}/accept-shortfall`, storekeeper)).status).toBe(403);
+    // Accepted by the in-charge or the finance manager (board 14), never by the stores' staff.
+    expect(await refusal(await post(`/stock-transfers/${transferId}/accept-shortfall`, inCharge))).toBe("same_person");
+    for (const who of [pharmacist, storekeeper])
+      expect((await post(`/stock-transfers/${transferId}/accept-shortfall`, who)).status).toBe(403);
     const accepted = await (await post(`/stock-transfers/${transferId}/accept-shortfall`, h.finance)).json();
     expect(accepted).toMatchObject({ awaitingAcceptance: false, shortfallAccepted: { byName: "Test User" } });
     expect(await refusal(await post(`/stock-transfers/${transferId}/accept-shortfall`, h.finance))).toBe("no_shortfall");
