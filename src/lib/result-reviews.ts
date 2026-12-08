@@ -212,8 +212,11 @@ export async function markReviewed(
       .innerJoin(encounters, eq(encounters.id, order.encounterId))
       .where(eq(labResults.id, result.id))
       .limit(1);
-    if (state.abnormal && !state.visitOpen)
-      throw new ReviewError("action_needed");
+    if (state.abnormal && !state.visitOpen) {
+      // One already reviewed is told so, not asked for an action it cannot take.
+      const [reviewed] = await tx.select({ id: labResultReviews.id }).from(labResultReviews).where(eq(labResultReviews.labResultId, result.id)).limit(1);
+      throw new ReviewError(reviewed ? "already_reviewed" : "action_needed");
+    }
   }
 
   const action = input.action ?? null;

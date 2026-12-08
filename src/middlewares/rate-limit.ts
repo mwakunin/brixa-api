@@ -178,6 +178,9 @@ export function rateLimit(options: RateLimitOptions): MiddlewareHandler<AppBindi
   });
 }
 
+/** One instance, so the patient and specimen searches share one count, in memory too when Redis is down. */
+let patientSearch: MiddlewareHandler<AppBindings> | undefined;
+
 /** Presets, so call sites read as intent rather than arithmetic. */
 export const rateLimits = {
   /** Better Auth's POSTs (sign-in, password flows), per address: brute force and enumeration. */
@@ -230,7 +233,7 @@ export const rateLimits = {
    * patients a minute; a script trying names to copy out the register finds
    * many more, and stops here.
    */
-  patientSearch: () => rateLimit({ points: 60, duration: 60, keyPrefix: "patient-search", key: byUserOrAddress }),
+  patientSearch: () => patientSearch ??= rateLimit({ points: 60, duration: 60, keyPrefix: "patient-search", key: byUserOrAddress }),
 
   /**
    * Invitations sent, per facility admin. Each one is an email from our

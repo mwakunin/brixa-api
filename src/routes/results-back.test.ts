@@ -473,6 +473,8 @@ describe("the results-to-review list", () => {
     expect((await review(abnormal.resultId, { action: "other" })).status).toBe(422);
     expect((await review(abnormal.resultId, { action: "phoned" })).status).toBe(422);
     expect(await api("POST", `/lab-results/${abnormal.resultId}/reviewed`, doctor, { action: "called_back" }, 201)).toMatchObject({ action: "called_back", note: null });
+    // Marked read again with no action: already reviewed, not asked for one.
+    expect(await refusal(await review(abnormal.resultId))).toBe("already_reviewed");
     expect(await api("POST", `/lab-results/${critical.resultId}/reviewed`, doctor, { action: "other", note: "Referred to the county hospital" }, 201)).toMatchObject({ action: "other", note: "Referred to the county hospital" });
     // A normal result, and a patient still here, need no answer.
     expect(await api("POST", `/lab-results/${normal.resultId}/reviewed`, doctor, {}, 201)).toMatchObject({ action: null, note: null });
