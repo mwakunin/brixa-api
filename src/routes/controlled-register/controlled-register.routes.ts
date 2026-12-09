@@ -16,7 +16,7 @@ const readers = requireMembershipRole(...REGISTER_READERS);
 const pharmacists = requireClinicalRole("pharmacist");
 
 const PersonSchema = z.object({ name: z.string(), licence: z.string().nullable() }).nullable();
-const KINDS = ["brought_forward", "receipt", "receipt_reversed", "transfer_out", "transfer_in", "dispense", "dispense_cancelled", "dispense_returned", "adjustment"] as const;
+const KINDS = ["brought_forward", "receipt", "receipt_reversed", "transfer_out", "transfer_in", "dispense", "dispense_cancelled", "dispense_returned", "adjustment", "count"] as const;
 
 const PageSchema = z.object({
   drug: z.object({ code: z.string(), genericName: z.string(), strength: z.string(), form: z.string(), controlledSchedule: z.string().nullable() }),
@@ -37,6 +37,15 @@ const PageSchema = z.object({
     /** With the licence they held at the time. */
     prescriber: PersonSchema,
     recordedBy: PersonSchema,
+    /** A receipt's, or its reversal's: the supplier and their delivery note or invoice. */
+    supplier: z.string().nullable(),
+    supplierReference: z.string().nullable(),
+    /** An adjustment's kind, and the asker's words. */
+    adjustment: z.object({ kind: z.enum(["expired", "damaged", "lost", "found", "correction", "other"]), reason: z.string().nullable() }).nullable(),
+    /** Who saw a hand-over, a write-off or a count (gap 46). */
+    witness: z.string().nullable(),
+    /** A count's: its number, what was counted, and what the book held as it was counted. The balance is unchanged; its correction moves the stock. */
+    count: z.object({ number: z.string(), counted: z.number(), expected: z.number() }).nullable(),
   })),
 });
 

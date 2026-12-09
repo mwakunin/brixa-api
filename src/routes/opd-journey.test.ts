@@ -194,7 +194,7 @@ describe("a day's outpatients (the P3 exit, through the pharmacy for P4's)", () 
     expect(dispense).toMatchObject({ unpaid: true, lines: [expect.objectContaining({ quantity: 24, amountCents: 60_000, batches: [expect.objectContaining({ batchNumber: "AL1" })] })] });
     // She pays at the cashier, and the pharmacist hands it over.
     expect(await paysCash(amina, aminaVisit)).toBe(60_000);
-    expect(await api("POST", `/dispenses/${dispense.id}/hand-over`, pharmacist)).toMatchObject({ status: "handed_over", unpaid: false });
+    expect(await api("POST", `/dispenses/${dispense.id}/hand-over`, pharmacist, {})).toMatchObject({ status: "handed_over", unpaid: false });
 
     // --- Baraka: on an appointment, billed at the end, pays by paybill ---
     const baraka = await register("Baraka");

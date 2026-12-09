@@ -127,7 +127,8 @@ export const prepare: TenantRouteHandler<PrepareRoute> = async (c) => {
 
 export const handOver: TenantRouteHandler<HandOverRoute> = async (c) => {
   const { id } = c.req.valid("param");
-  return answer(c, () => dispensing.handOver(c.var.db, c.var.facility.id, id, actorOf(c))) as never;
+  const body = c.req.valid("json");
+  return answer(c, () => dispensing.handOver(c.var.db, c.var.facility.id, id, body, actorOf(c))) as never;
 };
 
 export const cancel: TenantRouteHandler<CancelRoute> = async (c) => {

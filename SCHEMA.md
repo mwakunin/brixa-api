@@ -1109,6 +1109,16 @@ Designed to the level of key rules. Detailed sketches come with their phase (`RO
   - **On a medicine marked sensitive** (slice 3c), a line's patient shows to pharmacists, to a member given its category, and through the reader's break-glass grant on that patient (rule 27). Anyone else sees the line with `patient: null` and `patientHidden: true`. The audit entry lists only the patients shown, with how many were hidden and the grants used, and a grant used alerts the dispenser as other reads through it do.
 - **Not yet:** opening entries at P6's cutover; the printed register (P6 reports); PPB's answer on what it must hold.
 
+**As built (PR 3, gap 46): witnesses, and the register as the paper one reads.** Decided 2026-12-08 (board 20). Migration 0145; `witnessFor` in `src/lib/controlled.ts`.
+
+- **A witness** sees each controlled hand-over, count and write-off: another active member here, chosen from `GET /staff/names`, named and not asked to sign in (`witnessId`). Refused: `witness_needed`, `witness_is_actor`, `witness_not_found`. A witness given where none is needed is kept.
+  - **Hand-over** (`POST /dispenses/{id}/hand-over`, an optional body): needed when a line is of a controlled drug. `dispenses.witness_id`, never the one handing over (`dispenses_witness`).
+  - **A count** (`POST /stock-takes/{id}/submit`): needed when a controlled drug is on the sheet. `stock_takes.witness_id`, never the submitter (`stock_takes_witness`). Its correction carries the same witness.
+  - **A write-off** (`POST /stock-adjustments`): needed when a controlled drug is taken off the shelf; not for stock found. `stock_adjustments.witness_id`, never the asker (`stock_adjustments_witness`).
+  - Each is in the audit entry's detail.
+- **A count writes on the register.** Submitting a count with a controlled drug writes a `count` line per drug on the store's page: what was counted against what the ledger held as it was counted (`counted`, `expected`, `stock_take_id`), the quantity nought and the balance unchanged. The correction, once approved, moves the stock and writes its own line. An `AFTER UPDATE` trigger on `stock_takes` (`SECURITY DEFINER`, under the store's lock as every line is), of the drugs the register writes for: scheduled, on the facility's list, or with a page in the store. Once per drug and count (`controlled_drug_register_one_count`).
+- **The read** (`GET /controlled-register`) gains, per line: a receipt's `supplier` and `supplierReference` (its delivery note or invoice); an adjustment's kind and the asker's words (`adjustment`); the `witness`'s name (a hand-over's on what it gave, not on a cancellation or a return); and a count's number, counted and expected (`count`). The web prints from it, laid out like the paper register.
+
 **As built (PR 3, gap 46): the facility's own controlled drugs.** Decided 2026-12-08 (board 20). `facility_controlled_drugs`, migration 0144; `src/lib/controlled.ts`.
 
 - **A pharmacist adds a drug** the national schedule leaves out (`POST /controlled-drugs`, `{ drugCode }`, behind the practising licence), and from then it is **controlled here as a scheduled drug is**: its register, who adjusts, counts, prepares, hands over and prescribes it, and its one base unit. Nobody removes it: the table is append-only, `TRUNCATE` too, so its pages never stop.

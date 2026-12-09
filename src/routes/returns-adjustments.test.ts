@@ -175,7 +175,7 @@ describe("a patient's return", () => {
     const visit = await created(await post("/encounters", h.nurse, { patientId: await h.patient(), kind: "opd" }));
     const order = await created(await post(`/encounters/${visit.id}/prescriptions`, doctor, { items: [{ drugCode: "MOR-10-INJ", doseAmount: "2", frequency: "stat" }] }));
     const dispense = await created(await post("/dispenses", pharmacist, { orderId: order.id, lines: [{ orderItemId: order.items[0].id, stockItemId: morphine }] }));
-    await post(`/dispenses/${dispense.id}/hand-over`, pharmacist);
+    expect((await post(`/dispenses/${dispense.id}/hand-over`, pharmacist, { witnessId: pharmTech.actor.membershipId })).status).toBe(200);
 
     expect(await refusal(await giveBack(dispense.lines[0].id, { quantity: 1, reason: "Not used", fitForResale: true }, pharmTech), 403)).toBe("controlled_dispenser");
     expect((await giveBack(dispense.lines[0].id, { quantity: 1, reason: "Not used", fitForResale: true }, pharmacist)).status).toBe(201);

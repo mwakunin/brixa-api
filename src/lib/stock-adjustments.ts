@@ -4,12 +4,13 @@ import type { AppDb } from "@/db";
 
 import { billableItems, stockAdjustmentLines, stockAdjustments, stockBatches, stockItems, stockMovements, stockTakeLines, stockTakes, stores } from "@/db/schema";
 
+import type { WitnessRefusal } from "./controlled";
 import type { DispenseActor } from "./dispensing";
 import type { PatientActor } from "./patients";
 import type { Rejection, RejectionReason } from "./rejections";
 
 import { recordAudit } from "./audit";
-import { isControlled } from "./controlled";
+import { isControlled, WITNESS_MESSAGES, witnessFor } from "./controlled";
 import { businessDate } from "./dates";
 import { mayGiveControlled } from "./dispensing";
 import { memberNames, nameIn } from "./member-names";
@@ -41,7 +42,8 @@ export type StockAdjustmentErrorCode
     | "counted_it"
     | "not_requester"
     | "value_too_large"
-    | "store_retired";
+    | "store_retired"
+    | WitnessRefusal;
 
 export class StockAdjustmentError extends Error {
   constructor(readonly code: StockAdjustmentErrorCode, readonly line?: number) {
@@ -59,6 +61,7 @@ export class StockAdjustmentError extends Error {
       not_requester: "Only whoever asked for it may withdraw it",
       value_too_large: "That line is worth more than one adjustment records; split it",
       store_retired: "That store has been retired since this was asked for",
+      ...WITNESS_MESSAGES,
     }[code]}`);
     this.name = "StockAdjustmentError";
   }
@@ -101,7 +104,8 @@ export async function requestStockAdjustment(
   tx: AppDb,
   facilityId: string,
   /** A reason is needed for `other` alone, which the route and the database both hold to. */
-  input: { storeId: string; kind: StockAdjustmentKind; reason?: string | null; lines: { batchId: string; quantity: number }[] },
+  /** A witness is needed when a controlled drug is taken off the shelf (gap 46). */
+  input: { storeId: string; kind: StockAdjustmentKind; reason?: string | null; witnessId?: string | null; lines: { batchId: string; quantity: number }[] },
   actor: DispenseActor,
   today = businessDate(),
 ): Promise<AdjustmentRow> {
@@ -132,8 +136,12 @@ export async function requestStockAdjustment(
       throw new StockAdjustmentError("value_too_large", number);
     return { batchId: line.batchId, quantity: line.quantity, valueCents };
   });
+  const offTheShelf = lines.some(l => l.quantity < 0 && facts.get(l.batchId)!.controlled);
+  const witness = await witnessFor(tx, input.witnessId, offTheShelf, actor);
+  if ("refusal" in witness)
+    throw new StockAdjustmentError(witness.refusal);
 
-  const [adjustment] = await tx.insert(stockAdjustments).values({ facilityId, storeId: store.id, kind: input.kind, reason: input.reason ?? null, status: "pending", requestedBy: actor.membershipId }).returning();
+  const [adjustment] = await tx.insert(stockAdjustments).values({ facilityId, storeId: store.id, kind: input.kind, reason: input.reason ?? null, status: "pending", requestedBy: actor.membershipId, witnessId: witness.witnessId }).returning();
   await tx.insert(stockAdjustmentLines).values(values.map(v => ({ facilityId, adjustmentId: adjustment.id, ...v })));
   await recordAudit(tx, {
     facilityId,
@@ -142,7 +150,7 @@ export async function requestStockAdjustment(
     entityType: "stock_adjustment",
     entityId: adjustment.id,
     summary: `Asked for a stock adjustment (${input.kind}) of ${values.length} batch${values.length === 1 ? "" : "es"}`,
-    detail: { storeId: store.id, kind: input.kind, reason: input.reason ?? null, lines: values },
+    detail: { storeId: store.id, kind: input.kind, reason: input.reason ?? null, ...(witness.witnessId ? { witnessId: witness.witnessId } : {}), lines: values },
   });
   return adjustment;
 }

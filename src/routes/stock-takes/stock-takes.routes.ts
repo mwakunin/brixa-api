@@ -139,7 +139,10 @@ function step<B extends z.ZodType>(path: string, summary: string, description: s
 }
 
 export const recordCounts = step("/stock-takes/{id}/counts", "Record counts", "Each batch counted now, by you; again if it was. A batch found on the shelf and not on the sheet is added.", CountsBodySchema);
-export const submitTake = step("/stock-takes/{id}/submit", "Submit a count", "Once every line is counted. Fixes what each line expected at the moment it was counted, and asks for one correction for the differences, for a second person to approve.", z.strictObject({}));
+export const submitTake = step("/stock-takes/{id}/submit", "Submit a count", "Once every line is counted. Fixes what each line expected at the moment it was counted, and asks for one correction for the differences, for a second person to approve. A count with a controlled drug is witnessed (`witnessId`, gap 46), and writes a count on its register page.", z.strictObject({
+  /** Who saw it: another member, chosen from `GET /staff/names`. Needed when a controlled drug is counted. */
+  witnessId: z.uuid().optional(),
+}));
 export const cancelTake = step("/stock-takes/{id}/cancel", "Cancel a count", "While it is open; nothing it counted moves.", CancelBodySchema);
 
 export type OpenTakeRoute = typeof openTake;

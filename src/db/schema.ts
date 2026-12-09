@@ -2958,6 +2958,8 @@ export const dispenses = pgTable("dispenses", {
   preparedAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
   handedOverBy: uuid(),
   handedOverAt: timestamp({ withTimezone: true }),
+  /** Who saw a controlled drug handed over: another member, chosen from the staff (gap 46, board 20). */
+  witnessId: uuid(),
   cancelledBy: uuid(),
   cancelledAt: timestamp({ withTimezone: true }),
   cancellationReason: text(),
@@ -2969,6 +2971,8 @@ export const dispenses = pgTable("dispenses", {
   foreignKey({ name: "dispenses_prepared_by_fk", columns: [t.facilityId, t.preparedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
   foreignKey({ name: "dispenses_handed_over_by_fk", columns: [t.facilityId, t.handedOverBy], foreignColumns: [memberships.facilityId, memberships.id] }),
   foreignKey({ name: "dispenses_cancelled_by_fk", columns: [t.facilityId, t.cancelledBy], foreignColumns: [memberships.facilityId, memberships.id] }),
+  foreignKey({ name: "dispenses_witness_fk", columns: [t.facilityId, t.witnessId], foreignColumns: [memberships.facilityId, memberships.id] }),
+  check("dispenses_witness", sql`${t.witnessId} IS NULL OR (${t.status} = 'handed_over' AND ${t.witnessId} <> ${t.handedOverBy})`),
   index("dispenses_order_index").on(t.facilityId, t.orderId),
   index("dispenses_status_index").on(t.facilityId, t.status),
   oneOf("dispenses_status_known", t.status, ["prepared", "handed_over", "cancelled"]),
@@ -3045,6 +3049,8 @@ export const stockAdjustments = pgTable("stock_adjustments", {
   reason: text(),
   status: text().$type<"pending" | "approved" | "rejected" | "withdrawn">().notNull(),
   requestedBy: uuid().notNull(),
+  /** Who saw a controlled drug written off: another member (gap 46, board 20). */
+  witnessId: uuid(),
   requestedAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
   decidedBy: uuid(),
   decidedAt: timestamp({ withTimezone: true }),
@@ -3056,6 +3062,8 @@ export const stockAdjustments = pgTable("stock_adjustments", {
   foreignKey({ name: "stock_adjustments_store_fk", columns: [t.facilityId, t.storeId], foreignColumns: [stores.facilityId, stores.id] }),
   foreignKey({ name: "stock_adjustments_requested_by_fk", columns: [t.facilityId, t.requestedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
   foreignKey({ name: "stock_adjustments_decided_by_fk", columns: [t.facilityId, t.decidedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
+  foreignKey({ name: "stock_adjustments_witness_fk", columns: [t.facilityId, t.witnessId], foreignColumns: [memberships.facilityId, memberships.id] }),
+  check("stock_adjustments_witness", sql`${t.witnessId} IS NULL OR ${t.witnessId} <> ${t.requestedBy}`),
   index("stock_adjustments_status_index").on(t.facilityId, t.status),
   oneOf("stock_adjustments_kind_known", t.kind, ["expired", "damaged", "lost", "found", "correction", "other"]),
   oneOf("stock_adjustments_status_known", t.status, ["pending", "approved", "rejected", "withdrawn"]),
@@ -3090,6 +3098,8 @@ export const stockTakes = pgTable("stock_takes", {
   openedAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
   submittedBy: uuid(),
   submittedAt: timestamp({ withTimezone: true }),
+  /** Who saw a count with a controlled drug: another member (gap 46, board 20). */
+  witnessId: uuid(),
   /** The correction its differences asked for; none when the count matched. */
   adjustmentId: uuid(),
   cancelledBy: uuid(),
@@ -3105,6 +3115,8 @@ export const stockTakes = pgTable("stock_takes", {
   foreignKey({ name: "stock_takes_submitted_by_fk", columns: [t.facilityId, t.submittedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
   foreignKey({ name: "stock_takes_cancelled_by_fk", columns: [t.facilityId, t.cancelledBy], foreignColumns: [memberships.facilityId, memberships.id] }),
   foreignKey({ name: "stock_takes_adjustment_fk", columns: [t.facilityId, t.adjustmentId], foreignColumns: [stockAdjustments.facilityId, stockAdjustments.id] }),
+  foreignKey({ name: "stock_takes_witness_fk", columns: [t.facilityId, t.witnessId], foreignColumns: [memberships.facilityId, memberships.id] }),
+  check("stock_takes_witness", sql`${t.witnessId} IS NULL OR (${t.status} = 'submitted' AND ${t.witnessId} <> ${t.submittedBy})`),
   oneOf("stock_takes_scope_known", t.scope, ["store", "items"]),
   oneOf("stock_takes_status_known", t.status, ["counting", "submitted", "cancelled"]),
   check(
@@ -3239,10 +3251,14 @@ export const controlledDrugRegister = pgTable("controlled_drug_register", {
   facilityId: uuid().notNull().references(() => facilities.id),
   storeId: uuid().notNull(),
   drugCode: text().notNull(),
-  /** The movement it records; none for the stock brought forward when a drug's first line is written. */
+  /** The movement it records; none for the stock brought forward when a drug's first line is written, or a count. */
   movementId: uuid(),
   batchId: uuid(),
-  kind: text().$type<"brought_forward" | "receipt" | "receipt_reversed" | "transfer_out" | "transfer_in" | "dispense" | "dispense_cancelled" | "dispense_returned" | "adjustment">().notNull(),
+  kind: text().$type<"brought_forward" | "receipt" | "receipt_reversed" | "transfer_out" | "transfer_in" | "dispense" | "dispense_cancelled" | "dispense_returned" | "adjustment" | "count">().notNull(),
+  /** A count's: the stock take, what was counted of the drug in the store, and what the ledger held as it was counted (gap 46). */
+  stockTakeId: uuid(),
+  counted: integer(),
+  expected: integer(),
   /** In base units: in above zero, out below. */
   quantity: integer().notNull(),
   /** The drug's stock in the store after this line, across its items and batches. */
@@ -3261,13 +3277,21 @@ export const controlledDrugRegister = pgTable("controlled_drug_register", {
   foreignKey({ name: "controlled_drug_register_drug_fk", columns: [t.drugCode], foreignColumns: [drugCatalogue.code] }),
   foreignKey({ name: "controlled_drug_register_movement_fk", columns: [t.facilityId, t.movementId], foreignColumns: [stockMovements.facilityId, stockMovements.id] }),
   foreignKey({ name: "controlled_drug_register_batch_fk", columns: [t.facilityId, t.batchId], foreignColumns: [stockBatches.facilityId, stockBatches.id] }),
+  foreignKey({ name: "controlled_drug_register_stock_take_fk", columns: [t.facilityId, t.stockTakeId], foreignColumns: [stockTakes.facilityId, stockTakes.id] }),
   foreignKey({ name: "controlled_drug_register_patient_fk", columns: [t.facilityId, t.patientId], foreignColumns: [patients.facilityId, patients.id] }),
   foreignKey({ name: "controlled_drug_register_prescribed_by_fk", columns: [t.facilityId, t.prescribedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
   foreignKey({ name: "controlled_drug_register_recorded_by_fk", columns: [t.facilityId, t.recordedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
   index("controlled_drug_register_page_index").on(t.facilityId, t.storeId, t.drugCode, t.entry),
-  oneOf("controlled_drug_register_kind_known", t.kind, ["brought_forward", "receipt", "receipt_reversed", "transfer_out", "transfer_in", "dispense", "dispense_cancelled", "dispense_returned", "adjustment"]),
+  // A count once per drug and store.
+  uniqueIndex("controlled_drug_register_one_count").on(t.stockTakeId, t.drugCode).where(sql`${t.kind} = 'count'`),
+  oneOf("controlled_drug_register_kind_known", t.kind, ["brought_forward", "receipt", "receipt_reversed", "transfer_out", "transfer_in", "dispense", "dispense_cancelled", "dispense_returned", "adjustment", "count"]),
   check("controlled_drug_register_balance_nonnegative", sql`${t.balance} >= 0`),
-  check("controlled_drug_register_source", sql`(${t.kind} = 'brought_forward') = (${t.movementId} IS NULL)`),
+  check("controlled_drug_register_source", sql`(${t.kind} IN ('brought_forward', 'count')) = (${t.movementId} IS NULL)`),
+  check(
+    "controlled_drug_register_count",
+    sql`num_nonnulls(${t.stockTakeId}, ${t.counted}, ${t.expected}) = CASE WHEN ${t.kind} = 'count' THEN 3 ELSE 0 END
+      AND (${t.kind} <> 'count' OR (${t.quantity} = 0 AND ${t.counted} >= 0 AND ${t.expected} >= 0))`,
+  ),
 ]);
 
 /**

@@ -30,6 +30,31 @@ export function isControlled(drugCode: SQLWrapper): SQL<boolean> {
     UNION ALL SELECT drug_code FROM facility_controlled_drugs), false)`;
 }
 
+export type WitnessRefusal = "witness_needed" | "witness_is_actor" | "witness_not_found";
+
+/** What each refusal of a witness says, for each desk's own error. */
+export const WITNESS_MESSAGES: Record<WitnessRefusal, string> = {
+  witness_needed: "A controlled drug is witnessed: choose who saw it",
+  witness_is_actor: "The witness is someone other than you",
+  witness_not_found: "The witness is not a member of staff here",
+};
+
+/**
+ * Who saw a controlled drug handed over, counted or written off (gap 46,
+ * board 20): another active member here, chosen from the staff, named and
+ * not asked to sign in. Needed when the drug is controlled, kept when given.
+ * Answers the witness's membership, or why it is refused.
+ */
+export async function witnessFor(tx: AppDb, witnessId: string | null | undefined, needed: boolean, actor: { membershipId: string }): Promise<{ witnessId: string | null } | { refusal: WitnessRefusal }> {
+  if (!witnessId)
+    return needed ? { refusal: "witness_needed" } : { witnessId: null };
+  const id = witnessId.toLowerCase();
+  if (id === actor.membershipId)
+    return { refusal: "witness_is_actor" };
+  const [member] = await tx.select({ id: memberships.id }).from(memberships).where(and(eq(memberships.id, id), eq(memberships.isActive, true))).for("share").limit(1);
+  return member ? { witnessId: id } : { refusal: "witness_not_found" };
+}
+
 export type ControlledDrugErrorCode = "drug_not_found" | "already_controlled" | "two_units";
 
 export class ControlledDrugError extends Error {

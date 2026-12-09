@@ -152,7 +152,7 @@ describe("a stock take", () => {
 
     // Though nothing differs.
     expect(await refusal(await post(`/stock-takes/${take.id}/submit`, storekeeper), 403)).toBe("controlled_dispenser");
-    expect((await post(`/stock-takes/${take.id}/submit`, pharmacist)).status).toBe(200);
+    expect((await post(`/stock-takes/${take.id}/submit`, pharmacist, { witnessId: storekeeper.actor.membershipId })).status).toBe(200);
 
     const nurse = await staff(["ward_nurse"]);
     expect(await refusal(await post("/stock-takes", nurse, { storeId: pharmacy }), 403)).toBe("ward_store_only");
@@ -276,7 +276,7 @@ describe("a stock take", () => {
     let holderPid = 0;
     const submitting = runAsFacility(h.facility.id, async (tx) => {
       try {
-        await submitStockTake(tx, h.facility.id, take.id, { ...storekeeper.actor, roles: ["storekeeper"], licenceProfession: null });
+        await submitStockTake(tx, h.facility.id, take.id, {}, { ...storekeeper.actor, roles: ["storekeeper"], licenceProfession: null });
         holderPid = await backendPid(tx);
       }
       finally {

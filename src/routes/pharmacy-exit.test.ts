@@ -96,10 +96,10 @@ describe("the stores (the P4 exit)", () => {
 
     // --- Dispensing: handed over, cancelled, and part of one brought back ---
     const tablets = await prepared("PCM-500-TAB", paracetamol, { doseAmount: "1", frequency: "tds", durationDays: 5 });
-    await api("POST", `/dispenses/${tablets.dispense.id}/hand-over`, pharmacist);
+    await api("POST", `/dispenses/${tablets.dispense.id}/hand-over`, pharmacist, {});
     await api("POST", `/dispense-lines/${tablets.dispense.lines[0].id}/returns`, pharmacist, { quantity: 5, reason: "Stopped by the doctor", fitForResale: true });
     const injection = await prepared("MOR-10-INJ", morphine, { doseAmount: "2", frequency: "stat" });
-    await api("POST", `/dispenses/${injection.dispense.id}/hand-over`, pharmacist);
+    await api("POST", `/dispenses/${injection.dispense.id}/hand-over`, pharmacist, { witnessId: storekeeper.actor.membershipId });
     const uncollected = await prepared("PCM-500-TAB", paracetamol, { doseAmount: "2", frequency: "tds", durationDays: 3 });
     await api("POST", `/dispenses/${uncollected.dispense.id}/cancel`, pharmacist, { reason: "Patient left" });
 
@@ -111,7 +111,7 @@ describe("the stores (the P4 exit)", () => {
     const take = await api("POST", "/stock-takes", pharmacist, { storeId: pharmacy });
     const counts = (await stock(pharmacy)).flatMap(i => i.batches.map(b => ({ batchId: b.batchId, quantity: b.batchNumber === "P2" ? b.onHand - 4 : b.onHand })));
     await api("PUT", `/stock-takes/${take.id}/counts`, pharmacist, { counts });
-    const submitted = await api("POST", `/stock-takes/${take.id}/submit`, pharmacist, {});
+    const submitted = await api("POST", `/stock-takes/${take.id}/submit`, pharmacist, { witnessId: storekeeper.actor.membershipId });
     await api("POST", `/stock-adjustments/${submitted.adjustmentId}/approve`, h.finance);
 
     // --- The identity: what each store shows is the sum of its ledger, per batch, and never below nought ---
@@ -133,7 +133,8 @@ describe("the stores (the P4 exit)", () => {
     // --- The register: each page's balance is the ledger's, and the daily check finds no drift in stock or money ---
     const register = (store: string) => api("GET", `/controlled-register?drugCode=MOR-10-INJ&storeId=${store}`, pharmacist).then(p => p.lines.map((l: { kind: string; balance: number }) => [l.kind, l.balance]));
     expect(await register(main)).toEqual([["receipt", 50], ["transfer_out", 30]]);
-    expect(await register(pharmacy)).toEqual([["transfer_in", 20], ["dispense", 18]]);
+    // The pharmacy's count is on its page, the balance unchanged (gap 46).
+    expect(await register(pharmacy)).toEqual([["transfer_in", 20], ["dispense", 18], ["count", 18]]);
     expect((await runAsFacility(h.facility.id, tx => reconcile(tx))).drift).toEqual([]);
 
     // --- The alerts: the batch near its expiry, and morphine below its level, in the pharmacy ---

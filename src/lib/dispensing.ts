@@ -5,13 +5,14 @@ import type { MembershipRole } from "@/db/schema";
 
 import { billableItems, dispenseLines, dispenses, encounters, medicinesNotSupplied, orderItems, orders, stockBatches, stockItems, stockMovements, stores } from "@/db/schema";
 
+import type { WitnessRefusal } from "./controlled";
 import type { PatientActor } from "./patients";
 import type { Taken } from "./stock-allocation";
 
 import { recordAudit } from "./audit";
 import { assignedByCharge } from "./billing";
 import { cancelDispenseCharges, captureDispenseCharge, dispenseCharges } from "./charges";
-import { isControlled } from "./controlled";
+import { isControlled, WITNESS_MESSAGES, witnessFor } from "./controlled";
 import { businessDate } from "./dates";
 import { chargeAmountCents } from "./money";
 import { cashPriceList, resolvePrice } from "./prices";
@@ -60,7 +61,8 @@ export type DispenseErrorCode
     | "batch_expired"
     | "controlled_dispenser"
     | "not_prepared"
-    | "billed";
+    | "billed"
+    | WitnessRefusal;
 
 export class DispenseError extends Error {
   constructor(readonly code: DispenseErrorCode, readonly line?: number) {
@@ -84,6 +86,7 @@ export class DispenseError extends Error {
       controlled_dispenser: "A controlled drug is dispensed by a pharmacist with a pharmacy licence",
       not_prepared: "This dispense has been handed over or cancelled",
       billed: "A charge of this dispense is on a bill: the finance manager voids the bill first (it must have no payment or adjustment left on it), which frees the charge; then cancel it",
+      ...WITNESS_MESSAGES,
     }[code]}`);
     this.name = "DispenseError";
   }
@@ -368,7 +371,7 @@ async function lockDispense(tx: AppDb, id: string): Promise<DispenseRow> {
  * Its moment is read once the dispense is held, so a wait for the lock that
  * runs past a batch's last day does not hand that batch over (`clock` is for tests).
  */
-export async function handOver(tx: AppDb, facilityId: string, id: string, actor: DispenseActor, clock?: Date): Promise<DispenseRow> {
+export async function handOver(tx: AppDb, facilityId: string, id: string, input: { witnessId?: string }, actor: DispenseActor, clock?: Date): Promise<DispenseRow> {
   await lockDispense(tx, id);
   const at = clock ?? new Date();
   const lines = await tx.select({ line: dispenseLines, controlled: isControlled(stockItems.drugCode) })
@@ -379,6 +382,10 @@ export async function handOver(tx: AppDb, facilityId: string, id: string, actor:
   // A controlled drug is handed over, as it is prepared, by a pharmacist under a pharmacy licence (P4 question 4).
   if (lines.some(l => l.controlled) && !mayGiveControlled(actor))
     throw new DispenseError("controlled_dispenser");
+  // And seen by a witness (gap 46).
+  const witness = await witnessFor(tx, input.witnessId, lines.some(l => l.controlled), actor);
+  if ("refusal" in witness)
+    throw new DispenseError(witness.refusal);
   // An expired batch is never dispensed (P4 question 6), though it was in date when prepared.
   const [expired] = await tx.select({ id: stockBatches.id }).from(stockMovements).innerJoin(stockBatches, eq(stockBatches.id, stockMovements.batchId)).where(and(inArray(stockMovements.dispenseLineId, lines.map(l => l.id)), eq(stockMovements.kind, "dispense"), sql`${stockBatches.expiresOn} < ${businessDate(at)}`)).limit(1);
   if (expired)
@@ -389,7 +396,7 @@ export async function handOver(tx: AppDb, facilityId: string, id: string, actor:
       .set({ status: "done", doneAt: at, doneBy: actor.membershipId })
       .where(and(inArray(orderItems.id, finishing), eq(orderItems.status, "ordered")));
   }
-  const [handed] = await tx.update(dispenses).set({ status: "handed_over", handedOverBy: actor.membershipId, handedOverAt: at }).where(eq(dispenses.id, id)).returning();
+  const [handed] = await tx.update(dispenses).set({ status: "handed_over", handedOverBy: actor.membershipId, handedOverAt: at, witnessId: witness.witnessId }).where(eq(dispenses.id, id)).returning();
   await recordAudit(tx, {
     facilityId,
     actorId: actor.userId,
@@ -397,7 +404,7 @@ export async function handOver(tx: AppDb, facilityId: string, id: string, actor:
     entityType: "encounter",
     entityId: handed.encounterId,
     summary: `Handed over ${lines.length} medicine${lines.length === 1 ? "" : "s"}`,
-    detail: { dispenseId: id, finished: finishing },
+    detail: { dispenseId: id, finished: finishing, ...(witness.witnessId ? { witnessId: witness.witnessId } : {}) },
   });
   return handed;
 }

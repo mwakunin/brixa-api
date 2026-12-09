@@ -4,10 +4,11 @@ import type { AppDb } from "@/db";
 
 import { billableItems, stockAdjustments, stockBatches, stockItems, stockMovements, stockTakeLines, stockTakes, stores } from "@/db/schema";
 
+import type { WitnessRefusal } from "./controlled";
 import type { DispenseActor } from "./dispensing";
 
 import { recordAudit } from "./audit";
-import { isControlled } from "./controlled";
+import { isControlled, WITNESS_MESSAGES, witnessFor } from "./controlled";
 import { isUniqueViolation } from "./db-errors";
 import { mayGiveControlled } from "./dispensing";
 import { STOCK_READERS } from "./goods-received";
@@ -38,7 +39,8 @@ export type StockTakeErrorCode
     | "controlled_dispenser"
     | "correction_pending"
     | "not_enough_stock"
-    | "value_too_large";
+    | "value_too_large"
+    | WitnessRefusal;
 
 export class StockTakeError extends Error {
   constructor(readonly code: StockTakeErrorCode, options?: ErrorOptions) {
@@ -56,6 +58,7 @@ export class StockTakeError extends Error {
       correction_pending: "The last count of this store waits for its correction to be approved or rejected",
       not_enough_stock: "Stock has left the store since it was counted, more than the correction would take off: count those lines again",
       value_too_large: "The differences are worth more than one correction records: count fewer items at a time",
+      ...WITNESS_MESSAGES,
     }[code], options);
     this.name = "StockTakeError";
   }
@@ -194,16 +197,21 @@ async function committedOnHand(tx: AppDb, storeId: string, batchIds: string[]): 
  * Submits a count once every line is counted: one correction is asked for
  * the differences from what was expected as each was counted, for a second
  * person to approve; none is asked for when nothing differed. A count with a
- * controlled drug is the pharmacist's, though nothing differs.
+ * controlled drug is the pharmacist's, though nothing differs, before a
+ * witness; it writes a count on the drug's register page (gap 46, migration 0145).
  */
-export async function submitStockTake(tx: AppDb, facilityId: string, id: string, actor: DispenseActor): Promise<TakeRow> {
+export async function submitStockTake(tx: AppDb, facilityId: string, id: string, input: { witnessId?: string }, actor: DispenseActor): Promise<TakeRow> {
   const take = await lockCounting(tx, id, actor);
   const lines = await tx.select().from(stockTakeLines).where(eq(stockTakeLines.stockTakeId, take.id));
   if (lines.some(l => l.countedQuantity === null))
     throw new StockTakeError("uncounted");
 
-  if (!mayGiveControlled(actor) && await countsControlled(tx, lines.map(l => l.batchId)))
+  const controlled = await countsControlled(tx, lines.map(l => l.batchId));
+  if (controlled && !mayGiveControlled(actor))
     throw new StockTakeError("controlled_dispenser");
+  const witness = await witnessFor(tx, input.witnessId, controlled, actor);
+  if ("refusal" in witness)
+    throw new StockTakeError(witness.refusal);
 
   const differences = lines
     .filter(l => l.countedQuantity !== l.expectedQuantity)
@@ -212,7 +220,7 @@ export async function submitStockTake(tx: AppDb, facilityId: string, id: string,
   let adjustmentId: string | null = null;
   if (differences.length > 0) {
     try {
-      adjustmentId = (await requestStockAdjustment(tx, facilityId, { storeId: take.storeId, kind: "correction", reason: `Stock take ${take.number}`, lines: differences }, actor)).id;
+      adjustmentId = (await requestStockAdjustment(tx, facilityId, { storeId: take.storeId, kind: "correction", reason: `Stock take ${take.number}`, witnessId: witness.witnessId, lines: differences }, actor)).id;
     }
     catch (err) {
       if (err instanceof StockAdjustmentError && (err.code === "not_enough_stock" || err.code === "value_too_large" || err.code === "controlled_dispenser"))
@@ -220,8 +228,8 @@ export async function submitStockTake(tx: AppDb, facilityId: string, id: string,
       throw err;
     }
   }
-  const [submitted] = await tx.update(stockTakes).set({ status: "submitted", submittedBy: actor.membershipId, submittedAt: new Date(), adjustmentId }).where(eq(stockTakes.id, take.id)).returning();
-  await recordAudit(tx, { facilityId, actorId: actor.userId, action: "stock_take.submitted", entityType: "stock_take", entityId: take.id, summary: `Submitted stock take ${take.number}: ${differences.length} difference${differences.length === 1 ? "" : "s"}`, detail: { adjustmentId, differences: differences.length } });
+  const [submitted] = await tx.update(stockTakes).set({ status: "submitted", submittedBy: actor.membershipId, submittedAt: new Date(), adjustmentId, witnessId: witness.witnessId }).where(eq(stockTakes.id, take.id)).returning();
+  await recordAudit(tx, { facilityId, actorId: actor.userId, action: "stock_take.submitted", entityType: "stock_take", entityId: take.id, summary: `Submitted stock take ${take.number}: ${differences.length} difference${differences.length === 1 ? "" : "s"}`, detail: { adjustmentId, differences: differences.length, ...(witness.witnessId ? { witnessId: witness.witnessId } : {}) } });
   return submitted;
 }
 

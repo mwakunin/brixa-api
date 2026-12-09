@@ -209,7 +209,7 @@ describe("dispensing a prescription", () => {
     const dispense = await created(await prepare(body, pharmacist));
     // Nor is it handed over by anyone else.
     expect(await refusal(await post(`/dispenses/${dispense.id}/hand-over`, pharmTech), 403)).toBe("controlled_dispenser");
-    expect((await post(`/dispenses/${dispense.id}/hand-over`, pharmacist)).status).toBe(200);
+    expect((await post(`/dispenses/${dispense.id}/hand-over`, pharmacist, { witnessId: pharmTech.actor.membershipId })).status).toBe(200);
   });
 
   it("is done by pharmacists and pharmacy technicians alone", async () => {
@@ -228,7 +228,7 @@ describe("dispensing a prescription", () => {
     const dispense = await created(await prepare({ orderId: rx.orderId, lines: [{ orderItemId: rx.medicines[0], stockItemId: paracetamol }] }));
 
     // Batch P1 expires in 300 days: handed over a year on, it has.
-    const late = await runAsFacility(h.facility.id, tx => handOver(tx, h.facility.id, dispense.id, { ...pharmacist.actor, roles: ["pharmacist"], licenceProfession: "pharmacy" }, new Date(Date.now() + 365 * 86_400_000)))
+    const late = await runAsFacility(h.facility.id, tx => handOver(tx, h.facility.id, dispense.id, {}, { ...pharmacist.actor, roles: ["pharmacist"], licenceProfession: "pharmacy" }, new Date(Date.now() + 365 * 86_400_000)))
       .then(() => null, (e: unknown) => e);
 
     expect(late).toMatchObject({ code: "batch_expired" });
@@ -244,7 +244,7 @@ describe("dispensing a prescription", () => {
       // The visit is held while the hand-over is asked for; when it is let go, batch P1 (300 days) has expired.
       await db.transaction(async (holder) => {
         await holder.execute(sql`SELECT id FROM encounters WHERE id = ${rx.encounterId} FOR UPDATE`);
-        handed = runAsFacility(h.facility.id, tx => handOver(tx, h.facility.id, dispense.id, actor)).then(() => null, (e: unknown) => e);
+        handed = runAsFacility(h.facility.id, tx => handOver(tx, h.facility.id, dispense.id, {}, actor)).then(() => null, (e: unknown) => e);
         expect(await waitForBlockedBackend(await backendPid(holder))).toBe(true);
         vi.useFakeTimers({ toFake: ["Date"] });
         vi.setSystemTime(Date.now() + 365 * 86_400_000);

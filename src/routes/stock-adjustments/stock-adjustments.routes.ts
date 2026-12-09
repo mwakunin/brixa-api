@@ -50,6 +50,8 @@ const RequestBodySchema = z.strictObject({
   kind: z.enum(KINDS),
   /** Needed for `other` alone (board 14). */
   reason: z.string().trim().min(3).max(200).regex(ONE_LINE, "One line").optional(),
+  /** Who saw it: another member, chosen from `GET /staff/names`. Needed when a controlled drug is taken off the shelf (gap 46). */
+  witnessId: z.uuid().optional(),
   lines: z.array(z.strictObject({
     batchId: z.uuid(),
     /** In base units: below zero off the shelf, above zero onto it. */
@@ -76,7 +78,7 @@ export const requestAdjustment = createRoute({
   method: "post",
   path: "/stock-adjustments",
   summary: "Ask for a stock adjustment",
-  description: "Naming batches and quantities; a reason for `other`, optional otherwise (board 14); `expired` only for batches past their date. Nothing moves until it is approved.",
+  description: "Naming batches and quantities; a reason for `other`, optional otherwise (board 14); `expired` only for batches past their date; a witness (`witnessId`) when a controlled drug is taken off the shelf (gap 46: `witness_needed`, `witness_is_actor`, `witness_not_found`). Nothing moves until it is approved.",
   middleware: [staff] as const,
   request: { headers: facilityHeaders, body: jsonContentRequired(RequestBodySchema, "The adjustment") },
   responses: {

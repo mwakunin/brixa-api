@@ -288,18 +288,23 @@ export const quote = createRoute({
   },
 });
 
+const HandOverBodySchema = z.strictObject({
+  /** Who saw it: another member, chosen from `GET /staff/names`. Needed when a line is of a controlled drug (gap 46). */
+  witnessId: z.uuid().optional(),
+});
+
 export const handOver = createRoute({
   tags,
   method: "post",
   path: "/dispenses/{id}/hand-over",
   summary: "Hand a prepared dispense over",
-  description: "Finishes each medicine it completes. A controlled drug is handed over by a pharmacist with a pharmacy licence. Never held up over money: `unpaid` says whether it is paid for.",
+  description: "Finishes each medicine it completes. A controlled drug is handed over by a pharmacist with a pharmacy licence, before a witness: another member, named in `witnessId` (`witness_needed`, `witness_is_actor`, `witness_not_found`). Never held up over money: `unpaid` says whether it is paid for.",
   middleware: [dispensers] as const,
-  request: { headers: facilityHeaders, params: IdParamsSchema },
+  request: { headers: facilityHeaders, params: IdParamsSchema, body: jsonContent(HandOverBodySchema, "Who witnessed it") },
   responses: {
     [HttpStatusCodes.OK]: jsonContent(DispenseSchema, "Handed over"),
     ...refusals,
-    [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(IdParamsSchema), "Not a dispense id"),
+    [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(HandOverBodySchema), "The witness is not an id"),
     ...clinicalResponses,
     ...forbidden,
   },
