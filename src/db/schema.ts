@@ -541,6 +541,7 @@ export const auditLog = pgTable("audit_log", {
     | "stock_take.submitted"
     | "stock_take.cancelled"
     | "opening_stock.loaded"
+    | "patients.imported"
   >().notNull().references(() => auditActions.action),
   /** What it happened to. Not a foreign key: the log outlives what it names. */
   entityType: text().notNull(),
@@ -925,8 +926,9 @@ export const patients = pgTable("patients", {
   sex: text().$type<"male" | "female" | "intersex">(),
   /** E.164 (rule 13). */
   phone: text(),
-  noPhoneReason: text().$type<"no_phone" | "unidentified">(),
-  noIdReason: text().$type<"none_held" | "not_carried" | "unidentified">(),
+  /** `not_recorded` only on a patient imported from the paper register's list, which kept none (gap 51). */
+  noPhoneReason: text().$type<"no_phone" | "unidentified" | "not_recorded">(),
+  noIdReason: text().$type<"none_held" | "not_carried" | "unidentified" | "not_recorded">(),
   /** Brought in unable to say who they are; names are placeholders until identified. */
   unidentified: boolean().default(false).notNull(),
   /**
@@ -966,6 +968,12 @@ export const patients = pgTable("patients", {
   registeredAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
   /** The membership that registered them. */
   registeredBy: uuid().notNull(),
+  /**
+   * Loaded from the paper register's patient list at go-live (gap 51), by the
+   * facility admin, rather than registered at the desk: its ID, and perhaps its
+   * phone, were never recorded, and its date of birth is worked out from an age.
+   */
+  importedAt: timestamp({ withTimezone: true }),
   updatedAt: updatedAt(),
 }, t => [
   unique("patients_facility_id_id_key").on(t.facilityId, t.id),
@@ -1013,8 +1021,12 @@ export const patients = pgTable("patients", {
   index("patients_family_name_index").on(t.facilityId, sql`lower(${t.familyName})`),
   index("patients_phone_index").on(t.facilityId, t.phone),
   oneOf("patients_sex_known", t.sex, ["male", "female", "intersex"]),
-  oneOf("patients_no_phone_reason_known", t.noPhoneReason, ["no_phone", "unidentified"]),
-  oneOf("patients_no_id_reason_known", t.noIdReason, ["none_held", "not_carried", "unidentified"]),
+  oneOf("patients_no_phone_reason_known", t.noPhoneReason, ["no_phone", "unidentified", "not_recorded"]),
+  oneOf("patients_no_id_reason_known", t.noIdReason, ["none_held", "not_carried", "unidentified", "not_recorded"]),
+  check(
+    "patients_not_recorded_imported",
+    sql`(${t.noPhoneReason} IS DISTINCT FROM 'not_recorded' AND ${t.noIdReason} IS DISTINCT FROM 'not_recorded') OR ${t.importedAt} IS NOT NULL`,
+  ),
   check("patients_names_present", sql`length(btrim(${t.givenName})) > 0 AND length(btrim(${t.familyName})) > 0`),
   check("patients_phone_e164", sql`${t.phone} IS NULL OR ${t.phone} ~ '^\\+[1-9][0-9]{7,14}$'`),
   // A phone, or the reason there is none: never neither, never both.

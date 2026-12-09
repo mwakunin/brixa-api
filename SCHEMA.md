@@ -132,7 +132,7 @@ export const patientIdentifiers = pgTable('patient_identifiers', {
 Decided 2026-11-04 with the product owner:
 
 - **Required at registration:** given and family names, sex, a date of birth or an estimated age, a phone number, and an identity document (`national_id`, `passport`, `birth_certificate`, `alien_id` or `refugee_id`; an SHA number alone does not count).
-  - A phone or a document may be missing only with a stated reason: `no_phone_reason` (`no_phone` | `unidentified`), `no_id_reason` (`none_held` | `not_carried` | `unidentified`). The database enforces "a phone or a reason, never neither, never both". Records with a reason are the follow-up list.
+  - A phone or a document may be missing only with a stated reason: `no_phone_reason` (`no_phone` | `unidentified`), `no_id_reason` (`none_held` | `not_carried` | `unidentified`). The database enforces "a phone or a reason, never neither, never both". Records with a reason are the follow-up list. A patient loaded from the paper register may also carry `not_recorded` for either (§5.4).
   - An **unidentified** emergency patient (`unidentified = true`) carries placeholder names and may have no sex recorded until identified. `unidentified` reasons are allowed only on such a patient, and identifying them requires the reasons to be replaced in the same edit.
 - **Sex** is `male` | `female` | `intersex`.
 - **An estimated age** is stored as the date of birth it implies (today's Kenyan date, that many years earlier), with `dob_is_estimated`.
@@ -180,6 +180,18 @@ Decided 2026-11-04 with the product owner:
   - **An unfinished visit never closes by itself:** a test or medicine is never lost from the lists, nor a debt from the cashier's.
   - **Until the patient comes back on a later day.** Opening their new visit, or checking in their booking, first closes the visit open from an earlier day, whatever is left in it, timed once the visit is locked, so nothing done in it meanwhile is backdated. Its tests stay on the lab's list, which keeps a visit's tests for a week after it ends, and what it owes stays on its bill. Its medicines not given leave the pharmacy's list, which serves open visits only (P4 slice 3a, "Open visits only"): the clinician prescribes again in the new visit. A visit open from today still refuses a second one (`already_open`).
 - **How each visit closed:** `encounters.closed_how` is `by_staff`, `finished` (nothing was pending), `left_unseen` or `auto_closed` (24 hours, or the patient's next visit). A CHECK ties it to the status, and `closed_by` is set exactly when staff closed it. Visits closed before it are backfilled from `closed_by` and the audit trail.
+
+### 5.4 As built (PR 3, gap 51): the patient list
+
+Decided 2026-12-07 (second walkthrough). Migration 0149; `src/lib/patient-import.ts`.
+
+- **The paper register's patients, loaded once before go-live** by the facility admin: `POST /patients/import/preview`, then `POST /patients/import`, each `{ csv }`. The real list is loaded on the live system only, never in development, a repository or a test.
+  - **The file:** `name,sex,age,seen_on,phone,op_number,residence`, at most 10,000 rows, read by the drug loader's parser. The name is split by word: the first is the given name, the last the family name, any between middle names. `sex` is M, F or I (or the word). `age` is whole years on `seen_on`, the day it was written down, and becomes an estimated date of birth that many years before it. `phone` is read as at the desk. `op_number` in the OP series' spelling (`op 12`, `OP-0012`) is stored as the series writes it (`OP0012`); any other is kept as written, uppercased, at most 30 characters; an empty one is issued at the load.
+  - **A problem refuses the whole file** (`has_problems`), listing every such row: fewer than two names, a sex, age or date not as above, a date after today, a phone that is not one, an OP number on two rows or already a patient's here, a row with the wrong number of fields. The preview shows each row as it would be stored, and the next OP number the desk will issue.
+  - **The same person twice is a warning**, not a problem: the same given and family names and sex, born within two years, or the same family name and phone. The desk marks them once seen (§5.3). Patients already in the system are not compared, which would be an audited read of each; the list is loaded into an empty one.
+- **Each row is a patient** with an estimated date of birth, `imported_at`, and `no_id_reason` `not_recorded`, as `no_phone_reason` when there is no phone. `not_recorded` is the list's alone: the desk's forms do not take it, and `patients_not_recorded_imported` refuses it on a patient not imported. The record says `importedAt`.
+- **The OP series goes on above the list.** The load holds the series' counter for update, so a registration at the desk waits for it, then takes the number after the highest in the series' spelling. One load runs at a time (an advisory lock). A number taken meanwhile refuses the load (`changed_meanwhile`).
+- Audited once, as `patients.imported`: how many, how many numbers were kept and issued, the next OP number, and how many rows were warned of; no names. No `patient.registered` entry is written for each.
 
 ---
 

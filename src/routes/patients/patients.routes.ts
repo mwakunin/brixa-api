@@ -37,6 +37,9 @@ const IDENTIFIER_TYPES = [
 const SexSchema = z.enum(["male", "female", "intersex"]);
 const NoPhoneReasonSchema = z.enum(["no_phone", "unidentified"]);
 const NoIdReasonSchema = z.enum(["none_held", "not_carried", "unidentified"]);
+/** As kept: `not_recorded` only on a patient imported from the paper register's list (gap 51), never given at the desk. */
+const StoredNoPhoneReasonSchema = z.enum([...NoPhoneReasonSchema.options, "not_recorded"]);
+const StoredNoIdReasonSchema = z.enum([...NoIdReasonSchema.options, "not_recorded"]);
 
 const PhoneSchema = z.string().trim().max(30).refine(v => normalizePhone(v) !== null, "Not a phone number we recognise");
 
@@ -197,14 +200,16 @@ const ContactRecordSchema = z.object({
 });
 
 const PatientRecordSchema = PatientSummarySchema.omit({ opNumber: true, idDocument: true }).extend({
-  noPhoneReason: NoPhoneReasonSchema.nullable(),
-  noIdReason: NoIdReasonSchema.nullable(),
+  noPhoneReason: StoredNoPhoneReasonSchema.nullable(),
+  noIdReason: StoredNoIdReasonSchema.nullable(),
   unidentified: z.boolean(),
   /** Whether they want SMS reminders of appointments; null until asked. */
   smsReminders: z.boolean().nullable(),
   /** The whole record locked by the facility admin: a staff member's, a relative's or a known person's. Its clinical records then open only by breaking the glass. */
   recordLock: z.enum(RECORD_LOCKS).nullable(),
   registeredAt: z.string(),
+  /** Loaded from the paper register's list at go-live, not registered at the desk: worth checking with the patient. */
+  importedAt: z.string().nullable(),
   numbers: z.array(z.object({ kind: z.enum(["outpatient", "inpatient"]), number: z.string(), issuedAt: z.string() })),
   identifiers: z.array(z.object({ type: z.enum(IDENTIFIER_TYPES), value: z.string(), addedAt: z.string() })),
   contacts: z.array(ContactRecordSchema),

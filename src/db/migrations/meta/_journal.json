@@ -1044,6 +1044,13 @@
       "when": 1796800008744,
       "tag": "0148_opening_stock",
       "breakpoints": true
+    },
+    {
+      "idx": 149,
+      "version": "7",
+      "when": 1796801484861,
+      "tag": "0149_patient_import",
+      "breakpoints": true
     }
   ]
 }
