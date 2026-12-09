@@ -985,11 +985,12 @@ Designed to the level of key rules. Detailed sketches come with their phase (`RO
 
 - **The file** is this system's CSV: `code,name,category,drug_code,base_unit,pack_size,unit_price`. It holds at most 5,000 rows and is sent as `{ csv }`, read by the drug loader's RFC 4180 parser.
   - `unit_price` is per base unit, in shillings with at most two decimals (`2.50` is 250 cents). Empty means not priced yet.
+  - **Every category since PR 3 (gap 50):** the price list is loaded from one spreadsheet, fees, tests and services with the medicines. A row that is not a drug or consumable leaves `drug_code`, `base_unit` and `pack_size` empty, becomes a billable item only, and its price is for one. A lab test or a clinic is then linked to its item by hand, as before.
   - A file it cannot read (the wrong header, no rows, too many, a broken quote) is refused as `unreadable`.
 - **`POST /stock-items/import/preview`** writes nothing. It returns each row's action (`create`, `add_stock_item` or `unchanged`), the price it would request, and every problem.
   - A drug row with no `drug_code` lists up to three catalogue drugs found by the first word of its name, in their generic names alone: a name that starts with its form (`Injection Lidocaine 2%`) suggests no drug by the form. Suggestions are given for the first 200 such rows, since each one is a search.
 - **`POST /stock-items/import`** imports the whole file or none of it. Any row with a problem refuses the file (`has_problems`), listing every such row.
-  - Each row becomes a billable item (unless its code is already one) and that item's stock item.
+  - Each row becomes a billable item (unless its code is already one) and, for a drug or consumable, that item's stock item.
   - The prices go into one price change, effective from today or a later `effectiveFrom`, for a second person to approve (rule 24).
   - One `stock_items.imported` audit entry names the codes created, beside the price change's own entry.
 - **Running a file again changes nothing:**

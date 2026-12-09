@@ -6,6 +6,7 @@ import { billableItems, controlledDrugRegister, drugCatalogue, facilityControlle
 
 import type { DrugMatch } from "./drug-catalogue";
 import type { PatientActor } from "./patients";
+import type { ItemCategory } from "./prices";
 
 import { recordAudit } from "./audit";
 import { businessDate } from "./dates";
@@ -16,14 +17,15 @@ import { cashPriceList, listBillableItems, PriceError, requestPriceChange } from
 import { ONE_LINE } from "./validation";
 
 /**
- * A facility's drug and consumable list, loaded from a CSV (SPEC.md §7.4,
- * P4 slice 1c, decided 2026-11-15), so a hospital is not set up by hand.
+ * A facility's item and price list, loaded from a CSV (SPEC.md §7.4, P4
+ * slice 1c, decided 2026-11-15; every category since gap 50), so a hospital
+ * is not set up by hand.
  *
  * Previewed first, writing nothing; imported whole or not at all. Each row
- * becomes a billable item and its stock item, and the file's prices one
- * price change for a second person to approve (rule 24). Running a file
- * again changes nothing; a row that disagrees with what is set up is
- * refused, never applied.
+ * becomes a billable item, a drug or consumable its stock item too, and the
+ * file's prices one price change for a second person to approve (rule 24).
+ * Running a file again changes nothing; a row that disagrees with what is
+ * set up is refused, never applied.
  */
 
 export const IMPORT_HEADER = ["code", "name", "category", "drug_code", "base_unit", "pack_size", "unit_price"] as const;
@@ -37,6 +39,9 @@ const ITEM_CODE_SHAPE = /^[A-Z0-9][A-Z0-9./-]{0,23}$/;
 /** Shillings, at most two decimals, below KES 10 million a unit. */
 const PRICE_SHAPE = /^\d{1,7}(?:\.\d{1,2})?$/;
 const MAX_PACK_SIZE = 1_000_000;
+const CATEGORIES = ["consultation", "bed_day", "lab", "imaging", "procedure", "drug", "consumable", "service", "other"] as const satisfies readonly ItemCategory[];
+/** The categories kept in stock: a row of one becomes a stock item too. */
+const STOCKED = new Set<string>(["drug", "consumable"]);
 
 export class ItemImportError extends Error {
   constructor(readonly code: "unreadable" | "has_problems" | "changed_meanwhile", message: string, readonly rows?: PlannedRow[], options?: ErrorOptions) {
@@ -100,16 +105,22 @@ function parseRow(fields: string[], row: number): ParsedRow {
     problem("code: letters, digits and . / - only, up to 24");
   if (name.length < 2 || name.length > 120 || !ONE_LINE.test(name))
     problem("name: 2 to 120 characters on one line");
-  if (category !== "drug" && category !== "consumable")
-    problem("category: drug or consumable");
+  if (!(CATEGORIES as readonly string[]).includes(category))
+    problem(`category: one of ${CATEGORIES.join(", ")}`);
   if (category === "consumable" && parsed.drugCode)
     problem("drug_code: a consumable names no catalogue drug");
-  if (parsed.drugCode && !DRUG_CODE_SHAPE.test(parsed.drugCode))
-    problem("drug_code: not a catalogue code");
-  if (baseUnit.length < 1 || baseUnit.length > 20 || !ONE_LINE.test(baseUnit))
-    problem("base_unit: 1 to 20 characters, e.g. tablet, mL, vial, pair");
-  if (parsed.packSize === null || parsed.packSize < 1 || parsed.packSize > MAX_PACK_SIZE)
-    problem(`pack_size: a whole number from 1 to ${MAX_PACK_SIZE.toLocaleString("en")}`);
+  if (STOCKED.has(category)) {
+    if (parsed.drugCode && !DRUG_CODE_SHAPE.test(parsed.drugCode))
+      problem("drug_code: not a catalogue code");
+    if (baseUnit.length < 1 || baseUnit.length > 20 || !ONE_LINE.test(baseUnit))
+      problem("base_unit: 1 to 20 characters, e.g. tablet, mL, vial, pair");
+    if (parsed.packSize === null || parsed.packSize < 1 || parsed.packSize > MAX_PACK_SIZE)
+      problem(`pack_size: a whole number from 1 to ${MAX_PACK_SIZE.toLocaleString("en")}`);
+  }
+  // A service, test, fee or bed day is billed, never stocked: its price is for one.
+  else if (parsed.drugCode || baseUnit !== "" || packSize !== "") {
+    problem("drug_code, base_unit and pack_size: only a drug or consumable has them; leave them empty");
+  }
   if (price !== "" && parsed.priceCents === null)
     problem("unit_price: shillings, at most two decimals (2.50), or empty for none yet");
   return parsed;
@@ -259,13 +270,14 @@ function planRow(r: ParsedRow, snapshot: Snapshot): PlannedRow {
   if (counted && counted.unit !== r.baseUnit)
     problems.push(counted.row === null ? `base_unit: ${r.drugCode} is kept on the controlled-drug register, and already counted in ${counted.unit} by another item` : `base_unit: ${r.drugCode} is kept on the controlled-drug register, and counted in ${counted.unit} on row ${counted.row}`);
 
+  const stocked = STOCKED.has(r.category);
   const priceDiffers = r.priceCents !== null && r.priceCents !== (item?.cashPriceCents ?? null)
     && !(item && snapshot.pending.has(`${item.id}:${r.priceCents}`));
   return {
     row: r.row,
     code: r.code,
     name: item?.name ?? r.name,
-    action: problems.length > 0 ? null : !item ? "create" : !stock ? "add_stock_item" : "unchanged",
+    action: problems.length > 0 ? null : !item ? "create" : stocked && !stock ? "add_stock_item" : "unchanged",
     requestedPriceCents: problems.length === 0 && priceDiffers ? r.priceCents : null,
     problems,
     suggestions: [],
@@ -327,13 +339,13 @@ export interface ImportResult {
 /** Writes the new items and stock items; answers each code's billable item id. */
 async function writeItems(tx: AppDb, facilityId: string, rows: { planned: PlannedRow; parsed: ParsedRow }[]): Promise<Map<string, string>> {
   const toCreate = rows.filter(r => r.planned.action === "create");
-  const toStock = rows.filter(r => r.planned.action === "create" || r.planned.action === "add_stock_item");
+  const toStock = rows.filter(r => STOCKED.has(r.parsed.category) && (r.planned.action === "create" || r.planned.action === "add_stock_item"));
   const codes = new Set(rows.map(r => r.planned.code));
   const idOf = new Map((await listBillableItems(tx)).filter(i => codes.has(i.code)).map(i => [i.code, i.id]));
   try {
     if (toCreate.length > 0) {
       const inserted = await tx.insert(billableItems)
-        .values(toCreate.map(({ planned, parsed }) => ({ facilityId, code: planned.code, name: planned.name, category: parsed.category as "drug" | "consumable" })))
+        .values(toCreate.map(({ planned, parsed }) => ({ facilityId, code: planned.code, name: planned.name, category: parsed.category as ItemCategory })))
         .returning({ id: billableItems.id, code: billableItems.code });
       for (const i of inserted)
         idOf.set(i.code, i.id);
@@ -380,7 +392,7 @@ export async function importItems(tx: AppDb, facilityId: string, csv: string, ac
       }, actor);
 
   const created = plan.filter(p => p.action === "create").map(p => p.code);
-  const stocked = plan.filter(p => p.action === "create" || p.action === "add_stock_item").map(p => p.code);
+  const stocked = rows.filter(r => STOCKED.has(r.parsed.category) && (r.planned.action === "create" || r.planned.action === "add_stock_item")).map(r => r.planned.code);
   await recordAudit(tx, {
     facilityId,
     actorId: actor.userId,
@@ -389,5 +401,5 @@ export async function importItems(tx: AppDb, facilityId: string, csv: string, ac
     summary: `Imported ${plan.length} items: ${created.length} new, ${stocked.length} stock items set up`,
     detail: { rows: plan.length, created, stockItemsAdded: stocked, priceChangeId: change?.id ?? null },
   });
-  return { created: created.length, stockItemsAdded: stocked.length, unchanged: plan.length - stocked.length, priceChangeId: change?.id ?? null };
+  return { created: created.length, stockItemsAdded: stocked.length, unchanged: plan.filter(p => p.action === "unchanged").length, priceChangeId: change?.id ?? null };
 }

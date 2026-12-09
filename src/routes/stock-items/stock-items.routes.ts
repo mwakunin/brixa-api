@@ -145,7 +145,7 @@ const PlannedRowSchema = z.object({
   row: z.number(),
   code: z.string(),
   name: z.string(),
-  /** A new item and stock item, a stock item on an item already there, or nothing; null while it has problems. */
+  /** A new item (and its stock item, for a drug or consumable), a stock item on an item already there, or nothing; null while it has problems. */
   action: z.enum(["create", "add_stock_item", "unchanged"]).nullable(),
   /** The cash price per base unit it would request, when that differs from today's. */
   requestedPriceCents: z.number().nullable(),
@@ -186,7 +186,8 @@ export const importItems = createRoute({
   summary: "Import an item list",
   description:
     "Whole or not at all: one row with a problem refuses the file, listing every such row. Each row "
-    + "becomes a billable item and its stock item; a code already set up is matched, never duplicated. "
+    + "becomes a billable item, of any category; a drug or consumable its stock item too, while any other "
+    + "leaves `drug_code`, `base_unit` and `pack_size` empty and is priced for one. A code already set up is matched, never duplicated. "
     + "The prices go into one price change for the finance manager to approve. Running a file again changes nothing.",
   middleware: [adminOnly] as const,
   request: { headers: facilityHeaders, body: jsonContentRequired(ImportBodySchema, "The file") },
