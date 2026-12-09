@@ -516,6 +516,18 @@ The cross-row invariants live in `lib/billing.ts` and `lib/allocations.ts`, the 
 
 "Live" means the row is not reversed **and** neither is the payment behind it. That is derived from the `reversed_at` columns, never copied, exactly as in school-saas.
 
+### 7.7 The takings (as built, PR 4, gap 34)
+
+The day-one report of the second staff walkthrough (board 23, decided with the owner 2026-12-09): the cashier's takings for a day, by way of paying, with refunds and waivers, and each shift's cash expected against its cash counted. `GET /reports/takings?from=&to=` (`src/lib/takings.ts`) works it out when read, from what each desk recorded; nothing is stored (rule 4), and it is not a numbered document, since it is worked out again at each read. The screen prints it.
+
+- **Days:** Kenyan days, midnight to midnight (rule 26). `from` is today when left out, `to` is `from`; at most 31 days. Each record counts on one day: a payment the day it was received (an M-Pesa payment carries Safaricom's time for the transaction, whenever it was placed), a refund the day it was paid out, an adjustment the day it was approved.
+- **By way of paying:** the payments received in the range and standing, every method listed (M-Pesa paybill, M-Pesa prompt, cash, card, bank), with their count and amount, and all of them. **Given back** is the refunds paid out in the range and standing, in all and by how they were paid out. **Net** is taken less given back.
+- **The live view:** a payment reversed as recorded in error is not money taken, whenever it was reversed, as a shift's expected cash already treats it; so is a refund payout reversed. A past day's figures therefore change when one of its payments is reversed later, and **reversed** says how many and how much: the payments received in the range and reversed since, in none of the other figures.
+- **Let go:** waivers, credit notes and write-offs approved in the range and standing, each with its count and amount. They are not money taken, so no other figure counts them.
+- **Shifts:** every shift open at any moment of the range (opened before it ended, and not closed before it began), oldest first, each with its whole figures (`shiftSummary`): its drawer is counted once, at its close, so a shift is never split by day. One that runs past midnight shows on both days, and its cash then differs from either day's cash row.
+- **Who:** the finance manager, the facility admin and the auditor, who review shifts. Each read writes `report.takings_viewed` with the range. It names no patient.
+- **Indexes** (migration 0151): payments by facility and time received, refunds paid out by time paid, adjustments approved by time decided, shifts by time opened.
+
 ---
 
 ## 8. Clinical, inpatient, lab and stores

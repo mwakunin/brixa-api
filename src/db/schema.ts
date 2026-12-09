@@ -449,6 +449,7 @@ export const auditLog = pgTable("audit_log", {
     | "queue.viewed"
     | "charge.captured"
     | "billing.due_listed"
+    | "report.takings_viewed"
     | "observation.recorded"
     | "observation.entered_in_error"
     | "allergy.recorded"
@@ -3662,6 +3663,8 @@ export const invoiceAdjustments = pgTable("invoice_adjustments", {
   foreignKey({ name: "invoice_adjustments_decided_by_fk", columns: [t.facilityId, t.decidedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
   index("invoice_adjustments_invoice_index").on(t.invoiceId),
   index("invoice_adjustments_pending_index").on(t.facilityId).where(sql`${t.status} = 'pending'`),
+  // The takings: what was approved on a day (lib/takings.ts).
+  index("invoice_adjustments_approved_index").on(t.facilityId, t.decidedAt).where(sql`${t.status} = 'approved'`),
   oneOf("invoice_adjustments_kind_known", t.kind, ["credit_note", "waiver", "write_off"]),
   oneOf("invoice_adjustments_status_known", t.status, ["pending", "approved", "rejected", "withdrawn"]),
   check("invoice_adjustments_amount_whole_shillings", sql`${t.amountCents} > 0 AND ${t.amountCents} % 100 = 0`),
@@ -3789,6 +3792,8 @@ export const cashierShifts = pgTable("cashier_shifts", {
   unique("cashier_shifts_facility_id_id_cashier_id_key").on(t.facilityId, t.id, t.cashierId),
   foreignKey({ name: "cashier_shifts_cashier_fk", columns: [t.facilityId, t.cashierId], foreignColumns: [memberships.facilityId, memberships.id] }),
   uniqueIndex("cashier_shifts_one_open").on(t.facilityId, t.cashierId).where(sql`${t.closedAt} IS NULL`),
+  // The takings: the shifts open on a day (lib/takings.ts).
+  index("cashier_shifts_opened_index").on(t.facilityId, t.openedAt),
   check("cashier_shifts_float_whole_shillings", sql`${t.openingFloatCents} >= 0 AND ${t.openingFloatCents} % 100 = 0`),
   check(
     "cashier_shifts_closing",
@@ -4033,6 +4038,8 @@ export const payments = pgTable("payments", {
   index("payments_account_index").on(t.accountId),
   index("payments_shift_index").on(t.cashierShiftId),
   index("payments_encounter_index").on(t.encounterId),
+  // The takings, and finding a payment by its day (lib/takings.ts, lib/payments.ts).
+  index("payments_received_index").on(t.facilityId, t.receivedAt),
   oneOf("payments_method_known", t.method, ["cash", "card", "bank", "mpesa_c2b", "mpesa_stk"]),
   check("payments_amount_whole_shillings", sql`${t.amountCents} > 0 AND ${t.amountCents} % 100 = 0`),
   check(
@@ -4148,6 +4155,8 @@ export const refunds = pgTable("refunds", {
   foreignKey({ name: "refunds_reversed_by_fk", columns: [t.facilityId, t.reversedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
   index("refunds_payment_index").on(t.paymentId),
   index("refunds_shift_index").on(t.cashierShiftId),
+  // The takings: what was paid out on a day (lib/takings.ts).
+  index("refunds_paid_index").on(t.facilityId, t.paidAt).where(sql`${t.paidAt} IS NOT NULL`),
   oneOf("refunds_status_known", t.status, ["pending", "approved", "rejected", "withdrawn"]),
   oneOf("refunds_method_known", t.method, ["cash", "card", "bank", "mpesa"]),
   check("refunds_amount_whole_shillings", sql`${t.amountCents} > 0 AND ${t.amountCents} % 100 = 0`),
