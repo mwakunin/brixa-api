@@ -7,7 +7,7 @@ import { MAX_LINE_QUANTITY, RECEIVERS, STOCK_READERS } from "@/lib/goods-receive
 import { MAX_OPENING_ROWS, OPENING_HEADER } from "@/lib/opening-stock";
 import { ONE_LINE } from "@/lib/validation";
 import { requireMembershipRole } from "@/middlewares/auth";
-import { facilityHeaders, tenantResponses } from "@/routes/facility/facility.routes";
+import { facilityHeaders, KeyReusedSchema, tenantResponses } from "@/routes/facility/facility.routes";
 
 /**
  * Deliveries into the stores: received by storekeepers, pharmacists and
@@ -218,7 +218,7 @@ export const previewOpeningStock = createRoute({
       /** Of the rows whose value is known. */
       totalCostCents: z.number(),
     }), "Row by row"),
-    [HttpStatusCodes.CONFLICT]: jsonContent(OpeningRefusalSchema, "Not a file this reads, or a store whose opening stock cannot be loaded"),
+    [HttpStatusCodes.CONFLICT]: jsonContent(z.union([OpeningRefusalSchema, KeyReusedSchema]), "Not a file this reads, a store whose opening stock cannot be loaded, or an Idempotency-Key already used for another request"),
     [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(OpeningBodySchema), "No file"),
     ...tenantResponses,
   },
@@ -240,7 +240,7 @@ export const loadOpeningStock = createRoute({
       /** Lines loaded though expired, or expiring within 90 days. */
       warnings: z.array(z.object({ line: z.number(), code: z.enum(["expired", "expires_soon"]), expiresOn: z.string() })),
     }), "Loaded"),
-    [HttpStatusCodes.CONFLICT]: jsonContent(OpeningRefusalSchema, "Not loaded"),
+    [HttpStatusCodes.CONFLICT]: jsonContent(z.union([OpeningRefusalSchema, KeyReusedSchema]), "Not loaded, or an Idempotency-Key already used for another request"),
     [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(OpeningBodySchema), "No file"),
     ...tenantResponses,
   },
