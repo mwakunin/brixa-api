@@ -1037,6 +1037,13 @@
       "when": 1796798672846,
       "tag": "0147_disposal_form",
       "breakpoints": true
+    },
+    {
+      "idx": 148,
+      "version": "7",
+      "when": 1796800008744,
+      "tag": "0148_opening_stock",
+      "breakpoints": true
     }
   ]
 }

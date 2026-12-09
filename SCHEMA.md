@@ -968,7 +968,18 @@ Designed to the level of key rules. Detailed sketches come with their phase (`RO
   - they, the facility admin, the finance manager and the auditor read notes and stock (`STOCK_READERS`);
   - no licence is asked, and nothing here is patient data, so reads are not audited;
   - `goods.received` and `stock_batch.reversed` are audited.
-- **Not yet:** opening balances (P6); transfers (2); dispensing (3a); adjustments and write-offs (3b).
+- **Not yet:** opening balances (P6; built in PR 3, below); transfers (2); dispensing (3a); adjustments and write-offs (3b).
+
+**As built (PR 3, gap 33): opening stock.** Decided 2026-12-08 (second walkthrough, board 15). Migration 0148; `src/lib/opening-stock.ts`.
+
+- **What each store held when the system began**, counted onto a sheet just before go-live and loaded once by the facility admin: `POST /stores/{id}/opening-stock/preview`, then `POST /stores/{id}/opening-stock`, each `{ csv }`.
+  - **The file:** `code,batch_number,expires_on,quantity,unit_cost`, at most 5,000 rows, read by the drug loader's parser. `code` is an item's code, as on the item list (imported first); `quantity` is in its base unit; `unit_cost` is shillings a base unit to four decimals (`11.6667`), `0` for donated stock. A row's value is its quantity at that cost, rounded to the cent once.
+  - **A problem refuses the whole file**, listing every such row: a code that is not a stock item here, or retired; a drug with no batch or expiry; a date not written `2027-03-31`; a quantity or cost not as above, or a value above KES 20 million; the same item and batch on two rows; a row with the wrong number of fields. The preview shows each row with its item's name, base unit and value, and the total.
+  - **Expired stock is loaded as counted**, flagged `expired`, so the stock alerts list it to write off; within 90 days of expiry it is flagged `expires_soon`.
+- **It is one goods-received note of kind `opening`** (`goods_received.kind`, `delivery` otherwise), numbered from the `GRN-` series, received today by the admin, with no supplier and no checker (`goods_received_opening`; `goods_received_checked` allows it). Each row is its own batch at its own cost, on the shelf by an `opening_balance` movement (`stock_movements_shape`; one per batch, with receipts, `stock_movements_one_receipt`). A controlled drug's register page opens with an `opening_balance` line.
+- **Once per store, before anything has moved there:** refused `already_opened` (and `goods_received_one_opening`) or `store_has_stock`. The load holds the store row for update, so a first delivery, transfer or dispense still going in commits first and is seen, and the next waits.
+- **A wrong row is corrected with an adjustment**, approved by a second person; it is never reversed (`opening_stock` on `POST /stock-batches/{id}/reverse`).
+- Notes gain `kind`, and `supplier` is null on opening stock. Audited `opening_stock.loaded`, with the note's number, lines, value and how many expired.
 
 **As built (P4, slice 1c): the item import.** Decided 2026-11-15 (`ROADMAP.md` P4, slice 1c). `src/lib/item-import.ts`; no table of its own.
 
@@ -988,7 +999,7 @@ Designed to the level of key rules. Detailed sketches come with their phase (`RO
   - an existing item keeps its name;
   - a row that disagrees with what's set up (another category, drug, base unit or pack size, or a retired item) is a problem, never applied.
 - **Who:** the facility admin only, since an import creates billable items as well as stock items.
-- **Not yet:** reorder levels and opening stock (set per store; P6's cutover); matching drugs by anything cleverer than a name's first word.
+- **Not yet:** reorder levels (set per store; P6's cutover); matching drugs by anything cleverer than a name's first word.
 
 **As built (P4, slice 2): transfers.** Decided 2026-11-15 (`ROADMAP.md` P4, slice 2). `stock_transfers` (built as `stock_transfers`, with `stock_transfer_items` for what a request asks and `stock_transfer_batches` for what each batch sent and received). Numbered from a yearly `TRF-` series, registered at onboarding and backfilled by migration 0081.
 
@@ -1107,7 +1118,7 @@ Designed to the level of key rules. Detailed sketches come with their phase (`RO
 - **The daily reconciliation** (`src/lib/reconciliation.ts`) gains `controlled_register`: each page's last balance against the ledger's sum for that drug and store, drift naming the last line's id. A scheduled drug held in a store with no page there is drift too, named by the drug's first stock item in that store. This is P4's exit check.
 - **`GET /controlled-register?drugCode=&storeId=&from=&to=&offset=`** is read by pharmacists, the facility admin and the auditor. It shows 500 lines at a time, oldest first, with the balance before the first line shown: that line's balance less its quantity, by entry order. It is audited (`controlled_register.viewed`) with the patients' ids, and a drug or store that isn't there answers 404.
   - **On a medicine marked sensitive** (slice 3c), a line's patient shows to pharmacists, to a member given its category, and through the reader's break-glass grant on that patient (rule 27). Anyone else sees the line with `patient: null` and `patientHidden: true`. The audit entry lists only the patients shown, with how many were hidden and the grants used, and a grant used alerts the dispenser as other reads through it do.
-- **Not yet:** opening entries at P6's cutover; the printed register (P6 reports); PPB's answer on what it must hold.
+- **Not yet:** the printed register (P6 reports); PPB's answer on what it must hold.
 
 **As built (PR 3, gap 46): witnesses, and the register as the paper one reads.** Decided 2026-12-08 (board 20). Migration 0145; `witnessFor` in `src/lib/controlled.ts`.
 

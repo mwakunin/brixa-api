@@ -16,7 +16,7 @@ const readers = requireMembershipRole(...REGISTER_READERS);
 const pharmacists = requireClinicalRole("pharmacist");
 
 const PersonSchema = z.object({ name: z.string(), licence: z.string().nullable() }).nullable();
-const KINDS = ["brought_forward", "receipt", "receipt_reversed", "transfer_out", "transfer_in", "dispense", "dispense_cancelled", "dispense_returned", "adjustment", "count"] as const;
+const KINDS = ["brought_forward", "receipt", "receipt_reversed", "opening_balance", "transfer_out", "transfer_in", "dispense", "dispense_cancelled", "dispense_returned", "adjustment", "count"] as const;
 
 const PageSchema = z.object({
   drug: z.object({ code: z.string(), genericName: z.string(), strength: z.string(), form: z.string(), controlledSchedule: z.string().nullable() }),

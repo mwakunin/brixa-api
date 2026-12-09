@@ -540,6 +540,7 @@ export const auditLog = pgTable("audit_log", {
     | "stock_take.counted"
     | "stock_take.submitted"
     | "stock_take.cancelled"
+    | "opening_stock.loaded"
   >().notNull().references(() => auditActions.action),
   /** What it happened to. Not a foreign key: the log outlives what it names. */
   entityType: text().notNull(),
@@ -2767,8 +2768,13 @@ export const goodsReceived = pgTable("goods_received", {
   /** `GRN-2026-000123`. */
   number: text().notNull(),
   storeId: uuid().notNull(),
-  /** As text in v1, since supplier payables come later; the donor, for donated stock. */
-  supplier: text().notNull(),
+  /**
+   * A delivery, or the stock a store held when the system began (gap 33): one
+   * per store, loaded from a counted sheet before anything moved there.
+   */
+  kind: text().$type<"delivery" | "opening">().notNull().default("delivery"),
+  /** As text in v1, since supplier payables come later; the donor, for donated stock. None for opening stock. */
+  supplier: text(),
   /** The supplier's delivery note or invoice number. */
   supplierReference: text(),
   /** The Kenyan day it arrived, which may be before the day it was entered. */
@@ -2792,7 +2798,14 @@ export const goodsReceived = pgTable("goods_received", {
     sql`length(btrim(${t.supplier})) > 0 AND (${t.supplierReference} IS NULL OR length(btrim(${t.supplierReference})) > 0)`,
   ),
   // NOT VALID in its migration: notes from before it was asked name no checker.
-  check("goods_received_checked", sql`${t.checkedBy} IS NOT NULL AND ${t.checkedBy} <> ${t.receivedBy}`),
+  check("goods_received_checked", sql`${t.kind} = 'opening' OR (${t.checkedBy} IS NOT NULL AND ${t.checkedBy} <> ${t.receivedBy})`),
+  oneOf("goods_received_kind_known", t.kind, ["delivery", "opening"]),
+  // Opening stock was counted, not delivered: no supplier, and loaded by the facility admin alone.
+  check(
+    "goods_received_opening",
+    sql`CASE WHEN ${t.kind} = 'opening' THEN ${t.supplier} IS NULL AND ${t.supplierReference} IS NULL AND ${t.checkedBy} IS NULL ELSE ${t.supplier} IS NOT NULL END`,
+  ),
+  uniqueIndex("goods_received_one_opening").on(t.facilityId, t.storeId).where(sql`${t.kind} = 'opening'`),
 ]);
 
 /**
@@ -3185,9 +3198,9 @@ export const stockMovements = pgTable("stock_movements", {
   facilityId: uuid().notNull().references(() => facilities.id),
   storeId: uuid().notNull(),
   batchId: uuid().notNull(),
-  kind: text().$type<"receipt" | "receipt_reversed" | "transfer_out" | "transfer_in" | "dispense" | "dispense_cancelled" | "dispense_returned" | "adjustment">().notNull(),
+  kind: text().$type<"receipt" | "receipt_reversed" | "opening_balance" | "transfer_out" | "transfer_in" | "dispense" | "dispense_cancelled" | "dispense_returned" | "adjustment">().notNull(),
   quantity: integer().notNull(),
-  /** The note a receipt, or its reversal, belongs to. */
+  /** The note a receipt, its reversal or an opening balance belongs to. */
   goodsReceivedId: uuid(),
   /** The transfer a batch left one store by, and entered another by (slice 2). */
   transferId: uuid(),
@@ -3210,8 +3223,8 @@ export const stockMovements = pgTable("stock_movements", {
   foreignKey({ name: "stock_movements_recorded_by_fk", columns: [t.facilityId, t.recordedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
   index("stock_movements_store_batch_index").on(t.facilityId, t.storeId, t.batchId),
   index("stock_movements_batch_index").on(t.facilityId, t.batchId),
-  // A batch is received once, and its receipt reversed at most once.
-  uniqueIndex("stock_movements_one_receipt").on(t.batchId).where(sql`${t.kind} = 'receipt'`),
+  // A batch is received, or opened with, once, and its receipt reversed at most once.
+  uniqueIndex("stock_movements_one_receipt").on(t.batchId).where(sql`${t.kind} IN ('receipt', 'opening_balance')`),
   uniqueIndex("stock_movements_one_receipt_reversal").on(t.batchId).where(sql`${t.kind} = 'receipt_reversed'`),
   // A batch leaves by a transfer once, and arrives by it once.
   uniqueIndex("stock_movements_one_transfer_out").on(t.transferId, t.batchId).where(sql`${t.kind} = 'transfer_out'`),
@@ -3222,7 +3235,7 @@ export const stockMovements = pgTable("stock_movements", {
   index("stock_movements_dispense_line_index").on(t.facilityId, t.dispenseLineId),
   // An adjustment's line moves its batch once.
   uniqueIndex("stock_movements_one_adjustment").on(t.stockAdjustmentLineId).where(sql`${t.kind} = 'adjustment'`),
-  oneOf("stock_movements_kind_known", t.kind, ["receipt", "receipt_reversed", "transfer_out", "transfer_in", "dispense", "dispense_cancelled", "dispense_returned", "adjustment"]),
+  oneOf("stock_movements_kind_known", t.kind, ["receipt", "receipt_reversed", "opening_balance", "transfer_out", "transfer_in", "dispense", "dispense_cancelled", "dispense_returned", "adjustment"]),
   // Each kind's sign, its one source, and a reason only where one is asked for.
   check(
     "stock_movements_shape",
@@ -3230,6 +3243,7 @@ export const stockMovements = pgTable("stock_movements", {
       AND ((${t.kind} = 'receipt' AND ${t.quantity} > 0 AND ${t.goodsReceivedId} IS NOT NULL AND ${t.reason} IS NULL)
         OR (${t.kind} = 'receipt_reversed' AND ${t.quantity} < 0 AND ${t.goodsReceivedId} IS NOT NULL
             AND ${t.reason} IS NOT NULL AND length(btrim(${t.reason})) > 0)
+        OR (${t.kind} = 'opening_balance' AND ${t.quantity} > 0 AND ${t.goodsReceivedId} IS NOT NULL AND ${t.reason} IS NULL)
         OR (${t.kind} = 'transfer_out' AND ${t.quantity} < 0 AND ${t.transferId} IS NOT NULL AND ${t.reason} IS NULL)
         OR (${t.kind} = 'transfer_in' AND ${t.quantity} > 0 AND ${t.transferId} IS NOT NULL AND ${t.reason} IS NULL)
         OR (${t.kind} = 'dispense' AND ${t.quantity} < 0 AND ${t.dispenseLineId} IS NOT NULL AND ${t.reason} IS NULL)
@@ -3259,7 +3273,7 @@ export const controlledDrugRegister = pgTable("controlled_drug_register", {
   /** The movement it records; none for the stock brought forward when a drug's first line is written, or a count. */
   movementId: uuid(),
   batchId: uuid(),
-  kind: text().$type<"brought_forward" | "receipt" | "receipt_reversed" | "transfer_out" | "transfer_in" | "dispense" | "dispense_cancelled" | "dispense_returned" | "adjustment" | "count">().notNull(),
+  kind: text().$type<"brought_forward" | "receipt" | "receipt_reversed" | "opening_balance" | "transfer_out" | "transfer_in" | "dispense" | "dispense_cancelled" | "dispense_returned" | "adjustment" | "count">().notNull(),
   /** A count's: the stock take, what was counted of the drug in the store, and what the ledger held as it was counted (gap 46). */
   stockTakeId: uuid(),
   counted: integer(),
@@ -3289,7 +3303,7 @@ export const controlledDrugRegister = pgTable("controlled_drug_register", {
   index("controlled_drug_register_page_index").on(t.facilityId, t.storeId, t.drugCode, t.entry),
   // A count once per drug and store.
   uniqueIndex("controlled_drug_register_one_count").on(t.stockTakeId, t.drugCode).where(sql`${t.kind} = 'count'`),
-  oneOf("controlled_drug_register_kind_known", t.kind, ["brought_forward", "receipt", "receipt_reversed", "transfer_out", "transfer_in", "dispense", "dispense_cancelled", "dispense_returned", "adjustment", "count"]),
+  oneOf("controlled_drug_register_kind_known", t.kind, ["brought_forward", "receipt", "receipt_reversed", "opening_balance", "transfer_out", "transfer_in", "dispense", "dispense_cancelled", "dispense_returned", "adjustment", "count"]),
   check("controlled_drug_register_balance_nonnegative", sql`${t.balance} >= 0`),
   check("controlled_drug_register_source", sql`(${t.kind} IN ('brought_forward', 'count')) = (${t.movementId} IS NULL)`),
   check(

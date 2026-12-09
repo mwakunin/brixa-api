@@ -12,5 +12,7 @@ router.openapi(routes.receiveGoods, handlers.receiveGoods);
 router.openapi(routes.listNotes, handlers.listNotes);
 router.openapi(routes.getNote, handlers.getNote);
 router.openapi(routes.reverseBatch, handlers.reverseBatch);
+router.openapi(routes.previewOpeningStock, handlers.previewOpeningStock);
+router.openapi(routes.loadOpeningStock, handlers.loadOpeningStock);
 
 export default router;

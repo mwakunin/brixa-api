@@ -51,7 +51,8 @@ export type GoodsReceivedErrorCode
     | "already_reversed"
     | "batch_moved"
     | "checker_not_found"
-    | "checker_is_receiver";
+    | "checker_is_receiver"
+    | "opening_stock";
 
 export class GoodsReceivedError extends Error {
   constructor(readonly code: GoodsReceivedErrorCode, readonly line?: number) {
@@ -71,6 +72,7 @@ export class GoodsReceivedError extends Error {
       batch_moved: "Some of this batch has moved since it was received; correct it with an adjustment instead",
       checker_not_found: "Whoever checked the delivery is not a member of staff here",
       checker_is_receiver: "Someone other than whoever received the delivery checks it",
+      opening_stock: "Opening stock is not reversed; correct it with an adjustment",
     }[code]}`);
     this.name = "GoodsReceivedError";
   }
@@ -225,13 +227,16 @@ export async function reverseBatch(tx: AppDb, facilityId: string, id: string, re
   const batchId = id.toLowerCase();
   await lockBatches(tx, facilityId, [batchId]);
   const [batch] = await tx
-    .select({ id: stockBatches.id, line: stockBatches.line, quantity: stockBatches.quantityReceived, goodsReceivedId: stockBatches.goodsReceivedId, number: goodsReceived.number, storeId: goodsReceived.storeId })
+    .select({ id: stockBatches.id, line: stockBatches.line, quantity: stockBatches.quantityReceived, goodsReceivedId: stockBatches.goodsReceivedId, number: goodsReceived.number, kind: goodsReceived.kind, storeId: goodsReceived.storeId })
     .from(stockBatches)
     .innerJoin(goodsReceived, eq(goodsReceived.id, stockBatches.goodsReceivedId))
     .where(eq(stockBatches.id, batchId))
     .limit(1);
   if (!batch)
     throw new GoodsReceivedError("batch_not_found");
+  // Counted, not delivered: a wrong count is put right as a count is, for a second person to approve.
+  if (batch.kind === "opening")
+    throw new GoodsReceivedError("opening_stock");
 
   const others = await tx
     .select({ kind: stockMovements.kind })
@@ -273,7 +278,10 @@ export interface ListedNote {
   number: string;
   storeId: string;
   storeName: string;
-  supplier: string;
+  /** A delivery, or a store's opening stock (gap 33). */
+  kind: "delivery" | "opening";
+  /** None for opening stock. */
+  supplier: string | null;
   supplierReference: string | null;
   receivedOn: string;
   receivedByName: string;
@@ -319,6 +327,7 @@ export async function listNotes(tx: AppDb, filter: { storeId?: string; offset?: 
     number: note.number,
     storeId: note.storeId,
     storeName,
+    kind: note.kind,
     supplier: note.supplier,
     supplierReference: note.supplierReference,
     receivedOn: note.receivedOn,
