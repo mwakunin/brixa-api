@@ -21,9 +21,11 @@ import { shiftSummary } from "./payments";
  *
  * The money taken is told two ways that come to the same total: by way of
  * paying, and by what it paid for. A payment is applied to bills, not to
- * their lines, so each amount applied is split over its bill's lines by their
- * item's category, in proportion, in whole shillings; what a payment has on
- * no bill is a row of its own. And the paybill's own count of the days'
+ * their lines, so each amount applied is split over what its bill charges for
+ * each service (its lines' items' categories), in proportion, in whole
+ * shillings. Each service's share is rounded, not each line's, so it is within
+ * a shilling of its exact share; what a payment has on no bill is a row of its
+ * own. And the paybill's own count of the days'
  * M-Pesa, placed or not, is there to tick against the M-Pesa statement.
  *
  * Worked out when read, from what each desk recorded, never stored (rule 4),
@@ -146,7 +148,7 @@ export async function takings(tx: AppDb, facilityId: string, from: string, to: s
     .where(and(gte(payments.receivedAt, start), lt(payments.receivedAt, end)));
   const standing = received.filter(p => p.reversedAt === null);
 
-  // What each of them has on bills, each bill's lines by category. An itemised
+  // What each of them has on bills, each bill's lines summed by category. An itemised
   // line, the only kind, bills one charge. Only the payments read above count,
   // so the two tables come to the same total whatever commits in between.
   const applied = await tx

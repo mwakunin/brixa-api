@@ -27,8 +27,8 @@ const TakingsSchema = z.object({
   /** Taken less given back. */
   netCents: z.number().int(),
   /**
-   * `taken` by what it paid for: each amount applied to a bill split over the bill's lines by their
-   * item's category, in proportion, in whole shillings. Only categories with money in them, in the
+   * `taken` by what it paid for: each amount applied to a bill split over what the bill charges for
+   * each category, in proportion, in whole shillings. Only categories with money in them, in the
    * report's order. With `notOnABillCents` it comes to `taken` exactly.
    */
   byService: z.array(z.object({ category: z.enum(SERVICE_CATEGORIES), amountCents: z.number().int() })),

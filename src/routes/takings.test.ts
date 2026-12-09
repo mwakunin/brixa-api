@@ -213,6 +213,20 @@ describe("the takings", () => {
     });
   });
 
+  it("round each service's share of a payment, not each line's", async () => {
+    const patientId = await h.patient();
+    const encounterId = (await (await call("POST", "/encounters", h.facility.id, h.nurse, { patientId, kind: "opd" })).json()).id;
+    // Two consultations of KES 500 and KES 600 of tablets: one shilling of it is 0.625 consultation, 0.375 drug.
+    for (const [item, quantity] of [[h.items.consultation, "1"], [h.items.consultation, "1"], [h.items.tablet, "240"]])
+      expect((await call("POST", `/encounters/${encounterId}/charges`, h.facility.id, h.clerk, { billableItemId: item, quantity, reason: "Before P3" })).status).toBe(201);
+    const invoiceId = (await (await call("POST", `/encounters/${encounterId}/invoices`, h.facility.id, h.clerk, { kind: "final" })).json()).id;
+    expect((await call("POST", `/invoices/${invoiceId}/finalise`, h.facility.id, h.clerk)).status).toBe(200);
+    await pay({ patientId, method: "bank", amountCents: 100, reference: "FT26120900003", invoiceId }, h.finance);
+
+    // Line by line, each consultation's 0.3125 would lose to the tablets' 0.375.
+    expect((await takings()).byService).toEqual([{ category: "consultation", amountCents: 100 }]);
+  });
+
   it("count the paybill's own transactions by Safaricom's time: placed on a patient, waiting, or set aside", async () => {
     const patientId = await h.patient();
     await mpesa(patientId, "c2b", 30_000, at(0, 1));
