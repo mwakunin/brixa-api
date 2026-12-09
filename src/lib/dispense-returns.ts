@@ -11,7 +11,7 @@ import { AdjustmentError, requestAdjustment } from "./adjustments";
 import { recordAudit } from "./audit";
 import { assignedByCharge } from "./billing";
 import { dispenseCharges, replaceDispenseCharge } from "./charges";
-import { isControlled } from "./controlled";
+import { holdControlledList, isControlled } from "./controlled";
 import { businessDate } from "./dates";
 import { DISPENSERS, mayGiveControlled } from "./dispensing";
 import { chargeAmountCents } from "./money";
@@ -74,6 +74,8 @@ interface LineContext {
 
 /** The line, its encounter and dispense locked (M8), refusing one not handed over. */
 async function lockLine(tx: AppDb, lineId: string): Promise<LineContext> {
+  // Held before the check, so a drug being added to the controlled list meanwhile is seen as controlled (brixa-api #56 review).
+  await holdControlledList(tx);
   const [found] = await tx
     .select({ id: dispenseLines.id, quantity: dispenseLines.quantity, dispenseId: dispenseLines.dispenseId, encounterId: dispenses.encounterId, storeId: dispenses.storeId, controlled: isControlled(stockItems.drugCode), code: billableItems.code })
     .from(dispenseLines)
@@ -288,9 +290,7 @@ export interface ListedReturn {
  * (rule 9), with ids only.
  */
 export async function viewReturns(tx: AppDb, facilityId: string, filter: { status?: ReturnRow["status"]; offset?: number }, actor: DispenseActor): Promise<ListedReturn[]> {
-  const pharmacy = actor.roles.some(r => (DISPENSERS as readonly string[]).includes(r));
-  // A medicine marked sensitive (slice 3c) is named outside the pharmacy as bills name it, and why it came back is not shown (rule 27).
-  const listed = (await listReturns(tx, filter)).map(r => (pharmacy || !r.sensitive ? r : { ...r, code: "-", name: r.printedName ?? "Medicine", reason: "Not shown: a sensitive medicine" }));
+  const listed = (await listReturns(tx, filter)).map(shownTo(actor));
   await recordAudit(tx, {
     facilityId,
     actorId: actor.userId,
@@ -334,9 +334,20 @@ export async function listReturns(tx: AppDb, filter: { status?: ReturnRow["statu
   }));
 }
 
-export async function returnShown(tx: AppDb, id: string): Promise<ListedReturn> {
+/** A return as `actor` is shown it, where it is recorded or decided. */
+export async function returnShown(tx: AppDb, id: string, actor: DispenseActor): Promise<ListedReturn> {
   const [found] = await listReturns(tx, { id });
   if (!found)
     throw new ReturnError("not_found");
-  return found;
+  return shownTo(actor)(found);
+}
+
+/**
+ * A medicine marked sensitive (slice 3c) is named outside the pharmacy as
+ * bills name it, and why it came back is not shown (rule 27): in the list,
+ * and in the answer to whoever decides it.
+ */
+function shownTo(actor: DispenseActor): (r: ListedReturn) => ListedReturn {
+  const pharmacy = actor.roles.some(r => (DISPENSERS as readonly string[]).includes(r));
+  return r => (pharmacy || !r.sensitive ? r : { ...r, code: "-", name: r.printedName ?? "Medicine", reason: "Not shown: a sensitive medicine" });
 }

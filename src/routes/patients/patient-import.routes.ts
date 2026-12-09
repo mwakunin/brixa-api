@@ -41,7 +41,7 @@ const RowSchema = z.object({
 
 const RefusalSchema = z.object({
   message: z.string(),
-  code: z.enum(["unreadable", "has_problems", "changed_meanwhile"]),
+  code: z.enum(["unreadable", "has_problems", "changed_meanwhile", "already_imported"]),
   /** The rows with problems, for `has_problems`. */
   rows: z.array(RowSchema).optional(),
 });
@@ -52,7 +52,8 @@ const RULES
     + "(written 2024-03-31), which make an estimated date of birth; `phone` and `residence` may be empty. An `op_number` "
     + "written as the facility's series writes them (`op 1234` for `OP1234`) is stored that way and the series continues "
     + "above the highest; any other is kept as written, in capitals; an empty one is given the series' next. An OP number "
-    + "on two rows, or already a patient's, is a problem. Every imported patient's ID, and any missing phone, is `not_recorded`.";
+    + "on two rows, or already a patient's, is a problem. Every imported patient's ID, and any missing phone, is `not_recorded`. "
+    + "The list is loaded once: after it, both answer `already_imported`.";
 
 export const previewPatientImport = createRoute({
   tags,
@@ -68,7 +69,7 @@ export const previewPatientImport = createRoute({
       /** What the desk gives next once it is loaded. */
       nextOpNumber: z.string(),
     }), "Row by row"),
-    [HttpStatusCodes.CONFLICT]: jsonContent(z.union([RefusalSchema, KeyReusedSchema]), "Not a file this reads, or an Idempotency-Key already used for another request"),
+    [HttpStatusCodes.CONFLICT]: jsonContent(z.union([RefusalSchema, KeyReusedSchema]), "Not a file this reads, the list already loaded, or an Idempotency-Key already used for another request"),
     [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(BodySchema), "No file"),
     ...tenantResponses,
   },

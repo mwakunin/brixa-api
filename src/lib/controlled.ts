@@ -35,8 +35,11 @@ export function isControlled(drugCode: SQLWrapper): SQL<boolean> {
  * commits. Adding a drug to the facility's list (migrations 0144, 0150) and
  * the catalogue scheduling one hold the ledger in a mode this conflicts with,
  * so one still being written commits first and is seen by what follows, and a
- * later one waits. Taken before a check that a witness is needed, so the check
- * and the register lines written after it agree (brixa-api #56 review).
+ * later one waits. Taken before any check of whether a drug is controlled
+ * that decides a write (who may prescribe, give, take back or write it off,
+ * and whether a witness is needed), so the check and what is written after it
+ * agree (brixa-api #56 review). A stock item's unit needs none: its trigger
+ * checks the list again as it writes.
  */
 export async function holdControlledList(tx: AppDb): Promise<void> {
   await tx.execute(sql`LOCK TABLE ${stockMovements} IN ROW EXCLUSIVE MODE`);

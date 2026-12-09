@@ -12,7 +12,7 @@ import type { Taken } from "./stock-allocation";
 import { recordAudit } from "./audit";
 import { assignedByCharge } from "./billing";
 import { cancelDispenseCharges, captureDispenseCharge, dispenseCharges } from "./charges";
-import { isControlled, WITNESS_MESSAGES, witnessFor } from "./controlled";
+import { holdControlledList, isControlled, WITNESS_MESSAGES, witnessFor } from "./controlled";
 import { businessDate } from "./dates";
 import { chargeAmountCents } from "./money";
 import { cashPriceList, resolvePrice } from "./prices";
@@ -194,6 +194,8 @@ async function planLines(tx: AppDb, orderId: string, lines: PrepareLine[], actor
   const medicineOf = new Map(medicines.map(m => [m.id, m]));
   const preparing = await beingPrepared(tx, ids);
   const given = await handedOverOf(tx, ids);
+  // Held before the check, so a drug being added to the controlled list meanwhile is seen as controlled (brixa-api #56 review).
+  await holdControlledList(tx);
   const items = await tx
     .select({ id: stockItems.id, billableItemId: stockItems.billableItemId, drugCode: stockItems.drugCode, baseUnit: stockItems.baseUnit, isActive: stockItems.isActive, controlled: isControlled(stockItems.drugCode), code: billableItems.code, name: billableItems.name })
     .from(stockItems)
@@ -373,6 +375,8 @@ async function lockDispense(tx: AppDb, id: string): Promise<DispenseRow> {
  */
 export async function handOver(tx: AppDb, facilityId: string, id: string, input: { witnessId?: string }, actor: DispenseActor, clock?: Date): Promise<DispenseRow> {
   await lockDispense(tx, id);
+  // Held before the check, so a drug being added to the controlled list meanwhile is seen as controlled (brixa-api #56 review).
+  await holdControlledList(tx);
   const lines = await tx.select({ line: dispenseLines, controlled: isControlled(stockItems.drugCode) })
     .from(dispenseLines)
     .innerJoin(stockItems, eq(stockItems.id, dispenseLines.stockItemId))

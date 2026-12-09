@@ -528,6 +528,40 @@ describe("the facility's own controlled drugs (gap 46)", () => {
 
     expect((await page(main, "IBU-400-TAB")).map(l => [l.kind, l.quantity, l.balance])).toEqual([["brought_forward", 40, 40]]);
   });
+
+  it("are judged as they stand once an addition still being written commits, by every act a controlled drug changes", async () => {
+    const pharmTech = await staff(["pharm_tech"]);
+    async function prescribed(code: string, drugCode: string, baseUnit: string) {
+      const item = await stockItem(code, drugCode, baseUnit);
+      await receive(pharmacy, item, `${code}-1`, 20);
+      const visit = await created(await post("/encounters", h.nurse, { patientId: await h.patient(), kind: "opd" }));
+      const order = await created(await post(`/encounters/${visit.id}/prescriptions`, doctor, { items: [{ drugCode, doseAmount: "2", frequency: "stat" }] }));
+      return { item, order: { id: order.id, itemId: order.items[0].id } };
+    }
+    const prepare = (p: Awaited<ReturnType<typeof prescribed>>, who: StaffMember) =>
+      post("/dispenses", who, { orderId: p.order.id, storeId: pharmacy, lines: [{ orderItemId: p.order.itemId, stockItemId: p.item }] });
+
+    // Each act waits for the addition, then refuses as for a controlled drug.
+    const visit = await created(await post("/encounters", h.nurse, { patientId: await h.patient(), kind: "opd" }));
+    const byNurse = () => post(`/encounters/${visit.id}/prescriptions`, h.nurse, { items: [{ drugCode: "AMX-500-CAP", doseAmount: "1", frequency: "stat" }] });
+    expect(await refused(await whileAdding("AMX-500-CAP", byNurse), 403)).toBe("controlled_prescriber");
+
+    const syrup = await prescribed("T-SUSP", "PCM-120-SUSP", "mL");
+    expect(await refused(await whileAdding("PCM-120-SUSP", () => prepare(syrup, pharmTech)), 403)).toBe("controlled_dispenser");
+
+    const prepared = await created(await prepare(await prescribed("T-AMC", "AMC-625-TAB", "tablet"), pharmacist));
+    expect(await refused(await whileAdding("AMC-625-TAB", () => post(`/dispenses/${prepared.id}/hand-over`, pharmacist, {})))).toBe("witness_needed");
+
+    const given = await created(await prepare(await prescribed("T-AL", "AL-20/120-TAB", "tablet"), pharmacist));
+    expect((await post(`/dispenses/${given.id}/hand-over`, pharmacist, {})).status).toBe(200);
+    const giveBack = () => post(`/dispense-lines/${given.lines[0].id}/returns`, pharmTech, { quantity: 1, reason: "Not used", fitForResale: true });
+    expect(await refused(await whileAdding("AL-20/120-TAB", giveBack), 403)).toBe("controlled_dispenser");
+
+    const vials = await stockItem("T-CRO", "CRO-1G-INJ", "vial");
+    const batchId = (await receive(main, vials, "C1", 10)).items[0].batchId;
+    const writeOff = () => post("/stock-adjustments", storekeeper, { storeId: main, kind: "damaged", lines: [{ batchId, quantity: -1 }] });
+    expect(await refused(await whileAdding("CRO-1G-INJ", writeOff), 403)).toBe("controlled_dispenser");
+  });
 });
 
 describe("witnesses (gap 46)", () => {

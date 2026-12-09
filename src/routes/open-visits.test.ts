@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -214,8 +214,9 @@ describe("a patient who has gone", () => {
         ready();
       }
       await mayGo;
+      // Read as the API reads its time, in milliseconds: the database's microseconds could fall after the leaving.
       await tx.update(queueEntries)
-        .set({ status: "serving", servingAt: sql`clock_timestamp()`, servedBy: doctor.actor.membershipId })
+        .set({ status: "serving", servingAt: new Date(), servedBy: doctor.actor.membershipId })
         .where(eq(queueEntries.id, v.entryId));
     });
     await started;

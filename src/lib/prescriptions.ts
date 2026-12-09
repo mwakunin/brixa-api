@@ -11,6 +11,7 @@ import type { OrderActor } from "./orders";
 import type { PatientActor } from "./patients";
 
 import { recordAudit } from "./audit";
+import { holdControlledList } from "./controlled";
 import { addDays, ageInYears, businessDate, printedAge, printedDate, startOfBusinessDay } from "./dates";
 import { hasPreparedDispense } from "./dispensing";
 import { FIELD_LENGTH, packNotes } from "./document-content";
@@ -380,6 +381,8 @@ export async function prescribe(
 async function catalogueDrugs(tx: AppDb, items: MedicineInput[], actor: OrderActor): Promise<CurrentDrug[]> {
   if (new Set(items.map(i => i.drugCode)).size !== items.length)
     throw new PrescriptionError("duplicate_drug");
+  // Held before the check, so a drug being added to the controlled list meanwhile is seen as controlled (brixa-api #56 review).
+  await holdControlledList(tx);
   const drugs: CurrentDrug[] = [];
   for (const [i, item] of items.entries()) {
     const drug = await currentDrug(tx, item.drugCode);

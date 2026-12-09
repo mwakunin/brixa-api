@@ -5,6 +5,7 @@ import type { AppDb } from "@/db";
 import { billableItems, controlledDrugRegister, drugCatalogue, facilityControlledDrugs, priceChangeLines, priceChanges, stockItems } from "@/db/schema";
 
 import type { DrugMatch } from "./drug-catalogue";
+import type { CsvRecord } from "./drug-catalogue-load";
 import type { PatientActor } from "./patients";
 import type { ItemCategory } from "./prices";
 
@@ -127,7 +128,7 @@ function parseRow(fields: string[], row: number): ParsedRow {
 }
 
 function readFile(csv: string): ParsedRow[] {
-  let records: string[][];
+  let records: CsvRecord[];
   try {
     records = parseCsv(csv);
   }
@@ -137,13 +138,13 @@ function readFile(csv: string): ParsedRow[] {
     throw err;
   }
   const [header, ...rows] = records;
-  if (!header || header.map(h => h.trim().toLowerCase()).join(",") !== IMPORT_HEADER.join(","))
+  if (!header || header.fields.map(h => h.trim().toLowerCase()).join(",") !== IMPORT_HEADER.join(","))
     throw new ItemImportError("unreadable", `The header must be ${IMPORT_HEADER.join(",")}`);
   if (rows.length === 0)
     throw new ItemImportError("unreadable", "The file has no items");
   if (rows.length > MAX_IMPORT_ROWS)
     throw new ItemImportError("unreadable", `A file holds at most ${MAX_IMPORT_ROWS.toLocaleString("en")} items; split it`);
-  return rows.map((fields, i) => parseRow(fields, i + 2));
+  return rows.map(r => parseRow(r.fields, r.row));
 }
 
 /** The first word of a name long enough to search the catalogue by: "Paracetamol 500mg tabs" gives "Paracetamol". */

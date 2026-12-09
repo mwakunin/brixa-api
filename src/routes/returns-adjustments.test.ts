@@ -191,6 +191,15 @@ describe("a patient's return", () => {
     // Its code is masked too: a code can name a medicine as well as its name can.
     expect(await seen(h.finance)).toMatchObject({ sensitive: true, code: "-", name: "Medicine", reason: "Not shown: a sensitive medicine" });
     expect(await seen(pharmTech)).toMatchObject({ sensitive: true, name: "PCM-500", reason: "Side effects" });
+
+    // As it is where an unfit return is decided, outside the pharmacy too.
+    for (const [decision, who] of [["approve", h.finance], ["reject", h.admin]] as const) {
+      const unfit = await created(await giveBack(lineId, { quantity: 1, reason: "Damaged", fitForResale: false }));
+      expect(unfit).toMatchObject({ name: "PCM-500", reason: "Damaged" });
+      const decided = await post(`/dispense-returns/${unfit.id}/${decision}`, who);
+      expect(decided.status).toBe(200);
+      expect(await decided.json()).toMatchObject({ sensitive: true, code: "-", name: "Medicine", reason: "Not shown: a sensitive medicine" });
+    }
   });
 });
 

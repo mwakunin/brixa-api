@@ -93,8 +93,11 @@ describe("the patient list", () => {
     expect(JSON.stringify(entry)).not.toMatch(/Wekesa|Amani/);
     expect(await db.select().from(auditLog).where(eq(auditLog.action, "patient.registered"))).toHaveLength(2);
 
-    // Loaded again, every number is already a patient's.
-    expect((await refusal(await load(LIST))).code).toBe("has_problems");
+    // Loaded once: a second file, even of rows the series would number, is refused before it is read.
+    const again = file("Juma Ali,M,40,2024-01-01,,,");
+    for (const res of [await preview(again), await load(again)])
+      expect(await refusal(res)).toMatchObject({ code: "already_imported", message: "The patient list is loaded once, and it has been: register anyone it missed at the front desk" });
+    expect(await db.select({ id: patients.id }).from(patients)).toHaveLength(7);
   });
 
   it("refuses the whole file, listing every row with a problem; not_recorded is the list's alone", async () => {
@@ -108,6 +111,8 @@ describe("the patient list", () => {
       "Juma Bakari,M,41,2024-01-01,,OP0007,",
       "Juma Ali,M,40,2024-01-01,,",
       "Juma Ali,M,130,2024-01-01,,,",
+      // A blank line is a row of the sheet: the rows after it are numbered as the sheet shows them.
+      "",
       "Kito Mwangi,__proto__,40,2024-01-01,,,",
     ));
     const body = await refusal(res);
@@ -125,7 +130,7 @@ describe("the patient list", () => {
       [7, ["op_number: OP0007 is also on row 6"]],
       [8, ["has 6 fields, not 7"]],
       [9, ["age: whole years, 0 to 120"]],
-      [10, ["sex: M or F (or I for intersex)"]],
+      [11, ["sex: M or F (or I for intersex)"]],
     ]);
     expect(await db.select({ id: patients.id }).from(patients)).toHaveLength(1);
 
@@ -138,6 +143,9 @@ describe("the patient list", () => {
     expect((await call("PATCH", `/patients/${desk.id}`, h.facility.id, h.nurse, { noPhoneReason: "not_recorded" })).status).toBe(422);
     const marked = await db.execute(sql`UPDATE patients SET no_id_reason = 'not_recorded' WHERE id = ${desk.id}`).then(() => null, (e: unknown) => e);
     expect(pgConstraintName(marked)).toBe("patients_not_recorded_imported");
+
+    // A refused file loaded nothing, so the list can still be loaded.
+    expect((await load(file("Zawadi Njeri,F,30,2024-01-01,,,"))).status).toBe(201);
   });
 
   it("finds a number already a patient's, whatever its case, as search does", async () => {

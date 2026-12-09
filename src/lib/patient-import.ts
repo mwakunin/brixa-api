@@ -1,10 +1,11 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 
 import type { AppDb } from "@/db";
 
 import { numberSeries, numberSeriesCounters, patientNumbers, patients } from "@/db/schema";
 
+import type { CsvRecord } from "./drug-catalogue-load";
 import type { PatientActor } from "./patients";
 
 import { recordAudit } from "./audit";
@@ -41,7 +42,7 @@ const DATE_SHAPE = /^\d{4}-\d{2}-\d{2}$/;
 const SAME_PERSON_YEARS = 2;
 
 export class PatientImportError extends Error {
-  constructor(readonly code: "unreadable" | "has_problems" | "changed_meanwhile", message: string, readonly rows?: ImportedPatientRow[], options?: ErrorOptions) {
+  constructor(readonly code: "unreadable" | "has_problems" | "changed_meanwhile" | "already_imported", message: string, readonly rows?: ImportedPatientRow[], options?: ErrorOptions) {
     super(message, options);
     this.name = "PatientImportError";
   }
@@ -144,7 +145,7 @@ async function outpatientSeries(tx: AppDb): Promise<OpSeries> {
 }
 
 function readFile(csv: string, series: OpSeries, today: string): ImportedPatientRow[] {
-  let records: string[][];
+  let records: CsvRecord[];
   try {
     records = parseCsv(csv);
   }
@@ -154,13 +155,13 @@ function readFile(csv: string, series: OpSeries, today: string): ImportedPatient
     throw err;
   }
   const [header, ...rows] = records;
-  if (!header || header.map(h => h.trim().toLowerCase()).join(",") !== PATIENT_HEADER.join(","))
+  if (!header || header.fields.map(h => h.trim().toLowerCase()).join(",") !== PATIENT_HEADER.join(","))
     throw new PatientImportError("unreadable", `The header must be ${PATIENT_HEADER.join(",")}`);
   if (rows.length === 0)
     throw new PatientImportError("unreadable", "The file has no patients");
   if (rows.length > MAX_PATIENT_ROWS)
-    throw new PatientImportError("unreadable", `A file holds at most ${MAX_PATIENT_ROWS.toLocaleString("en")} patients; split it`);
-  return rows.map((fields, i) => parseRow(fields, i + 2, series, today));
+    throw new PatientImportError("unreadable", `The patient list is loaded once, in one file of at most ${MAX_PATIENT_ROWS.toLocaleString("en")} patients`);
+  return rows.map(r => parseRow(r.fields, r.row, series, today));
 }
 
 /**
@@ -228,6 +229,17 @@ async function counterValue(tx: AppDb, series: OpSeries, lock: boolean): Promise
   return counter?.nextValue ?? 1;
 }
 
+/**
+ * Refuses a second list once one is loaded: its rows without an OP number
+ * would be numbered again, as new patients. A refused load kept nothing, so
+ * it does not count.
+ */
+async function notYetImported(tx: AppDb): Promise<void> {
+  const [loaded] = await tx.select({ id: patients.id }).from(patients).where(isNotNull(patients.importedAt)).limit(1);
+  if (loaded)
+    throw new PatientImportError("already_imported", "The patient list is loaded once, and it has been: register anyone it missed at the front desk");
+}
+
 export interface PatientImportPreview {
   rows: ImportedPatientRow[];
   /** The OP number the desk gives next once the list is loaded, rows without one taken first. */
@@ -236,6 +248,7 @@ export interface PatientImportPreview {
 
 /** What loading the list would do, row by row, with every problem found. Writes nothing; reads no patient's record, so not audited. */
 export async function previewPatientImport(tx: AppDb, csv: string, today = businessDate()): Promise<PatientImportPreview> {
+  await notYetImported(tx);
   const { rows, series } = await planRows(tx, csv, today);
   const next = Math.max(await counterValue(tx, series, false), highestInSeries(rows, series) + 1) + rows.filter(r => !r.opNumber).length;
   return { rows, nextOpNumber: formatNumber(series.prefix, null, next, series.padding) };
@@ -258,6 +271,8 @@ export interface PatientImportResult {
 export async function importPatients(tx: AppDb, facilityId: string, csv: string, actor: PatientActor, today = businessDate()): Promise<PatientImportResult> {
   // One load at a time, and the series held: a registration waits for the load, then continues above it.
   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`patient_import:${facilityId}`}, 0))`);
+  // Under the lock, so a second load waits for the first and then sees it.
+  await notYetImported(tx);
   const series = await outpatientSeries(tx);
   await tx.insert(numberSeriesCounters).values({ facilityId, seriesId: series.id, periodKey: series.periodKey }).onConflictDoNothing({ target: [numberSeriesCounters.seriesId, numberSeriesCounters.periodKey] });
   await counterValue(tx, series, true);

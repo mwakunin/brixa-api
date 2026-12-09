@@ -8,7 +8,6 @@ import app from "@/app";
 import db from "@/db";
 import { idempotentRequests, patients, payments } from "@/db/schema";
 import { forgetOldKeys } from "@/jobs/idempotency";
-import { PG_ERRORS, pgErrorCode } from "@/lib/db-errors";
 import { backendPid, facilityHeaders, nextIp, resetDb, waitForBlockedBackend } from "@/test/helpers";
 import { hospital } from "@/test/hospital";
 
@@ -154,47 +153,30 @@ describe("a write sent again with its key", () => {
   });
 
   it("asks for a write ended by a deadlock to be sent again, and does it once when it is", async () => {
-    // Postgres ends whichever side finds the deadlock first. The registration does, when the holder closes the
-    // circle within a second of its wait; on a slow machine the holder may find it instead, and is set up again.
-    let ended: { response: Response; name: string; key: string; body: ReturnType<typeof newcomer> } | undefined;
-    for (const name of ["Wanjiru", "Akinyi", "Nafula"]) {
-      const key = randomUUID();
-      const body = newcomer(name);
-      let first!: Promise<Response>;
-      const holderEnded = await db.transaction(async (holder) => {
-        // Holds the OP counter, which the registration waits on, its key claimed.
-        await holder.execute(sql`INSERT INTO number_series_counters (facility_id, series_id, period_key) SELECT facility_id, id, 'all' FROM number_series WHERE facility_id = ${h.facility.id} AND kind = 'outpatient' ON CONFLICT DO NOTHING`);
-        await holder.execute(sql`SELECT 1 FROM number_series_counters c JOIN number_series s ON s.id = c.series_id WHERE s.facility_id = ${h.facility.id} AND s.kind = 'outpatient' FOR UPDATE OF c`);
-        first = Promise.resolve(write("/patients", h.nurse, body, key));
-        expect(await waitForBlockedBackend(await backendPid(holder))).toBe(true);
-        // Then waits on the registration's key.
-        await holder.insert(idempotentRequests).values({ facilityId: h.facility.id, userId: h.nurse.id, key, request: "POST /patients", bodyHash: hashOf(body) });
-        throw new RolledBack();
-      }).then(() => false, (err: unknown) => {
-        if (err instanceof RolledBack)
-          return false;
-        if (pgErrorCode(err) === PG_ERRORS.DEADLOCK_DETECTED)
-          return true;
-        throw err;
-      });
-      const response = await first;
-      if (!holderEnded) {
-        ended = { response, name, key, body };
-        break;
-      }
-      // The registration went through instead.
-      expect(response.status).toBe(201);
+    // Postgres ends whichever side of a deadlock finds it first, which timing decides. So the registration is ended
+    // as a deadlock ends it, every time: by a trigger raising what a deadlock raises, once its key is claimed.
+    const key = randomUUID();
+    const body = newcomer("Wanjiru");
+    await db.execute(sql.raw(`CREATE FUNCTION test_deadlock() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'deadlock detected, for the test' USING ERRCODE = 'deadlock_detected'; END $$`));
+    await db.execute(sql.raw("CREATE TRIGGER test_deadlock BEFORE INSERT ON patients FOR EACH ROW EXECUTE FUNCTION test_deadlock()"));
+    let response: Response;
+    try {
+      response = await write("/patients", h.nurse, body, key);
+    }
+    finally {
+      await db.execute(sql.raw("DROP TRIGGER test_deadlock ON patients"));
+      await db.execute(sql.raw("DROP FUNCTION test_deadlock()"));
     }
 
-    expect(ended).toBeDefined();
-    const { response, name, key, body } = ended!;
     expect([response.status, response.headers.get("retry-after")]).toEqual([503, "1"]);
     expect(await response.json()).toMatchObject({ code: "try_again" });
-    expect(await registered(name)).toBe(0);
+    expect(await registered("Wanjiru")).toBe(0);
 
+    // The claim on the key ended with it, so the same key registers her, once.
     const again = await write("/patients", h.nurse, body, key);
     expect([again.status, again.headers.get("idempotent-replayed")]).toEqual([201, null]);
-    expect(await registered(name)).toBe(1);
+    expect(await registered("Wanjiru")).toBe(1);
   });
 
   it("keeps each person's keys apart", async () => {

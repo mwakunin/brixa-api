@@ -120,6 +120,8 @@ export async function requestStockAdjustment(
   if (!store)
     throw new StockAdjustmentError("store_not_found");
   const lines = input.lines.map(l => ({ ...l, batchId: l.batchId.toLowerCase() }));
+  // Held before the check, so a drug being added to the controlled list meanwhile is seen as controlled (brixa-api #56 review).
+  await holdControlledList(tx);
   const facts = await batchFacts(tx, store.id, lines.map(l => l.batchId));
 
   const values = lines.map((line, index) => {

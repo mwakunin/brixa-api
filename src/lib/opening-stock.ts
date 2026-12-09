@@ -4,6 +4,7 @@ import type { AppDb } from "@/db";
 
 import { billableItems, goodsReceived, stockBatches, stockItems, stockMovements, stores } from "@/db/schema";
 
+import type { CsvRecord } from "./drug-catalogue-load";
 import type { PatientActor } from "./patients";
 
 import { recordAudit } from "./audit";
@@ -117,7 +118,7 @@ function parseRow(fields: string[], row: number): OpeningRow {
 }
 
 function readFile(csv: string): OpeningRow[] {
-  let records: string[][];
+  let records: CsvRecord[];
   try {
     records = parseCsv(csv);
   }
@@ -127,13 +128,13 @@ function readFile(csv: string): OpeningRow[] {
     throw err;
   }
   const [header, ...rows] = records;
-  if (!header || header.map(h => h.trim().toLowerCase()).join(",") !== OPENING_HEADER.join(","))
+  if (!header || header.fields.map(h => h.trim().toLowerCase()).join(",") !== OPENING_HEADER.join(","))
     throw new OpeningStockError("unreadable", `The header must be ${OPENING_HEADER.join(",")}`);
   if (rows.length === 0)
     throw new OpeningStockError("unreadable", "The file has no stock");
   if (rows.length > MAX_OPENING_ROWS)
     throw new OpeningStockError("unreadable", `A store's opening stock is loaded once, in one file of at most ${MAX_OPENING_ROWS.toLocaleString("en")} rows`);
-  return rows.map((fields, i) => parseRow(fields, i + 2));
+  return rows.map(r => parseRow(r.fields, r.row));
 }
 
 /** The store, held against a first movement while the load is written; refused once it has opening stock or any movement. */

@@ -30,7 +30,7 @@ const json = ({ printedName: _, ...r }: ListedReturn) => ({ ...r, receivedAt: r.
 async function answer(c: Context<TenantBindings>, act: () => Promise<{ id: string }>, status: 200 | 201 = HttpStatusCodes.OK) {
   try {
     const { id } = await act();
-    return c.json(json(await returns.returnShown(c.var.db, id)), status);
+    return c.json(json(await returns.returnShown(c.var.db, id, actorOf(c))), status);
   }
   catch (err) {
     const refused = refusal(c, err);

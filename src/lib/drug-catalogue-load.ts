@@ -55,8 +55,18 @@ const BATCH = 500;
  */
 const RETIRE_AT_MOST = (current: number) => Math.max(20, Math.ceil(current * 0.1));
 
-/** RFC 4180 records: commas between fields, CRLF or LF between records, quotes around a field that needs them. */
-export function parseCsv(text: string): string[][] {
+/** A record of a CSV file, and its row in the sheet, counting blank ones. */
+export interface CsvRecord {
+  row: number;
+  fields: string[];
+}
+
+/**
+ * RFC 4180 records: commas between fields, CRLF or LF between records, quotes
+ * around a field that needs them. Blank records are skipped, but each keeps
+ * the row a spreadsheet shows it on, so a problem names the row to correct.
+ */
+export function parseCsv(text: string): CsvRecord[] {
   const records: string[][] = [];
   let record: string[] = [];
   let field = "";
@@ -112,7 +122,7 @@ export function parseCsv(text: string): string[][] {
     record.push(field);
     records.push(record);
   }
-  return records.filter(r => r.some(f => f.trim() !== ""));
+  return records.map((fields, i) => ({ row: i + 1, fields })).filter(r => r.fields.some(f => f.trim() !== ""));
 }
 
 function rowOf(fields: string[], line: number): DrugRow {
@@ -145,12 +155,12 @@ function rowOf(fields: string[], line: number): DrugRow {
 /** The file's drugs, checked; refused whole if any row is wrong. */
 export function parseDrugFile(text: string): DrugRow[] {
   const [header, ...records] = parseCsv(text);
-  if (!header || header.map(h => h.trim().toLowerCase()).join(",") !== HEADER.join(","))
+  if (!header || header.fields.map(h => h.trim().toLowerCase()).join(",") !== HEADER.join(","))
     throw new DrugFileError(`the header must be ${HEADER.join(",")}`);
   if (records.length === 0)
     throw new DrugFileError("it has no drugs");
 
-  const rows = records.map((fields, i) => rowOf(fields, i + 2));
+  const rows = records.map(r => rowOf(r.fields, r.row));
   const seen = new Set<string>();
   for (const row of rows) {
     if (seen.has(row.code))
