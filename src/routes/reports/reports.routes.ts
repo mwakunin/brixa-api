@@ -48,9 +48,16 @@ const TakingsSchema = z.object({
   mpesa: z.object({ received: TallySchema, placed: TallySchema, waiting: TallySchema, setAside: TallySchema }),
 });
 
+/**
+ * A day the report can read. From 1900, the floor of a file's dates (`isWrittenDate`): before it, a
+ * Nairobi midnight can fall in year 0000, which the database refuses. Before 3000, so the day after
+ * still has a four-digit year.
+ */
+const Day = z.iso.date().refine(d => d >= "1900-01-01" && d < "3000-01-01", "A day from 1900 to 2999");
+
 const QuerySchema = z.object({
-  from: z.iso.date().optional().openapi({ description: "The first Kenyan day; today when left out" }),
-  to: z.iso.date().optional().openapi({ description: "The last Kenyan day, with `from`; `from` when left out" }),
+  from: Day.optional().openapi({ description: "The first Kenyan day; today when left out" }),
+  to: Day.optional().openapi({ description: "The last Kenyan day, with `from`; `from` when left out" }),
 })
   .refine(q => q.to === undefined || q.from !== undefined, { message: "Give from with to", path: ["from"] })
   .refine(q => !q.from || !q.to || q.from <= q.to, { message: "From before to", path: ["to"] })

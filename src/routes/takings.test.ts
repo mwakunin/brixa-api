@@ -289,5 +289,9 @@ describe("the takings", () => {
     expect(await status(`?from=${TODAY}&to=${yesterday()}`)).toBe(422);
     expect(await status(`?to=${TODAY}`)).toBe(422);
     expect(await status("?from=2026-02-30")).toBe(422);
+    // Days whose instants the database cannot hold, or whose next day has five digits.
+    for (const day of ["0000-06-15", "0001-01-01", "1899-12-31", "9999-12-31"])
+      expect(await status(`?from=${day}`)).toBe(422);
+    expect(await status(`?from=1900-01-01`)).toBe(200);
   });
 });
