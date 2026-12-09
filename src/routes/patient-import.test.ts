@@ -108,9 +108,10 @@ describe("the patient list", () => {
       "Juma Bakari,M,41,2024-01-01,,OP0007,",
       "Juma Ali,M,40,2024-01-01,,",
       "Juma Ali,M,130,2024-01-01,,,",
+      "Kito Mwangi,__proto__,40,2024-01-01,,,",
     ));
     const body = await refusal(res);
-    expect(body).toMatchObject({ code: "has_problems", message: "7 rows have problems; nothing was loaded" });
+    expect(body).toMatchObject({ code: "has_problems", message: "8 rows have problems; nothing was loaded" });
     expect(body.rows.map((r: { row: number; problems: string[] }) => [r.row, r.problems])).toEqual([
       [2, ["name: at least two names, given name first"]],
       [3, [
@@ -124,6 +125,7 @@ describe("the patient list", () => {
       [7, ["op_number: OP0007 is also on row 6"]],
       [8, ["has 6 fields, not 7"]],
       [9, ["age: whole years, 0 to 120"]],
+      [10, ["sex: M or F (or I for intersex)"]],
     ]);
     expect(await db.select({ id: patients.id }).from(patients)).toHaveLength(1);
 
@@ -136,6 +138,15 @@ describe("the patient list", () => {
     expect((await call("PATCH", `/patients/${desk.id}`, h.facility.id, h.nurse, { noPhoneReason: "not_recorded" })).status).toBe(422);
     const marked = await db.execute(sql`UPDATE patients SET no_id_reason = 'not_recorded' WHERE id = ${desk.id}`).then(() => null, (e: unknown) => e);
     expect(pgConstraintName(marked)).toBe("patients_not_recorded_imported");
+  });
+
+  it("finds a number already a patient's, whatever its case, as search does", async () => {
+    await db.execute(sql`UPDATE number_series SET prefix = 'op' WHERE facility_id = ${h.facility.id} AND kind = 'outpatient'`);
+    expect((await registerAtDesk("Rehema")).opNumber).toBe("op0001");
+
+    const body = await refusal(await load(file("Juma Ali,M,40,2024-01-01,,OP 1,")));
+
+    expect(body.rows.map((r: { problems: string[] }) => r.problems)).toEqual([["op_number: OP0001 is already a patient's number here"]]);
   });
 
   it("makes a registration at the desk wait for the load, then go on above it", async () => {

@@ -11,7 +11,7 @@ import type { PatientActor } from "./patients";
 import type { Rejection, RejectionReason } from "./rejections";
 
 import { recordAudit } from "./audit";
-import { isControlled, WITNESS_MESSAGES, witnessFor } from "./controlled";
+import { holdControlledList, isControlled, WITNESS_MESSAGES, witnessFor } from "./controlled";
 import { businessDate } from "./dates";
 import { mayGiveControlled } from "./dispensing";
 import { issueDocument } from "./documents";
@@ -47,6 +47,7 @@ export type StockAdjustmentErrorCode
     | "not_requester"
     | "value_too_large"
     | "store_retired"
+    | "became_controlled"
     | WitnessRefusal;
 
 export class StockAdjustmentError extends Error {
@@ -66,6 +67,7 @@ export class StockAdjustmentError extends Error {
       not_requester: "Only whoever asked for it may withdraw it",
       value_too_large: "That line is worth more than one adjustment records; split it",
       store_retired: "That store has been retired since this was asked for",
+      became_controlled: "That drug was made controlled after this was asked for, with no witness: reject it, and ask again naming one",
       ...WITNESS_MESSAGES,
     }[code]}`);
     this.name = "StockAdjustmentError";
@@ -194,10 +196,14 @@ export async function approveStockAdjustment(tx: AppDb, facilityId: string, id: 
     throw new StockAdjustmentError("store_retired");
   const lines = await tx.select().from(stockAdjustmentLines).where(eq(stockAdjustmentLines.adjustmentId, id)).orderBy(asc(stockAdjustmentLines.id));
   await lockBatches(tx, facilityId, lines.map(l => l.batchId));
+  await holdControlledList(tx);
   const facts = await batchFacts(tx, adjustment.storeId, lines.map(l => l.batchId));
   for (const [index, line] of lines.entries()) {
     if (line.quantity < 0 && facts.get(line.batchId)!.onHand < -line.quantity)
       throw new StockAdjustmentError("not_enough_stock", index + 1);
+    // Asked for before its drug was made controlled, so with no witness: asked again before one.
+    if (line.quantity < 0 && facts.get(line.batchId)!.controlled && !adjustment.witnessId)
+      throw new StockAdjustmentError("became_controlled", index + 1);
   }
 
   await tx.insert(stockMovements).values(lines.map(l => ({

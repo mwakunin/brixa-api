@@ -4,7 +4,7 @@ import { and, asc, desc, eq, exists, isNotNull, or, sql } from "drizzle-orm";
 
 import type { AppDb } from "@/db";
 
-import { controlledDrugRegister, drugCatalogue, facilityControlledDrugs, memberships, stockItems, stores, user } from "@/db/schema";
+import { controlledDrugRegister, drugCatalogue, facilityControlledDrugs, memberships, stockItems, stockMovements, stores, user } from "@/db/schema";
 
 import type { PatientActor } from "./patients";
 
@@ -28,6 +28,18 @@ import { isUniqueViolation, pgConstraintName } from "./db-errors";
 export function isControlled(drugCode: SQLWrapper): SQL<boolean> {
   return sql<boolean>`coalesce(${drugCode} IN (SELECT code FROM drug_catalogue WHERE controlled_schedule IS NOT NULL
     UNION ALL SELECT drug_code FROM facility_controlled_drugs), false)`;
+}
+
+/**
+ * Holds off any change to which drugs are controlled until this transaction
+ * commits. Adding a drug to the facility's list (migrations 0144, 0150) and
+ * the catalogue scheduling one hold the ledger in a mode this conflicts with,
+ * so one still being written commits first and is seen by what follows, and a
+ * later one waits. Taken before a check that a witness is needed, so the check
+ * and the register lines written after it agree (brixa-api #56 review).
+ */
+export async function holdControlledList(tx: AppDb): Promise<void> {
+  await tx.execute(sql`LOCK TABLE ${stockMovements} IN ROW EXCLUSIVE MODE`);
 }
 
 export type WitnessRefusal = "witness_needed" | "witness_is_actor" | "witness_not_found";

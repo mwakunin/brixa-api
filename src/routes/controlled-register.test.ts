@@ -10,6 +10,7 @@ import type { Hospital, StaffMember } from "@/test/hospital";
 import db from "@/db";
 import { auditLog, controlledDrugRegister, dispenses, documents, memberships, stockAdjustments, stockTakes } from "@/db/schema";
 import { runAsFacility } from "@/db/tenant-transaction";
+import { addControlledDrug } from "@/lib/controlled";
 import { addDays, businessDate } from "@/lib/dates";
 import { pgErrorCode } from "@/lib/db-errors";
 import { loadDrugCatalogue } from "@/lib/drug-catalogue-load";
@@ -367,6 +368,45 @@ describe("the controlled-drug register", () => {
   });
 });
 
+/**
+ * Does `act` while a pharmacist's addition of a drug to the facility's list is
+ * still being written, holding what the addition holds; answers what `act`
+ * answered once the addition has committed.
+ */
+async function whileAdding<T>(drugCode: string, act: () => Promise<T>): Promise<T> {
+  let release!: () => void;
+  const mayCommit = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let ready!: () => void;
+  const started = new Promise<void>((resolve) => {
+    ready = resolve;
+  });
+  let holderPid = 0;
+  const adding = runAsFacility(h.facility.id, async (tx) => {
+    try {
+      await addControlledDrug(tx, h.facility.id, drugCode, pharmacist.actor);
+      holderPid = await backendPid(tx);
+    }
+    finally {
+      ready();
+      await mayCommit;
+    }
+  });
+  await started;
+
+  const acting = act();
+  try {
+    expect(await waitForBlockedBackend(holderPid)).toBe(true);
+  }
+  finally {
+    release();
+    await Promise.allSettled([adding, acting]);
+  }
+  await adding;
+  return acting;
+}
+
 describe("the facility's own controlled drugs (gap 46)", () => {
   const add = (drugCode: string, who: StaffMember = pharmacist) => post("/controlled-drugs", who, { drugCode });
 
@@ -477,6 +517,17 @@ describe("the facility's own controlled drugs (gap 46)", () => {
 
     expect((await page(main, "IBU-400-TAB")).map(l => [l.kind, l.balance])).toEqual([["brought_forward", 10], ["receipt", 15]]);
   });
+
+  it("are brought forward once, though the catalogue schedules the drug as a pharmacist adds it", async () => {
+    const ibuprofen = await stockItem("IBU-400", "IBU-400-TAB", "tablet");
+    await receive(main, ibuprofen, "I1", 40);
+    const scheduled = (await readFile(SAMPLE, "utf8")).replace("IBU-400-TAB,Ibuprofen,400 mg,Tablet,tablet,oral,", "IBU-400-TAB,Ibuprofen,400 mg,Tablet,tablet,oral,IV");
+
+    // The load waits for the addition, then finds the page it opened.
+    await whileAdding("IBU-400-TAB", () => loadDrugCatalogue(scheduled));
+
+    expect((await page(main, "IBU-400-TAB")).map(l => [l.kind, l.quantity, l.balance])).toEqual([["brought_forward", 40, 40]]);
+  });
 });
 
 describe("witnesses (gap 46)", () => {
@@ -562,5 +613,36 @@ describe("witnesses (gap 46)", () => {
     const [form] = await db.select().from(documents).where(eq(documents.id, approved.disposalFormId));
     expect(form.content.fields).toContainEqual({ label: "Witness", value: "Test User" });
     expect((await read(main)).lines.at(-1)).toMatchObject({ kind: "adjustment", quantityOut: 1, adjustment: { kind: "damaged", reason: null }, witness: "Test User" });
+  });
+
+  it("see a count submitted as its drug is added: the count waits for the addition, then asks for one", async () => {
+    const ibuprofen = await stockItem("IBU-400", "IBU-400-TAB", "tablet");
+    const batchId = (await receive(main, ibuprofen, "I1", 40)).items[0].batchId;
+    const take = await created(await post("/stock-takes", pharmacist, { storeId: main }));
+    expect((await call("PUT", `/stock-takes/${take.id}/counts`, h.facility.id, pharmacist, { counts: [{ batchId, quantity: 40 }] })).status).toBe(200);
+
+    expect(await refused(await whileAdding("IBU-400-TAB", () => post(`/stock-takes/${take.id}/submit`, pharmacist)))).toBe("witness_needed");
+
+    expect((await post(`/stock-takes/${take.id}/submit`, pharmacist, { witnessId: storekeeper.actor.membershipId })).status).toBe(200);
+    expect((await page(main, "IBU-400-TAB")).map(l => [l.kind, l.balance, l.counted])).toEqual([["brought_forward", 40, null], ["count", 40, 40]]);
+  });
+
+  it("see a write-off asked for before its drug was made controlled, which is not approved without one", async () => {
+    async function damaged(code: string, drugCode: string): Promise<string> {
+      const item = await stockItem(code, drugCode, "tablet");
+      const batchId = (await receive(main, item, `${code}-1`, 40)).items[0].batchId;
+      return (await created(await post("/stock-adjustments", storekeeper, { storeId: main, kind: "damaged", lines: [{ batchId, quantity: -1 }] }))).id;
+    }
+    const ibuprofen = await damaged("IBU-400", "IBU-400-TAB");
+    const paracetamol = await damaged("PARA-500", "PCM-500-TAB");
+    await created(await post("/controlled-drugs", pharmacist, { drugCode: "IBU-400-TAB" }));
+
+    expect(await refused(await post(`/stock-adjustments/${ibuprofen}/approve`, h.finance))).toBe("became_controlled");
+    // Approved as its drug is added: it waits for the addition, then is refused too.
+    expect(await refused(await whileAdding("PCM-500-TAB", () => post(`/stock-adjustments/${paracetamol}/approve`, h.finance)))).toBe("became_controlled");
+
+    // Nothing moved: each page holds what was brought forward.
+    for (const drugCode of ["IBU-400-TAB", "PCM-500-TAB"])
+      expect((await page(main, drugCode)).map(l => [l.kind, l.balance])).toEqual([["brought_forward", 40]]);
   });
 });

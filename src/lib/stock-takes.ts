@@ -8,7 +8,7 @@ import type { WitnessRefusal } from "./controlled";
 import type { DispenseActor } from "./dispensing";
 
 import { recordAudit } from "./audit";
-import { isControlled, WITNESS_MESSAGES, witnessFor } from "./controlled";
+import { holdControlledList, isControlled, WITNESS_MESSAGES, witnessFor } from "./controlled";
 import { isUniqueViolation } from "./db-errors";
 import { mayGiveControlled } from "./dispensing";
 import { STOCK_READERS } from "./goods-received";
@@ -206,6 +206,8 @@ export async function submitStockTake(tx: AppDb, facilityId: string, id: string,
   if (lines.some(l => l.countedQuantity === null))
     throw new StockTakeError("uncounted");
 
+  // A drug added to the list as this is submitted is counted as controlled, with its count line witnessed.
+  await holdControlledList(tx);
   const controlled = await countsControlled(tx, lines.map(l => l.batchId));
   if (controlled && !mayGiveControlled(actor))
     throw new StockTakeError("controlled_dispenser");

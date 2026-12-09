@@ -158,7 +158,7 @@ export const reverseBatch = createRoute({
   description:
     "Takes the whole line back off the shelf, with a reason, while none of "
     + "its stock has moved; it is then received again correctly. Answers with "
-    + "its note. A line of opening stock is corrected with an adjustment instead (`opening_stock`).",
+    + "its note. A line of opening stock is never reversed (`opening_stock`): see `POST /stores/{id}/opening-stock`.",
   middleware: [receivers] as const,
   request: { headers: facilityHeaders, params: IdParamsSchema, body: jsonContentRequired(ReverseBodySchema, "Why") },
   responses: {
@@ -232,7 +232,7 @@ export const loadOpeningStock = createRoute({
   description:
     "Whole or not at all: one row with a problem refuses the file, listing every such row. The stock goes on the "
     + "store's shelf as one goods-received note of kind `opening`, numbered `GRN-`, each row its own batch at its own cost; "
-    + `a controlled drug's register page opens with it. A wrong row is corrected with an adjustment, never reversed. ${OPENING_RULES}`,
+    + `a controlled drug's register page opens with it. A row is never reversed: a wrong quantity is corrected with an adjustment, which changes only quantities, so a wrong batch, expiry or cost is written off (\`other\`, saying why) and received again on a delivery. ${OPENING_RULES}`,
   middleware: [adminOnly] as const,
   request: { headers: facilityHeaders, params: StoreParamsSchema, body: jsonContentRequired(OpeningBodySchema, "The counted sheet") },
   responses: {

@@ -373,7 +373,6 @@ async function lockDispense(tx: AppDb, id: string): Promise<DispenseRow> {
  */
 export async function handOver(tx: AppDb, facilityId: string, id: string, input: { witnessId?: string }, actor: DispenseActor, clock?: Date): Promise<DispenseRow> {
   await lockDispense(tx, id);
-  const at = clock ?? new Date();
   const lines = await tx.select({ line: dispenseLines, controlled: isControlled(stockItems.drugCode) })
     .from(dispenseLines)
     .innerJoin(stockItems, eq(stockItems.id, dispenseLines.stockItemId))
@@ -386,6 +385,8 @@ export async function handOver(tx: AppDb, facilityId: string, id: string, input:
   const witness = await witnessFor(tx, input.witnessId, lines.some(l => l.controlled), actor);
   if ("refusal" in witness)
     throw new DispenseError(witness.refusal);
+  // Read once the witness is held, which may wait on a change to their membership.
+  const at = clock ?? new Date();
   // An expired batch is never dispensed (P4 question 6), though it was in date when prepared.
   const [expired] = await tx.select({ id: stockBatches.id }).from(stockMovements).innerJoin(stockBatches, eq(stockBatches.id, stockMovements.batchId)).where(and(inArray(stockMovements.dispenseLineId, lines.map(l => l.id)), eq(stockMovements.kind, "dispense"), sql`${stockBatches.expiresOn} < ${businessDate(at)}`)).limit(1);
   if (expired)

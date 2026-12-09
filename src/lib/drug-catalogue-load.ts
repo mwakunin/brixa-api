@@ -177,9 +177,12 @@ export async function seeingEveryFacility(tx: OwnerTx): Promise<void> {
  * Holds the ledger and the stock items still until the load commits, then
  * refuses to schedule a drug (`codes`) a facility counts in two base units:
  * its register, one per drug and store, would add them (migration 0100).
+ * A pharmacist adding a drug to the facility's list holds them in the same
+ * mode, which conflicts with itself, so the two never both open a page
+ * (migration 0150).
  */
 async function holdForSchedule(tx: OwnerTx, codes: string[]): Promise<void> {
-  await tx.execute(sql`LOCK TABLE ${stockMovements}, ${stockItems} IN SHARE MODE`);
+  await tx.execute(sql`LOCK TABLE ${stockMovements}, ${stockItems} IN SHARE ROW EXCLUSIVE MODE`);
   if (codes.length === 0)
     return;
   const { rows } = await tx.execute<{ code: string }>(sql`

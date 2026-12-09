@@ -11,7 +11,7 @@ import { recordAudit } from "./audit";
 import { businessDate, dateOfBirthForAge } from "./dates";
 import { isUniqueViolation } from "./db-errors";
 import { DrugFileError, parseCsv } from "./drug-catalogue-load";
-import { formatNumber, issueNumber, periodOf } from "./number-series";
+import { formatNumber, periodOf } from "./number-series";
 import { paperNumberOf } from "./patients";
 import { normalizePhone } from "./phone";
 import { ONE_LINE } from "./validation";
@@ -35,7 +35,7 @@ import { ONE_LINE } from "./validation";
 export const PATIENT_HEADER = ["name", "sex", "age", "seen_on", "phone", "op_number", "residence"] as const;
 export const MAX_PATIENT_ROWS = 10_000;
 const INSERT_CHUNK = 1000;
-const SEXES: Record<string, "male" | "female" | "intersex"> = { m: "male", male: "male", f: "female", female: "female", i: "intersex", intersex: "intersex" };
+const SEXES = new Map<string, "male" | "female" | "intersex">([["m", "male"], ["male", "male"], ["f", "female"], ["female", "female"], ["i", "intersex"], ["intersex", "intersex"]]);
 const DATE_SHAPE = /^\d{4}-\d{2}-\d{2}$/;
 /** The same person, probably: the same names and sex, born within this many years of each other by the ages given. */
 const SAME_PERSON_YEARS = 2;
@@ -83,7 +83,7 @@ function parseRow(fields: string[], row: number, series: OpSeries, today: string
     givenName: words.length >= 2 ? words[0] : null,
     middleNames: middle === "" ? null : middle,
     familyName: words.length >= 2 ? words.at(-1)! : null,
-    sex: SEXES[sex.toLowerCase()] ?? null,
+    sex: SEXES.get(sex.toLowerCase()) ?? null,
     dateOfBirth: null,
     phone: phone === "" ? null : normalizePhone(phone),
     opNumber: null,
@@ -182,7 +182,8 @@ async function checkAcross(tx: AppDb, rows: ImportedPatientRow[]): Promise<void>
   const numbers = [...firstWith.keys()];
   const taken = new Set<string>();
   for (let i = 0; i < numbers.length; i += INSERT_CHUNK) {
-    const found = await tx.select({ number: patientNumbers.number }).from(patientNumbers).where(inArray(patientNumbers.number, numbers.slice(i, i + INSERT_CHUNK)));
+    // In capitals, as search matches a number: the desk writes the series' prefix as it was set, which may be lowercase.
+    const found = await tx.select({ number: sql<string>`upper(${patientNumbers.number})` }).from(patientNumbers).where(inArray(sql`upper(${patientNumbers.number})`, numbers.slice(i, i + INSERT_CHUNK)));
     for (const f of found)
       taken.add(f.number);
   }
@@ -265,12 +266,13 @@ export async function importPatients(tx: AppDb, facilityId: string, csv: string,
   if (refused.length > 0)
     throw new PatientImportError("has_problems", `${refused.length} row${refused.length === 1 ? " has" : "s have"} problems; nothing was loaded`, refused);
 
-  const highest = highestInSeries(rows, series);
-  if (highest > 0) {
-    await tx.update(numberSeriesCounters)
-      .set({ nextValue: sql`greatest(${numberSeriesCounters.nextValue}, ${highest + 1})` })
-      .where(and(eq(numberSeriesCounters.seriesId, series.id), eq(numberSeriesCounters.periodKey, series.periodKey)));
-  }
+  // The counter goes above the highest number kept, and past the numbers issued here, in one update.
+  const issuing = rows.filter(r => !r.opNumber).length;
+  const [reserved] = await tx.update(numberSeriesCounters)
+    .set({ nextValue: sql`greatest(${numberSeriesCounters.nextValue}, ${highestInSeries(rows, series) + 1}) + ${issuing}` })
+    .where(and(eq(numberSeriesCounters.seriesId, series.id), eq(numberSeriesCounters.periodKey, series.periodKey)))
+    .returning({ first: sql<number>`${numberSeriesCounters.nextValue} - ${issuing}` });
+  let next = Number(reserved.first);
 
   const loaded = rows.map(r => ({ id: randomUUID(), row: r }));
   try {
@@ -294,7 +296,7 @@ export async function importPatients(tx: AppDb, facilityId: string, csv: string,
     }
     const numbers: { id: string; number: string }[] = [];
     for (const { id, row: r } of loaded)
-      numbers.push({ id, number: r.opNumber ?? await issueNumber(tx, facilityId, "outpatient") });
+      numbers.push({ id, number: r.opNumber ?? formatNumber(series.prefix, null, next++, series.padding) });
     for (let i = 0; i < numbers.length; i += INSERT_CHUNK)
       await tx.insert(patientNumbers).values(numbers.slice(i, i + INSERT_CHUNK).map(n => ({ facilityId, patientId: n.id, kind: "outpatient" as const, number: n.number })));
   }

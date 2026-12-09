@@ -39,7 +39,7 @@ export class OpeningStockError extends Error {
       has_problems: "Some rows have problems; nothing was loaded",
       store_not_found: "No such store",
       store_retired: "That store is retired",
-      already_opened: "This store's opening stock is already loaded; correct it with an adjustment",
+      already_opened: "This store's opening stock is already loaded; correct a quantity with an adjustment",
       store_has_stock: "Stock has already moved in this store, so its opening stock cannot be loaded; receive it or adjust it instead",
     }[code]);
     this.name = "OpeningStockError";
@@ -132,7 +132,7 @@ function readFile(csv: string): OpeningRow[] {
   if (rows.length === 0)
     throw new OpeningStockError("unreadable", "The file has no stock");
   if (rows.length > MAX_OPENING_ROWS)
-    throw new OpeningStockError("unreadable", `A file holds at most ${MAX_OPENING_ROWS.toLocaleString("en")} rows; split it`);
+    throw new OpeningStockError("unreadable", `A store's opening stock is loaded once, in one file of at most ${MAX_OPENING_ROWS.toLocaleString("en")} rows`);
   return rows.map((fields, i) => parseRow(fields, i + 2));
 }
 

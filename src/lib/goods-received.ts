@@ -72,7 +72,7 @@ export class GoodsReceivedError extends Error {
       batch_moved: "Some of this batch has moved since it was received; correct it with an adjustment instead",
       checker_not_found: "Whoever checked the delivery is not a member of staff here",
       checker_is_receiver: "Someone other than whoever received the delivery checks it",
-      opening_stock: "Opening stock is not reversed; correct it with an adjustment",
+      opening_stock: "Opening stock is not reversed: correct a wrong quantity with an adjustment; for a wrong batch, expiry or cost, write the batch off and receive it again",
     }[code]}`);
     this.name = "GoodsReceivedError";
   }

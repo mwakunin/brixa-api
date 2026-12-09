@@ -128,7 +128,7 @@ function decision(path: string, summary: string, description: string, middleware
   });
 }
 
-export const approveAdjustment = decision("/stock-adjustments/{id}/approve", "Approve a stock adjustment", "By someone other than its asker (rule 24) and, for a stock take's correction, than anyone whose count stands on a line of it (`counted_it`), and than its witness (`witnessed_it`, gap 46); its batches move now.", approvers);
+export const approveAdjustment = decision("/stock-adjustments/{id}/approve", "Approve a stock adjustment", "By someone other than its asker (rule 24) and, for a stock take's correction, than anyone whose count stands on a line of it (`counted_it`), and than its witness (`witnessed_it`, gap 46); its batches move now. A write-off of a drug made controlled after it was asked for, so with no witness, is refused (`became_controlled`): reject it, and ask again naming one.", approvers);
 export const rejectAdjustment = createRoute({
   tags,
   method: "post",
