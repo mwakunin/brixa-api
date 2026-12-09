@@ -256,7 +256,7 @@ The alerts are §2's messages, and these:
 - **The service down:** an uptime check from outside the VM on `https://api.<domain>/health` and `https://app.<domain>`.
 - **The disk filling:** less than 20% free.
 
-**The M-Pesa callback secret.** Caddy writes no access log, and the API leaves the token out of its own. Caddy's error log does record the request when the API cannot be reached, so the `Caddyfile` replaces the token there with `REDACTED`. If an access log is ever turned on in the `Caddyfile`, filter `request>uri` the same way first (§1).
+**The M-Pesa callback secret.** Caddy writes no access log, and the API leaves the token out of its own. Caddy's error log does record the request when the API cannot be reached, so the `Caddyfile` replaces the token there with `REDACTED`, and the whole query too: a search's carries what was typed, often a patient's name or phone (`/patients?REDACTED`). If an access log is ever turned on in the `Caddyfile`, filter `request>uri` the same way first (§1).
 
 ### Secrets
 

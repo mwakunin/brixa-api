@@ -152,6 +152,35 @@ describe("a write sent again with its key", () => {
     expect([refused.status, opened.status]).toEqual([404, 201]);
   });
 
+  it("asks for a write ended by a deadlock to be sent again, and does it once when it is", async () => {
+    const key = randomUUID();
+    const body = newcomer("Wanjiru");
+    let first!: Promise<Response>;
+
+    await db.transaction(async (holder) => {
+      // Holds the OP counter, which the registration waits on, key claimed.
+      await holder.execute(sql`INSERT INTO number_series_counters (facility_id, series_id, period_key) SELECT facility_id, id, 'all' FROM number_series WHERE facility_id = ${h.facility.id} AND kind = 'outpatient' ON CONFLICT DO NOTHING`);
+      await holder.execute(sql`SELECT 1 FROM number_series_counters c JOIN number_series s ON s.id = c.series_id WHERE s.facility_id = ${h.facility.id} AND s.kind = 'outpatient' FOR UPDATE OF c`);
+      first = Promise.resolve(write("/patients", h.nurse, body, key));
+      expect(await waitForBlockedBackend(await backendPid(holder))).toBe(true);
+      // Then waits on the registration's key: Postgres ends the registration, waiting longer.
+      await holder.insert(idempotentRequests).values({ facilityId: h.facility.id, userId: h.nurse.id, key, request: "POST /patients", bodyHash: hashOf(body) });
+      throw new RolledBack();
+    }).catch((err: unknown) => {
+      if (!(err instanceof RolledBack))
+        throw err;
+    });
+
+    const ended = await first;
+    expect([ended.status, ended.headers.get("retry-after")]).toEqual([503, "1"]);
+    expect(await ended.json()).toMatchObject({ code: "try_again" });
+    expect(await registered("Wanjiru")).toBe(0);
+
+    const again = await write("/patients", h.nurse, body, key);
+    expect([again.status, again.headers.get("idempotent-replayed")]).toEqual([201, null]);
+    expect(await registered("Wanjiru")).toBe(1);
+  });
+
   it("keeps each person's keys apart", async () => {
     const key = randomUUID();
 

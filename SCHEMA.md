@@ -57,9 +57,10 @@ A **visit** in the earlier clinic design is an OPD encounter. A **prescription**
   - The key with another method, path or body is refused (`idempotency_key_reused`). A key not 8 to 200 of letters, digits and `. _ : -` is a 422.
   - The answer, which may name a patient, is kept under the facility's row-level security. The nightly close forgets keys more than a day old (`jobs/idempotency.ts`). The runtime role cannot delete them.
   - The staff app's CORS preflight allows the header. Every tenant write declares the 409 (`keyReused`, checked across the description by `app.test.ts`).
+  - **A write that met another** and was ended by Postgres (a deadlock, `40P01`, or a serialization failure, `40001`) kept nothing, its key included. It is answered 503 `{ message, code: "try_again" }` with `Retry-After: 1`, and the screen sends it again with the same key (`lib/on-error.ts`, PR 3).
   - **Known limit, accepted (brixa-api #39):** a replay is not checked again against the reader's access. Within the day a key is kept, the same person resending the same write gets the answer they already had, even if a break-glass grant that let them see a restricted record has since ended. Nothing new is disclosed, and only to them. Checking it again would mean running each route's own access rules on the replay.
 - **Work refused on a closed visit** says why, in one sentence for every route (`lib/visit-closed.ts`, after the design review of 2026-11-21): what happened, when, by whom, and what to do. "This visit was cancelled at 09:40 by Joyce Mwangi. Ask the front desk whether to start a new one." A visit that closed by itself says so. A visit to a sensitive clinic says only "This visit is no longer open", as when and by whom it closed would be told to readers who may not see it (rule 27). The refusal's code is the route's own (`not_open`, or the pharmacy's `visit_closed`).
-- No patient data in URLs, logs, Redis keys, queue payloads, or object keys.
+- No patient data in URLs, logs, Redis keys, queue payloads, or object keys. A search's query is the exception (what was typed: a name, a phone): the API logs a request by its path alone, and Caddy's error log replaces the query (`deploy/vm/Caddyfile`, PR 3).
 - Typed nullable foreign keys plus `CHECK (num_nonnulls(...) = 1)`, never a polymorphic `source_type` / `source_id` pair (rule 22).
 
 ---

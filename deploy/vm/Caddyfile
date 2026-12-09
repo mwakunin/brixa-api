@@ -2,13 +2,16 @@
 # docs/deployment.md §1), with certificates from Let's Encrypt. DOMAIN and
 # ACME_EMAIL come from /etc/brixa/compose.env.
 #
-# M-Pesa callback paths carry a secret token (docs/deployment.md §1):
-# - No access log. The API logs every request itself, without the token
+# M-Pesa callback paths carry a secret token (docs/deployment.md §1), and
+# searches carry what was typed, a patient's name or phone, in the query:
+# - No access log. The API logs every request itself, by its path alone
 #   (`loggedPath` in src/middlewares/pino-logger.ts). If one is ever turned
 #   on here, filter `request>uri` the same way first.
 # - The error log, which records the request when the API cannot be reached
-#   (while it restarts, say), has the token replaced. Cookies and
-#   Authorization are already redacted there by Caddy.
+#   (while it restarts, say), has the token and the whole query replaced:
+#   `/patients?REDACTED`. Caddy 2.10 allows one filter per field, so one
+#   regexp does both. Cookies and Authorization are already redacted there by
+#   Caddy.
 {
 	email {$ACME_EMAIL}
 
@@ -23,7 +26,7 @@
 	log errors {
 		include http.log.error
 		format filter {
-			request>uri regexp ^/webhooks/mpesa/[^/]+ /webhooks/mpesa/REDACTED
+			request>uri regexp ^(/webhooks/mpesa/)[^/?]+|(\?).* ${1}${2}REDACTED
 		}
 	}
 }
