@@ -15,6 +15,12 @@ router.get("/boom", () => {
 router.get("/refused", () => {
   throw new HTTPException(403, { message: "Not for you" });
 });
+/** As Drizzle throws them: the driver's error, with its SQLSTATE, hangs off `cause`. */
+for (const code of ["40P01", "40001"]) {
+  router.get(`/met-another/${code}`, () => {
+    throw new Error(QUERY_ERROR, { cause: Object.assign(new Error("deadlock detected"), { code }) });
+  });
+}
 const app = createTestApp(router);
 
 describe("the error handler", () => {
@@ -26,6 +32,18 @@ describe("the error handler", () => {
     expect(text).not.toContain("secret.person");
     expect(text).not.toContain("Failed query");
     expect(JSON.parse(text)).toEqual({ message: "Internal Server Error", requestId: expect.any(String) });
+  });
+
+  it("asks for a write that met another (a deadlock, a serialization failure) to be sent again, as nothing was kept", async () => {
+    for (const code of ["40P01", "40001"]) {
+      const res = await app.request(`/met-another/${code}`);
+
+      expect(res.status).toBe(503);
+      expect(res.headers.get("retry-after")).toBe("1");
+      const text = await res.text();
+      expect(text).not.toContain("secret.person");
+      expect(JSON.parse(text)).toEqual({ message: "Someone else was changing the same records. Nothing was saved: try again.", code: "try_again" });
+    }
   });
 
   it("keeps a deliberate refusal's own status and message", async () => {

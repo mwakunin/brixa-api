@@ -1,8 +1,10 @@
-import { and, asc, desc, eq, isNull, like, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, getTableColumns, isNull, like, or, sql } from "drizzle-orm";
 
 import type { AppDb } from "@/db";
 
 import { drugCatalogue } from "@/db/schema";
+
+import { isControlled } from "./controlled";
 
 /**
  * The shared drug catalogue (SCHEMA.md §8, P3 slice 4b): medicines at
@@ -47,6 +49,8 @@ export interface DrugMatch {
   doseUnit: string;
   route: DrugRoute;
   controlledSchedule: ControlledSchedule | null;
+  /** Scheduled, or added to the facility's controlled list (gap 46). */
+  controlled: boolean;
 }
 
 /**
@@ -77,6 +81,7 @@ export async function searchDrugs(tx: AppDb, q: string, { nameOnly = false } = {
       doseUnit: drugCatalogue.doseUnit,
       route: drugCatalogue.route,
       controlledSchedule: drugCatalogue.controlledSchedule,
+      controlled: isControlled(drugCatalogue.code),
     })
     .from(drugCatalogue)
     .where(and(
@@ -101,9 +106,16 @@ export async function searchDrugs(tx: AppDb, q: string, { nameOnly = false } = {
     .limit(SEARCH_LIMIT);
 }
 
+/** A drug, with whether it is controlled here: scheduled, or added to the facility's list (gap 46). */
+export type CurrentDrug = Drug & { controlled: boolean };
+
 /** A drug still in the catalogue, or null. */
-export async function currentDrug(tx: AppDb, code: string): Promise<Drug | null> {
-  const [drug] = await tx.select().from(drugCatalogue).where(and(eq(drugCatalogue.code, code), isNull(drugCatalogue.retiredAt))).limit(1);
+export async function currentDrug(tx: AppDb, code: string): Promise<CurrentDrug | null> {
+  const [drug] = await tx
+    .select({ ...getTableColumns(drugCatalogue), controlled: isControlled(drugCatalogue.code) })
+    .from(drugCatalogue)
+    .where(and(eq(drugCatalogue.code, code), isNull(drugCatalogue.retiredAt)))
+    .limit(1);
   return drug ?? null;
 }
 

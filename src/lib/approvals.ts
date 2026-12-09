@@ -143,7 +143,9 @@ const REQUESTS = sql`
   UNION ALL
   SELECT 'stock_adjustment', s.id, s.requested_by, s.requested_at, NULL,
     (SELECT sum(l.value_cents) FROM stock_adjustment_lines l WHERE l.adjustment_id = s.id),
-    st.name, s.reason, NULL, s.status, s.decided_by, s.decided_at,
+    -- Its kind in words, then the asker's own words, needed for other alone (board 14).
+    st.name, CASE s.kind WHEN 'expired' THEN 'Expired' WHEN 'damaged' THEN 'Damaged' WHEN 'lost' THEN 'Lost'
+      WHEN 'found' THEN 'Found' WHEN 'correction' THEN 'Correction' ELSE 'Other' END || coalesce(': ' || s.reason, ''), NULL, s.status, s.decided_by, s.decided_at,
     s.rejection_reason, s.rejection_note, NULL, sa.stand_in_id
   FROM stock_adjustments s
   JOIN stores st ON st.id = s.store_id

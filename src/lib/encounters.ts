@@ -221,7 +221,9 @@ export async function closeEncounter(tx: AppDb, facilityId: string, id: string, 
  * The patient in the visit's queue has gone (gap 43, decided 2026-12-08):
  * they are marked as having left (`markLeft`), and the visit closes as left
  * without being seen unless work is unfinished or money owed. Then it stays
- * open, on the list at closing, and the answer says what is left.
+ * open, on the list at closing, and the answer says what is left. Its time
+ * is taken once the visit is locked, so a call into the room committed while
+ * this waited is never after the patient left.
  */
 export async function leftUnseen(
   tx: AppDb,
@@ -229,9 +231,9 @@ export async function leftUnseen(
   id: string,
   actor: PatientActor,
   clinician: boolean,
-  at = new Date(),
 ): Promise<Pick<VisitStanding, "owedCents" | "unfinished">> {
   await lockEncounter(tx, id);
+  const at = new Date();
   await markLeft(tx, facilityId, id, actor, clinician, at);
   const { state, unfinished, owedCents } = (await standingOf(tx, [id])).get(id)!;
   if (state !== "nothing_left")

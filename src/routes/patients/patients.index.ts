@@ -1,6 +1,8 @@
 import { createTenantRouter } from "@/lib/create-app";
 import { withFacility } from "@/middlewares/tenant";
 
+import * as importHandlers from "./patient-import.handlers";
+import * as importRoutes from "./patient-import.routes";
 import * as handlers from "./patients.handlers";
 import * as routes from "./patients.routes";
 
@@ -10,6 +12,8 @@ router.use(withFacility);
 
 router.openapi(routes.registerPatient, handlers.registerPatient);
 router.openapi(routes.searchPatients, handlers.searchPatients);
+router.openapi(importRoutes.previewPatientImport, importHandlers.previewPatientImport);
+router.openapi(importRoutes.importPatients, importHandlers.importPatients);
 // Before `/patients/{id}`, which would take `same-person` for an id.
 router.openapi(routes.listSamePerson, handlers.listSamePerson);
 router.openapi(routes.getPatient, handlers.getPatient);

@@ -12,6 +12,10 @@ export const PG_ERRORS = {
   UNIQUE_VIOLATION: "23505",
   /** A foreign key was missing or still referenced. */
   FOREIGN_KEY_VIOLATION: "23503",
+  /** Two transactions waited on each other; Postgres ended one of them. */
+  DEADLOCK_DETECTED: "40P01",
+  /** A transaction could not be serialized with another. */
+  SERIALIZATION_FAILURE: "40001",
 } as const;
 
 interface PgErrorLike {

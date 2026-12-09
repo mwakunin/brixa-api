@@ -20,7 +20,9 @@ describe("the drug catalogue file", () => {
   });
 
   it("is read as CSV: quoted fields, doubled quotes, CRLF or LF, a byte-order mark", () => {
-    expect(parseCsv("﻿a,\"b, c\",\"say \"\"hi\"\"\"\r\nd,e,f\n\n")).toEqual([["a", "b, c", "say \"hi\""], ["d", "e", "f"]]);
+    expect(parseCsv("﻿a,\"b, c\",\"say \"\"hi\"\"\"\r\nd,e,f\n\n")).toEqual([{ row: 1, fields: ["a", "b, c", "say \"hi\""] }, { row: 2, fields: ["d", "e", "f"] }]);
+    // A blank line is skipped, and still a row of the sheet, as a quoted field over two lines is one.
+    expect(parseCsv("a\n\n , \n\"b\nc\"\nd")).toEqual([{ row: 1, fields: ["a"] }, { row: 4, fields: ["b\nc"] }, { row: 5, fields: ["d"] }]);
     expect(() => parseCsv("a,\"b")).toThrow(DrugFileError);
     expect(() => parseCsv("PCM,\"500\"0 mg,Tablet")).toThrow(/after a closing quote/);
     expect(() => parseCsv("PCM,Para\"cetamol,Tablet")).toThrow(/quote inside an unquoted field/);

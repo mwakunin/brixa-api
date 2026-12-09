@@ -9,5 +9,7 @@ const router = createTenantRouter();
 router.use(withFacility);
 
 router.openapi(routes.viewRegister, handlers.viewRegister);
+router.openapi(routes.listControlledDrugs, handlers.listControlledDrugs);
+router.openapi(routes.addControlledDrug, handlers.addControlledDrug);
 
 export default router;

@@ -344,10 +344,13 @@ async function pharmacy(staff: Staff, ids: Record<string, string>, drugs: Medici
   const paracetamol = (await send("POST", "/stock-items", staff.admin, { billableItemId: ids["PCM-500"], drugCode: drugs.paracetamol, baseUnit: "tablet", packSize: 100 })).id;
   const lumartem = (await send("POST", "/stock-items", staff.admin, { billableItemId: ids["AL-LUM"], drugCode: drugs.coartem, baseUnit: "tablet", packSize: 24 })).id;
   await send("POST", "/stock-items", staff.admin, { billableItemId: ids["AL-NONE"], drugCode: drugs.coartem, baseUnit: "tablet", packSize: 24 });
+  // The pharmacist checks the storekeeper's delivery against its note.
+  const names: { id: string; name: string }[] = (await send("GET", "/staff/names", staff.storekeeper)).staff;
   await send("POST", "/goods-received", staff.storekeeper, {
     storeId: store,
     supplier: "KEMSA",
     supplierReference: "DN-DEV-0001",
+    checkedBy: names.find(m => m.name === SEED_STAFF.pharmacist.name)!.id,
     lines: [
       { stockItemId: coartem, batchNumber: "AL-2291", expiresOn: addDays(businessDate(), 300), units: 240, totalCostCents: 120_000 },
       { stockItemId: lumartem, batchNumber: "LU-1107", expiresOn: addDays(businessDate(), 200), units: 48, totalCostCents: 76_800 },

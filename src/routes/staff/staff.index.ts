@@ -12,6 +12,7 @@ router.openapi(routes.createInvitation, handlers.createInvitation);
 router.openapi(routes.listInvitations, handlers.listInvitations);
 router.openapi(routes.revokeInvitation, handlers.revokeInvitation);
 router.openapi(routes.listMembers, handlers.listMembers);
+router.openapi(routes.listNames, handlers.listNames);
 router.openapi(routes.setLicence, handlers.setLicence);
 router.openapi(routes.changeRoles, handlers.changeRoles);
 router.openapi(routes.endAccess, handlers.endAccess);

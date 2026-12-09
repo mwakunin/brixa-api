@@ -11,8 +11,8 @@ import { clinicalResponses, facilityHeaders, tenantResponses } from "@/routes/fa
 
 /**
  * Medicines a patient brings back: taken back by the pharmacy, under a
- * current licence; an unfit one approved by the finance manager or a
- * pharmacist other than whoever took it back.
+ * current licence; an unfit one approved by the in-charge or the finance
+ * manager (board 14), never whoever took it back.
  */
 const tags = ["Dispensing"];
 const dispensers = requireClinicalRole(...DISPENSERS);

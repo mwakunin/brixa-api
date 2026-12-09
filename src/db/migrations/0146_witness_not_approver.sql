@@ -1,0 +1,3 @@
+-- The witness to a write-off never approves it: they sign the disposal form apart from the pharmacist and the in-charge (gap 46).
+ALTER TABLE "stock_adjustments" DROP CONSTRAINT "stock_adjustments_witness";--> statement-breakpoint
+ALTER TABLE "stock_adjustments" ADD CONSTRAINT "stock_adjustments_witness" CHECK ("stock_adjustments"."witness_id" IS NULL OR ("stock_adjustments"."witness_id" <> "stock_adjustments"."requested_by" AND ("stock_adjustments"."status" <> 'approved' OR "stock_adjustments"."witness_id" <> "stock_adjustments"."decided_by")));

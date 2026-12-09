@@ -215,9 +215,11 @@ alias dc='docker compose --env-file /etc/brixa/compose.env -f /opt/brixa/compose
    ```
 
    The settings in `/etc/brixa` are this VM's own, with its secrets and the tags set in step 1, so an example is never copied over one. When a release adds a setting, its notes name it, and it is added to the file by hand.
+
+   If the `Caddyfile` changed, recreate Caddy now, before the API stops: `dc up -d --force-recreate caddy`. Caddy reads its file only when it starts, and step 4 does not restart it for a changed file. Recreated first, it already filters its log by the new file while step 3 has the API down, when it logs each request it cannot pass on, a search's included. It has no admin API to reload through, because on the host's network any process on the VM could use one to change where traffic goes.
 3. Stop the API, then migrate with the new image: `dc stop api && dc run --rm api node ./dist/src/db/migrate.js`. The running API is the old release, which may not write what the migrated tables need (a column they now require), and the migrations hold the tables they change locked until the last one ends. A job that falls due meanwhile waits up to five minutes for the API to be back, as after a reboot, and otherwise fails, to be run again by hand (§6's alerts).
 4. `dc up -d`. It starts the API with its new image, and restarts every other service whose image or settings changed. The API and the app restart in seconds. On one VM, from step 3 to here is a short outage, so release outside clinic hours.
-5. If the `Caddyfile` changed: `dc up -d --force-recreate caddy`. Caddy reads its file only when it starts, and step 4 does not restart it for a changed file. It has no admin API to reload through, because on the host's network any process on the VM could use one to change where traffic goes. The same goes for `garage.toml`: `dc up -d --force-recreate garage`.
+5. If `garage.toml` changed: `dc up -d --force-recreate garage`. Garage, like Caddy, reads its file only when it starts, and step 4 does not restart it for a changed file.
 
 ### Backups
 
@@ -256,7 +258,7 @@ The alerts are §2's messages, and these:
 - **The service down:** an uptime check from outside the VM on `https://api.<domain>/health` and `https://app.<domain>`.
 - **The disk filling:** less than 20% free.
 
-**The M-Pesa callback secret.** Caddy writes no access log, and the API leaves the token out of its own. Caddy's error log does record the request when the API cannot be reached, so the `Caddyfile` replaces the token there with `REDACTED`. If an access log is ever turned on in the `Caddyfile`, filter `request>uri` the same way first (§1).
+**The M-Pesa callback secret.** Caddy writes no access log, and the API leaves the token out of its own. Caddy's error log does record the request when the API cannot be reached, so the `Caddyfile` replaces the token there with `REDACTED`, and the whole query too: a search's carries what was typed, often a patient's name or phone (`/patients?REDACTED`). If an access log is ever turned on in the `Caddyfile`, filter `request>uri` the same way first (§1).
 
 ### Secrets
 

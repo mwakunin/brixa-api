@@ -140,17 +140,22 @@ describe("stand-ins", () => {
   it("lapse when the member's access ends: one who returns stands in only if named again", async () => {
     const approve = (id: string) => call("POST", `/adjustments/${id}/approve`, h.facility.id, deputy);
     const standingIn = async () => (await (await call("GET", "/me/facilities", h.facility.id, deputy)).json()).facilities[0].standingIn;
-    expect((await name(deputy, "finance_manager")).status).toBe(201);
+    const states = async () => Object.fromEntries((await (await call("GET", "/stand-ins", h.facility.id, h.admin)).json()).standIns.map((s: { id: string; state: string }) => [s.id, s.state]));
+    const before = await (await name(deputy, "finance_manager")).json();
+    const upcoming = await (await name(deputy, "facility_admin", addDays(TODAY, 1), addDays(TODAY, 2))).json();
     // Their access ended and they were invited back, after the stand-in was named.
     await db.update(memberships).set({ returnedAt: sql`now()` }).where(eq(memberships.id, deputy.actor.membershipId));
 
     expect((await approve((await waiver()).id)).status).toBe(403);
     expect(await standingIn()).toEqual([]);
     expect((await (await call("GET", "/facility", h.facility.id, deputy)).json()).standingIn).toEqual([]);
+    // The list says so: neither will ever stand.
+    expect(await states()).toEqual({ [before.id]: "ended", [upcoming.id]: "ended" });
 
-    expect((await name(deputy, "finance_manager")).status).toBe(201);
+    const again = await (await name(deputy, "finance_manager")).json();
     expect((await approve((await waiver()).id)).status).toBe(200);
     expect(await standingIn()).toEqual([{ forRole: "finance_manager", endsOn: addDays(TODAY, 6) }]);
+    expect((await states())[again.id]).toBe("current");
   });
 
   it("review a break-glass for the in-charge, never their own", async () => {
@@ -213,7 +218,7 @@ describe("approvals", () => {
     })]);
 
     const admin = await (await approvals(h.admin)).json();
-    expect(admin.types.map((t: { type: string }) => t.type)).toEqual(["waiver", "credit_note", "write_off", "adjustment_reversal", "refund", "payment_reversal", "price_change", "break_glass"]);
+    expect(admin.types.map((t: { type: string }) => t.type)).toEqual(["waiver", "credit_note", "write_off", "adjustment_reversal", "refund", "payment_reversal", "price_change", "stock_adjustment", "break_glass"]);
     expect(admin.waiting.map((a: { type: string; id: string }) => [a.type, a.id])).toEqual([
       ["payment_reversal", reversal.id],
       ["price_change", change.id],

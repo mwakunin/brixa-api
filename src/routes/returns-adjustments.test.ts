@@ -7,10 +7,10 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { Hospital, StaffMember } from "@/test/hospital";
 
 import db from "@/db";
-import { auditLog, charges, user } from "@/db/schema";
+import { auditLog, charges, documents, user } from "@/db/schema";
 import { runAsFacility } from "@/db/tenant-transaction";
 import { addDays, businessDate } from "@/lib/dates";
-import { pgErrorCode } from "@/lib/db-errors";
+import { pgConstraintName, pgErrorCode } from "@/lib/db-errors";
 import { recordReturn } from "@/lib/dispense-returns";
 import { loadDrugCatalogue } from "@/lib/drug-catalogue-load";
 import { receiveGoods } from "@/lib/goods-received";
@@ -61,7 +61,7 @@ beforeEach(async () => {
   storekeeper = await staff(["storekeeper"]);
   pharmacy = (await created(await post("/stores", h.admin, { name: "Pharmacy", kind: "pharmacy" }))).id;
   paracetamol = (await created(await post("/stock-items", h.admin, { billableItemId: h.items.tablet, drugCode: "PCM-500-TAB", baseUnit: "tablet", packSize: 100 }))).id;
-  const note = await created(await post("/goods-received", storekeeper, { storeId: pharmacy, supplier: "MEDS", lines: [{ stockItemId: paracetamol, batchNumber: "P1", expiresOn: inDays(300), units: 3000, totalCostCents: 300_000 }] }));
+  const note = await created(await post("/goods-received", storekeeper, { storeId: pharmacy, supplier: "MEDS", checkedBy: h.admin.actor.membershipId, lines: [{ stockItemId: paracetamol, batchNumber: "P1", expiresOn: inDays(300), units: 3000, totalCostCents: 300_000 }] }));
   p1 = note.items[0].batchId;
 });
 
@@ -136,7 +136,8 @@ describe("a patient's return", () => {
     const [listed] = await db.select().from(auditLog).where(eq(auditLog.action, "dispense_return.listed"));
     expect(listed).toMatchObject({ actorId: h.finance.id, detail: { status: "pending", encounters: [encounterId] } });
 
-    expect(await refusal(await post(`/dispense-returns/${back.id}/approve`, pharmacist))).toBe("same_person");
+    // Decided by the in-charge or the finance manager (board 14), never by the pharmacy.
+    expect((await post(`/dispense-returns/${back.id}/approve`, pharmacist)).status).toBe(403);
     const approved = await (await post(`/dispense-returns/${back.id}/approve`, h.finance)).json();
     expect(approved.status).toBe("done");
     expect(await shelf()).toBe(2985);
@@ -170,11 +171,11 @@ describe("a patient's return", () => {
     const change = await (await post("/price-changes", h.admin, { effectiveFrom: businessDate(), reason: "Tariff", lines: [{ billableItemId: morphineItem, unitPriceCents: 10_000 }] })).json();
     await post(`/price-changes/${change.id}/approve`, h.finance);
     const morphine = (await created(await post("/stock-items", h.admin, { billableItemId: morphineItem, drugCode: "MOR-10-INJ", baseUnit: "mL", packSize: 1 }))).id;
-    await created(await post("/goods-received", storekeeper, { storeId: pharmacy, supplier: "MEDS", lines: [{ stockItemId: morphine, batchNumber: "M1", expiresOn: inDays(300), units: 20, totalCostCents: 2000 }] }));
+    await created(await post("/goods-received", storekeeper, { storeId: pharmacy, supplier: "MEDS", checkedBy: h.admin.actor.membershipId, lines: [{ stockItemId: morphine, batchNumber: "M1", expiresOn: inDays(300), units: 20, totalCostCents: 2000 }] }));
     const visit = await created(await post("/encounters", h.nurse, { patientId: await h.patient(), kind: "opd" }));
     const order = await created(await post(`/encounters/${visit.id}/prescriptions`, doctor, { items: [{ drugCode: "MOR-10-INJ", doseAmount: "2", frequency: "stat" }] }));
     const dispense = await created(await post("/dispenses", pharmacist, { orderId: order.id, lines: [{ orderItemId: order.items[0].id, stockItemId: morphine }] }));
-    await post(`/dispenses/${dispense.id}/hand-over`, pharmacist);
+    expect((await post(`/dispenses/${dispense.id}/hand-over`, pharmacist, { witnessId: pharmTech.actor.membershipId })).status).toBe(200);
 
     expect(await refusal(await giveBack(dispense.lines[0].id, { quantity: 1, reason: "Not used", fitForResale: true }, pharmTech), 403)).toBe("controlled_dispenser");
     expect((await giveBack(dispense.lines[0].id, { quantity: 1, reason: "Not used", fitForResale: true }, pharmacist)).status).toBe(201);
@@ -190,6 +191,15 @@ describe("a patient's return", () => {
     // Its code is masked too: a code can name a medicine as well as its name can.
     expect(await seen(h.finance)).toMatchObject({ sensitive: true, code: "-", name: "Medicine", reason: "Not shown: a sensitive medicine" });
     expect(await seen(pharmTech)).toMatchObject({ sensitive: true, name: "PCM-500", reason: "Side effects" });
+
+    // As it is where an unfit return is decided, outside the pharmacy too.
+    for (const [decision, who] of [["approve", h.finance], ["reject", h.admin]] as const) {
+      const unfit = await created(await giveBack(lineId, { quantity: 1, reason: "Damaged", fitForResale: false }));
+      expect(unfit).toMatchObject({ name: "PCM-500", reason: "Damaged" });
+      const decided = await post(`/dispense-returns/${unfit.id}/${decision}`, who);
+      expect(decided.status).toBe(200);
+      expect(await decided.json()).toMatchObject({ sensitive: true, code: "-", name: "Medicine", reason: "Not shown: a sensitive medicine" });
+    }
   });
 });
 
@@ -198,7 +208,7 @@ describe("a stock adjustment", () => {
 
   it("writes off an expired batch only once a second person approves, at the batch's cost", async () => {
     expect(await refusal(await ask({ storeId: pharmacy, kind: "expired", reason: "Past date", lines: [{ batchId: p1, quantity: -10 }] }))).toBe("not_expired");
-    const old = await runAsFacility(h.facility.id, tx => receiveGoods(tx, h.facility.id, { storeId: pharmacy, supplier: "MEDS", lines: [{ stockItemId: paracetamol, batchNumber: "OLD", expiresOn: inDays(-1), units: 40, totalCostCents: 4000 }] }, storekeeper.actor, inDays(-30)));
+    const old = await runAsFacility(h.facility.id, tx => receiveGoods(tx, h.facility.id, { storeId: pharmacy, supplier: "MEDS", checkedBy: h.admin.actor.membershipId, lines: [{ stockItemId: paracetamol, batchNumber: "OLD", expiresOn: inDays(-1), units: 40, totalCostCents: 4000 }] }, storekeeper.actor, inDays(-30)));
     const oldBatch = (await (await call("GET", `/goods-received/${old.note.id}`, h.facility.id, storekeeper)).json()).items[0].batchId;
 
     const asked = await created(await ask({ storeId: pharmacy, kind: "expired", reason: "Past date", lines: [{ batchId: oldBatch, quantity: -40 }] }));
@@ -212,6 +222,39 @@ describe("a stock adjustment", () => {
     expect(await refusal(await post(`/stock-adjustments/${asked.id}/approve`, h.finance))).toBe("not_pending");
   });
 
+  it("prints a disposal form once expired or damaged stock is approved, to sign by hand (gap 46)", async () => {
+    const damaged = await created(await post("/stock-adjustments", storekeeper, { storeId: pharmacy, kind: "damaged", reason: "Wet in the store", lines: [{ batchId: p1, quantity: -10 }] }));
+    expect(damaged).toMatchObject({ disposalFormId: null, witnessId: null, witnessName: null });
+
+    const approved = await (await post(`/stock-adjustments/${damaged.id}/approve`, h.finance)).json();
+    expect(approved).toMatchObject({ status: "approved", disposalFormId: expect.any(String), lines: [expect.objectContaining({ baseUnit: "tablet", quantity: -10 })] });
+    const [form] = await db.select().from(documents).where(eq(documents.id, approved.disposalFormId));
+    expect(form).toMatchObject({ kind: "disposal_form", number: `DSP-${businessDate().slice(0, 4)}-000001`, issuedBy: h.finance.actor.membershipId });
+    expect(form.content).toMatchObject({
+      title: "Disposal form",
+      fields: [
+        { label: "Store", value: "Pharmacy" },
+        { label: "Written off as", value: "Damaged" },
+        { label: "Reason", value: "Wet in the store" },
+        { label: "Asked for by", value: "Test User" },
+        { label: "Approved by", value: "Test User" },
+      ],
+      table: { rows: [["PCM-500 (PCM-500)", "P1", inDays(300), "10 tablet", "KES 10.00"]] },
+      totals: [{ label: "Total value", value: "KES 10.00" }],
+      blanks: ["Date destroyed", "Method of destruction", "Pharmacist", "In-charge", "Witness"],
+    });
+    const [entry] = await db.select().from(auditLog).where(eq(auditLog.action, "stock_adjustment.approved"));
+    expect(entry.detail).toMatchObject({ disposalForm: form.number });
+    // Printed by the stores, the approvers and the auditor.
+    for (const who of [storekeeper, pharmacist, h.admin, h.auditor])
+      expect((await call("GET", `/documents/${form.id}/pdf`, h.facility.id, who)).status).toBe(200);
+    expect((await call("GET", `/documents/${form.id}/pdf`, h.facility.id, h.cashier)).status).toBe(403);
+
+    // Stock lost, or found, is not destroyed: no form.
+    const lost = await created(await post("/stock-adjustments", storekeeper, { storeId: pharmacy, kind: "lost", lines: [{ batchId: p1, quantity: -1 }] }));
+    expect((await (await post(`/stock-adjustments/${lost.id}/approve`, h.finance)).json()).disposalFormId).toBeNull();
+  });
+
   it("puts found stock into no store retired since it was asked for", async () => {
     const lost = await created(await ask({ storeId: pharmacy, kind: "lost", reason: "Stolen", lines: [{ batchId: p1, quantity: -3000 }] }));
     await post(`/stock-adjustments/${lost.id}/approve`, h.finance);
@@ -222,7 +265,7 @@ describe("a stock adjustment", () => {
   });
 
   it("refuses a line worth more than one adjustment records", async () => {
-    const dear = await created(await post("/goods-received", storekeeper, { storeId: pharmacy, supplier: "MEDS", lines: [{ stockItemId: paracetamol, batchNumber: "DEAR", expiresOn: inDays(300), units: 1, totalCostCents: 2_000_000_000 }] }));
+    const dear = await created(await post("/goods-received", storekeeper, { storeId: pharmacy, supplier: "MEDS", checkedBy: h.admin.actor.membershipId, lines: [{ stockItemId: paracetamol, batchNumber: "DEAR", expiresOn: inDays(300), units: 1, totalCostCents: 2_000_000_000 }] }));
 
     const res = await ask({ storeId: pharmacy, kind: "found", reason: "Counted twice", lines: [{ batchId: dear.items[0].batchId, quantity: 2 }] });
 
@@ -235,15 +278,52 @@ describe("a stock adjustment", () => {
     expect(await refusal(await ask({ storeId: pharmacy, kind: "found", reason: "Behind shelf", lines: [{ batchId: randomUUID(), quantity: 5 }] }))).toBe("batch_not_found");
 
     const found = await created(await ask({ storeId: pharmacy, kind: "found", reason: "Behind the shelf", lines: [{ batchId: p1, quantity: 20 }] }));
-    await post(`/stock-adjustments/${found.id}/approve`, pharmacist);
+    await post(`/stock-adjustments/${found.id}/approve`, h.admin);
     expect(await shelf()).toBe(3020);
   });
 
+  it("is approved by the in-charge or the finance manager, never by the stores' staff (board 14)", async () => {
+    const one = await created(await ask({ storeId: pharmacy, kind: "damaged", reason: "Wet", lines: [{ batchId: p1, quantity: -1 }] }));
+    const two = await created(await ask({ storeId: pharmacy, kind: "damaged", reason: "Wet", lines: [{ batchId: p1, quantity: -1 }] }));
+
+    for (const who of [pharmacist, pharmTech, storekeeper])
+      expect((await post(`/stock-adjustments/${one.id}/approve`, who)).status).toBe(403);
+    expect((await (await post(`/stock-adjustments/${one.id}/approve`, h.admin)).json()).status).toBe("approved");
+    expect((await (await post(`/stock-adjustments/${two.id}/approve`, h.finance)).json()).status).toBe("approved");
+    expect(await shelf()).toBe(2998);
+  });
+
+  it("is `other` either way with a note, any other kind with or without one, and Approvals says which (board 14)", async () => {
+    expect((await ask({ storeId: pharmacy, kind: "other", lines: [{ batchId: p1, quantity: -1 }] })).status).toBe(422);
+    expect((await ask({ storeId: pharmacy, kind: "other", reason: " ", lines: [{ batchId: p1, quantity: -1 }] })).status).toBe(422);
+    const off = await created(await ask({ storeId: pharmacy, kind: "other", reason: "Used to train the new staff", lines: [{ batchId: p1, quantity: -3 }] }));
+    const on = await created(await ask({ storeId: pharmacy, kind: "other", reason: "Sent back by the ward", lines: [{ batchId: p1, quantity: 1 }] }));
+    const damaged = await created(await ask({ storeId: pharmacy, kind: "damaged", lines: [{ batchId: p1, quantity: -1 }] }));
+    expect(damaged).toMatchObject({ kind: "damaged", reason: null });
+
+    const { waiting } = await (await call("GET", "/approvals", h.facility.id, h.admin)).json();
+    expect(waiting.filter((a: { type: string }) => a.type === "stock_adjustment").map((a: { id: string; reason: string }) => [a.id, a.reason])).toEqual([
+      [damaged.id, "Damaged"],
+      [on.id, "Other: Sent back by the ward"],
+      [off.id, "Other: Used to train the new staff"],
+    ]);
+    for (const { id } of [off, on, damaged])
+      expect((await post(`/stock-adjustments/${id}/approve`, h.admin)).status).toBe(200);
+    expect(await shelf()).toBe(2997);
+
+    const write = (kind: string, reason: string | null) => db.execute(sql`INSERT INTO stock_adjustments (facility_id, store_id, kind, reason, status, requested_by) VALUES (${h.facility.id}, ${pharmacy}, ${kind}, ${reason}, 'pending', ${storekeeper.actor.membershipId})`).then(() => null, (e: unknown) => e);
+    expect(pgConstraintName(await write("other", null))).toBe("stock_adjustments_reason_present");
+    expect(pgConstraintName(await write("lost", " "))).toBe("stock_adjustments_reason_present");
+    expect(await write("lost", null)).toBeNull();
+  });
+
   it("is decided by someone other than its asker, withdrawn only by them, and rechecks stock when approved", async () => {
-    const one = await created(await ask({ storeId: pharmacy, kind: "lost", reason: "Stolen", lines: [{ batchId: p1, quantity: -3000 }] }, pharmacist));
+    // An in-charge who is also the pharmacist asks, and so does not approve.
+    const inCharge = await staff(["pharmacist", "facility_admin"]);
+    const one = await created(await ask({ storeId: pharmacy, kind: "lost", reason: "Stolen", lines: [{ batchId: p1, quantity: -3000 }] }, inCharge));
     const two = await created(await ask({ storeId: pharmacy, kind: "damaged", reason: "Flood", lines: [{ batchId: p1, quantity: -3000 }] }));
 
-    expect(await refusal(await post(`/stock-adjustments/${one.id}/approve`, pharmacist))).toBe("same_person");
+    expect(await refusal(await post(`/stock-adjustments/${one.id}/approve`, inCharge))).toBe("same_person");
     expect(await refusal(await post(`/stock-adjustments/${one.id}/withdraw`, storekeeper))).toBe("not_requester");
     expect((await (await post(`/stock-adjustments/${one.id}/approve`, h.finance)).json()).status).toBe("approved");
     // The batch is empty now: the second cannot take the same stock again.

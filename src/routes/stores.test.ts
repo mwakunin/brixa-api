@@ -112,7 +112,7 @@ describe("stock items", () => {
       code: "PCM-500",
       name: "PCM-500",
       category: "drug",
-      drug: { code: "PCM-500-TAB", genericName: "Paracetamol", strength: "500 mg", form: "Tablet", doseUnit: "tablet", controlledSchedule: null },
+      drug: { code: "PCM-500-TAB", genericName: "Paracetamol", strength: "500 mg", form: "Tablet", doseUnit: "tablet", controlledSchedule: null, controlled: false },
       baseUnit: "tablet",
       packSize: 1000,
       isActive: true,
@@ -198,7 +198,7 @@ describe("stock items", () => {
     const all = await (await call("GET", "/stock-items", h.facility.id, h.cashier)).json();
     expect(all.items.map((i: { code: string }) => i.code)).toEqual(["AMX-500", "MOR-10"]);
     const filtered = await (await call("GET", "/stock-items?drugCode=mor-10-inj", h.facility.id, h.nurse)).json();
-    expect(filtered.items).toEqual([expect.objectContaining({ code: "MOR-10", drug: expect.objectContaining({ controlledSchedule: "II" }) })]);
+    expect(filtered.items).toEqual([expect.objectContaining({ code: "MOR-10", drug: expect.objectContaining({ controlledSchedule: "II", controlled: true }) })]);
   });
 
   it("changes its pack size or is retired, never its base unit or drug", async () => {

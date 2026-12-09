@@ -535,10 +535,13 @@ export const auditLog = pgTable("audit_log", {
     | "dispense.viewed"
     | "dispense_return.listed"
     | "controlled_register.viewed"
+    | "controlled_drug.added"
     | "stock_take.opened"
     | "stock_take.counted"
     | "stock_take.submitted"
     | "stock_take.cancelled"
+    | "opening_stock.loaded"
+    | "patients.imported"
   >().notNull().references(() => auditActions.action),
   /** What it happened to. Not a foreign key: the log outlives what it names. */
   entityType: text().notNull(),
@@ -624,7 +627,7 @@ export const signInEvents = pgTable("sign_in_events", {
 export const numberSeries = pgTable("number_series", {
   id: uuid().primaryKey().defaultRandom(),
   facilityId: uuid().notNull().references(() => facilities.id),
-  kind: text().$type<"outpatient" | "inpatient" | "admission" | "receipt" | "invoice" | "credit_note" | "refund" | "prescription" | "lab_accession" | "lab_report" | "goods_received" | "stock_transfer" | "stock_take">().notNull(),
+  kind: text().$type<"outpatient" | "inpatient" | "admission" | "receipt" | "invoice" | "credit_note" | "refund" | "prescription" | "lab_accession" | "lab_report" | "goods_received" | "stock_transfer" | "stock_take" | "disposal_form">().notNull(),
   /** Facility-chosen, e.g. `OP`. Applies to numbers issued from now on. */
   prefix: text().notNull(),
   /** Zero-padded width: 4 gives OP0001. A number grows past it, never truncates. */
@@ -635,7 +638,7 @@ export const numberSeries = pgTable("number_series", {
 }, t => [
   unique("number_series_facility_id_kind_key").on(t.facilityId, t.kind),
   unique("number_series_facility_id_id_key").on(t.facilityId, t.id),
-  oneOf("number_series_kind_known", t.kind, ["outpatient", "inpatient", "admission", "receipt", "invoice", "credit_note", "refund", "prescription", "lab_accession", "lab_report", "goods_received", "stock_transfer", "stock_take"]),
+  oneOf("number_series_kind_known", t.kind, ["outpatient", "inpatient", "admission", "receipt", "invoice", "credit_note", "refund", "prescription", "lab_accession", "lab_report", "goods_received", "stock_transfer", "stock_take", "disposal_form"]),
   oneOf("number_series_reset_period_known", t.resetPeriod, ["never", "yearly", "daily"]),
   check("number_series_prefix_shape", sql`${t.prefix} ~ '^[A-Za-z0-9/-]{1,12}$'`),
   check("number_series_padding_range", sql`${t.padding} BETWEEN 1 AND 12`),
@@ -857,7 +860,7 @@ export const invitations = pgTable("invitations", {
 export const documents = pgTable("documents", {
   id: uuid().primaryKey().defaultRandom(),
   facilityId: uuid().notNull().references(() => facilities.id),
-  kind: text().$type<"receipt" | "invoice" | "credit_note" | "refund" | "prescription" | "lab_report">().notNull(),
+  kind: text().$type<"receipt" | "invoice" | "credit_note" | "refund" | "prescription" | "lab_report" | "disposal_form">().notNull(),
   /** From this facility's number series of the same kind. */
   number: text().notNull(),
   /**
@@ -883,7 +886,7 @@ export const documents = pgTable("documents", {
     columns: [t.facilityId, t.issuedBy],
     foreignColumns: [memberships.facilityId, memberships.id],
   }),
-  oneOf("documents_kind_known", t.kind, ["receipt", "invoice", "credit_note", "refund", "prescription", "lab_report"]),
+  oneOf("documents_kind_known", t.kind, ["receipt", "invoice", "credit_note", "refund", "prescription", "lab_report", "disposal_form"]),
   // 20 bytes of base64url: a shorter code typed in by hand would be guessable.
   check("documents_verification_code_shape", sql`${t.verificationCode} ~ '^[A-Za-z0-9_-]{27}$'`),
   // Voided means at some time, for a stated reason; otherwise neither. The
@@ -923,8 +926,9 @@ export const patients = pgTable("patients", {
   sex: text().$type<"male" | "female" | "intersex">(),
   /** E.164 (rule 13). */
   phone: text(),
-  noPhoneReason: text().$type<"no_phone" | "unidentified">(),
-  noIdReason: text().$type<"none_held" | "not_carried" | "unidentified">(),
+  /** `not_recorded` only on a patient imported from the paper register's list, which kept none (gap 51). */
+  noPhoneReason: text().$type<"no_phone" | "unidentified" | "not_recorded">(),
+  noIdReason: text().$type<"none_held" | "not_carried" | "unidentified" | "not_recorded">(),
   /** Brought in unable to say who they are; names are placeholders until identified. */
   unidentified: boolean().default(false).notNull(),
   /**
@@ -964,6 +968,12 @@ export const patients = pgTable("patients", {
   registeredAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
   /** The membership that registered them. */
   registeredBy: uuid().notNull(),
+  /**
+   * Loaded from the paper register's patient list at go-live (gap 51), by the
+   * facility admin, rather than registered at the desk: its ID, and perhaps its
+   * phone, were never recorded, and its date of birth is worked out from an age.
+   */
+  importedAt: timestamp({ withTimezone: true }),
   updatedAt: updatedAt(),
 }, t => [
   unique("patients_facility_id_id_key").on(t.facilityId, t.id),
@@ -1011,8 +1021,12 @@ export const patients = pgTable("patients", {
   index("patients_family_name_index").on(t.facilityId, sql`lower(${t.familyName})`),
   index("patients_phone_index").on(t.facilityId, t.phone),
   oneOf("patients_sex_known", t.sex, ["male", "female", "intersex"]),
-  oneOf("patients_no_phone_reason_known", t.noPhoneReason, ["no_phone", "unidentified"]),
-  oneOf("patients_no_id_reason_known", t.noIdReason, ["none_held", "not_carried", "unidentified"]),
+  oneOf("patients_no_phone_reason_known", t.noPhoneReason, ["no_phone", "unidentified", "not_recorded"]),
+  oneOf("patients_no_id_reason_known", t.noIdReason, ["none_held", "not_carried", "unidentified", "not_recorded"]),
+  check(
+    "patients_not_recorded_imported",
+    sql`(${t.noPhoneReason} IS DISTINCT FROM 'not_recorded' AND ${t.noIdReason} IS DISTINCT FROM 'not_recorded') OR ${t.importedAt} IS NOT NULL`,
+  ),
   check("patients_names_present", sql`length(btrim(${t.givenName})) > 0 AND length(btrim(${t.familyName})) > 0`),
   check("patients_phone_e164", sql`${t.phone} IS NULL OR ${t.phone} ~ '^\\+[1-9][0-9]{7,14}$'`),
   // A phone, or the reason there is none: never neither, never both.
@@ -2766,24 +2780,44 @@ export const goodsReceived = pgTable("goods_received", {
   /** `GRN-2026-000123`. */
   number: text().notNull(),
   storeId: uuid().notNull(),
-  /** As text in v1, since supplier payables come later; the donor, for donated stock. */
-  supplier: text().notNull(),
+  /**
+   * A delivery, or the stock a store held when the system began (gap 33): one
+   * per store, loaded from a counted sheet before anything moved there.
+   */
+  kind: text().$type<"delivery" | "opening">().notNull().default("delivery"),
+  /** As text in v1, since supplier payables come later; the donor, for donated stock. None for opening stock. */
+  supplier: text(),
   /** The supplier's delivery note or invoice number. */
   supplierReference: text(),
   /** The Kenyan day it arrived, which may be before the day it was entered. */
   receivedOn: date({ mode: "string" }).notNull(),
   receivedBy: uuid().notNull(),
+  /**
+   * Who checked the delivery against its note: another member, never its
+   * receiver (gap 46, board 14). Null only on notes from before it was asked.
+   */
+  checkedBy: uuid(),
   createdAt: createdAt(),
 }, t => [
   unique("goods_received_facility_id_id_key").on(t.facilityId, t.id),
   unique("goods_received_number_key").on(t.facilityId, t.number),
   foreignKey({ name: "goods_received_store_fk", columns: [t.facilityId, t.storeId], foreignColumns: [stores.facilityId, stores.id] }),
   foreignKey({ name: "goods_received_received_by_fk", columns: [t.facilityId, t.receivedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
+  foreignKey({ name: "goods_received_checked_by_fk", columns: [t.facilityId, t.checkedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
   index("goods_received_store_index").on(t.facilityId, t.storeId, t.receivedOn),
   check(
     "goods_received_text_present",
     sql`length(btrim(${t.supplier})) > 0 AND (${t.supplierReference} IS NULL OR length(btrim(${t.supplierReference})) > 0)`,
   ),
+  // NOT VALID in its migration: notes from before it was asked name no checker.
+  check("goods_received_checked", sql`${t.kind} = 'opening' OR (${t.checkedBy} IS NOT NULL AND ${t.checkedBy} <> ${t.receivedBy})`),
+  oneOf("goods_received_kind_known", t.kind, ["delivery", "opening"]),
+  // Opening stock was counted, not delivered: no supplier, and loaded by the facility admin alone.
+  check(
+    "goods_received_opening",
+    sql`CASE WHEN ${t.kind} = 'opening' THEN ${t.supplier} IS NULL AND ${t.supplierReference} IS NULL AND ${t.checkedBy} IS NULL ELSE ${t.supplier} IS NOT NULL END`,
+  ),
+  uniqueIndex("goods_received_one_opening").on(t.facilityId, t.storeId).where(sql`${t.kind} = 'opening'`),
 ]);
 
 /**
@@ -2949,6 +2983,8 @@ export const dispenses = pgTable("dispenses", {
   preparedAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
   handedOverBy: uuid(),
   handedOverAt: timestamp({ withTimezone: true }),
+  /** Who saw a controlled drug handed over: another member, chosen from the staff (gap 46, board 20). */
+  witnessId: uuid(),
   cancelledBy: uuid(),
   cancelledAt: timestamp({ withTimezone: true }),
   cancellationReason: text(),
@@ -2960,6 +2996,8 @@ export const dispenses = pgTable("dispenses", {
   foreignKey({ name: "dispenses_prepared_by_fk", columns: [t.facilityId, t.preparedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
   foreignKey({ name: "dispenses_handed_over_by_fk", columns: [t.facilityId, t.handedOverBy], foreignColumns: [memberships.facilityId, memberships.id] }),
   foreignKey({ name: "dispenses_cancelled_by_fk", columns: [t.facilityId, t.cancelledBy], foreignColumns: [memberships.facilityId, memberships.id] }),
+  foreignKey({ name: "dispenses_witness_fk", columns: [t.facilityId, t.witnessId], foreignColumns: [memberships.facilityId, memberships.id] }),
+  check("dispenses_witness", sql`${t.witnessId} IS NULL OR (${t.status} = 'handed_over' AND ${t.witnessId} <> ${t.handedOverBy})`),
   index("dispenses_order_index").on(t.facilityId, t.orderId),
   index("dispenses_status_index").on(t.facilityId, t.status),
   oneOf("dispenses_status_known", t.status, ["prepared", "handed_over", "cancelled"]),
@@ -3030,10 +3068,16 @@ export const stockAdjustments = pgTable("stock_adjustments", {
   id: uuid().primaryKey().defaultRandom(),
   facilityId: uuid().notNull().references(() => facilities.id),
   storeId: uuid().notNull(),
-  kind: text().$type<"expired" | "damaged" | "lost" | "found" | "correction">().notNull(),
-  reason: text().notNull(),
+  /** `other` moves stock either way, and says why in its reason (board 14). */
+  kind: text().$type<"expired" | "damaged" | "lost" | "found" | "correction" | "other">().notNull(),
+  /** The asker's words; needed for `other` only (board 14). */
+  reason: text(),
   status: text().$type<"pending" | "approved" | "rejected" | "withdrawn">().notNull(),
   requestedBy: uuid().notNull(),
+  /** Who saw a controlled drug written off: another member (gap 46, board 20). */
+  witnessId: uuid(),
+  /** The disposal form an approved write-off of expired or damaged stock prints (gap 46). */
+  disposalFormId: uuid(),
   requestedAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
   decidedBy: uuid(),
   decidedAt: timestamp({ withTimezone: true }),
@@ -3045,10 +3089,15 @@ export const stockAdjustments = pgTable("stock_adjustments", {
   foreignKey({ name: "stock_adjustments_store_fk", columns: [t.facilityId, t.storeId], foreignColumns: [stores.facilityId, stores.id] }),
   foreignKey({ name: "stock_adjustments_requested_by_fk", columns: [t.facilityId, t.requestedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
   foreignKey({ name: "stock_adjustments_decided_by_fk", columns: [t.facilityId, t.decidedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
+  foreignKey({ name: "stock_adjustments_witness_fk", columns: [t.facilityId, t.witnessId], foreignColumns: [memberships.facilityId, memberships.id] }),
+  foreignKey({ name: "stock_adjustments_disposal_form_fk", columns: [t.facilityId, t.disposalFormId], foreignColumns: [documents.facilityId, documents.id] }),
+  check("stock_adjustments_disposal_form", sql`${t.disposalFormId} IS NULL OR (${t.status} = 'approved' AND ${t.kind} IN ('expired', 'damaged'))`),
+  // Never its asker, nor whoever approves it.
+  check("stock_adjustments_witness", sql`${t.witnessId} IS NULL OR (${t.witnessId} <> ${t.requestedBy} AND (${t.status} <> 'approved' OR ${t.witnessId} <> ${t.decidedBy}))`),
   index("stock_adjustments_status_index").on(t.facilityId, t.status),
-  oneOf("stock_adjustments_kind_known", t.kind, ["expired", "damaged", "lost", "found", "correction"]),
+  oneOf("stock_adjustments_kind_known", t.kind, ["expired", "damaged", "lost", "found", "correction", "other"]),
   oneOf("stock_adjustments_status_known", t.status, ["pending", "approved", "rejected", "withdrawn"]),
-  check("stock_adjustments_reason_present", sql`length(btrim(${t.reason})) > 0`),
+  check("stock_adjustments_reason_present", sql`(${t.reason} IS NULL OR length(btrim(${t.reason})) > 0) AND (${t.kind} <> 'other' OR ${t.reason} IS NOT NULL)`),
   // Decided once, by someone other than its requester (rule 24); withdrawn by the requester.
   check(
     "stock_adjustments_decision",
@@ -3079,6 +3128,8 @@ export const stockTakes = pgTable("stock_takes", {
   openedAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
   submittedBy: uuid(),
   submittedAt: timestamp({ withTimezone: true }),
+  /** Who saw a count with a controlled drug: another member (gap 46, board 20). */
+  witnessId: uuid(),
   /** The correction its differences asked for; none when the count matched. */
   adjustmentId: uuid(),
   cancelledBy: uuid(),
@@ -3094,6 +3145,8 @@ export const stockTakes = pgTable("stock_takes", {
   foreignKey({ name: "stock_takes_submitted_by_fk", columns: [t.facilityId, t.submittedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
   foreignKey({ name: "stock_takes_cancelled_by_fk", columns: [t.facilityId, t.cancelledBy], foreignColumns: [memberships.facilityId, memberships.id] }),
   foreignKey({ name: "stock_takes_adjustment_fk", columns: [t.facilityId, t.adjustmentId], foreignColumns: [stockAdjustments.facilityId, stockAdjustments.id] }),
+  foreignKey({ name: "stock_takes_witness_fk", columns: [t.facilityId, t.witnessId], foreignColumns: [memberships.facilityId, memberships.id] }),
+  check("stock_takes_witness", sql`${t.witnessId} IS NULL OR (${t.status} = 'submitted' AND ${t.witnessId} <> ${t.submittedBy})`),
   oneOf("stock_takes_scope_known", t.scope, ["store", "items"]),
   oneOf("stock_takes_status_known", t.status, ["counting", "submitted", "cancelled"]),
   check(
@@ -3157,9 +3210,9 @@ export const stockMovements = pgTable("stock_movements", {
   facilityId: uuid().notNull().references(() => facilities.id),
   storeId: uuid().notNull(),
   batchId: uuid().notNull(),
-  kind: text().$type<"receipt" | "receipt_reversed" | "transfer_out" | "transfer_in" | "dispense" | "dispense_cancelled" | "dispense_returned" | "adjustment">().notNull(),
+  kind: text().$type<"receipt" | "receipt_reversed" | "opening_balance" | "transfer_out" | "transfer_in" | "dispense" | "dispense_cancelled" | "dispense_returned" | "adjustment">().notNull(),
   quantity: integer().notNull(),
-  /** The note a receipt, or its reversal, belongs to. */
+  /** The note a receipt, its reversal or an opening balance belongs to. */
   goodsReceivedId: uuid(),
   /** The transfer a batch left one store by, and entered another by (slice 2). */
   transferId: uuid(),
@@ -3182,8 +3235,8 @@ export const stockMovements = pgTable("stock_movements", {
   foreignKey({ name: "stock_movements_recorded_by_fk", columns: [t.facilityId, t.recordedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
   index("stock_movements_store_batch_index").on(t.facilityId, t.storeId, t.batchId),
   index("stock_movements_batch_index").on(t.facilityId, t.batchId),
-  // A batch is received once, and its receipt reversed at most once.
-  uniqueIndex("stock_movements_one_receipt").on(t.batchId).where(sql`${t.kind} = 'receipt'`),
+  // A batch is received, or opened with, once, and its receipt reversed at most once.
+  uniqueIndex("stock_movements_one_receipt").on(t.batchId).where(sql`${t.kind} IN ('receipt', 'opening_balance')`),
   uniqueIndex("stock_movements_one_receipt_reversal").on(t.batchId).where(sql`${t.kind} = 'receipt_reversed'`),
   // A batch leaves by a transfer once, and arrives by it once.
   uniqueIndex("stock_movements_one_transfer_out").on(t.transferId, t.batchId).where(sql`${t.kind} = 'transfer_out'`),
@@ -3194,7 +3247,7 @@ export const stockMovements = pgTable("stock_movements", {
   index("stock_movements_dispense_line_index").on(t.facilityId, t.dispenseLineId),
   // An adjustment's line moves its batch once.
   uniqueIndex("stock_movements_one_adjustment").on(t.stockAdjustmentLineId).where(sql`${t.kind} = 'adjustment'`),
-  oneOf("stock_movements_kind_known", t.kind, ["receipt", "receipt_reversed", "transfer_out", "transfer_in", "dispense", "dispense_cancelled", "dispense_returned", "adjustment"]),
+  oneOf("stock_movements_kind_known", t.kind, ["receipt", "receipt_reversed", "opening_balance", "transfer_out", "transfer_in", "dispense", "dispense_cancelled", "dispense_returned", "adjustment"]),
   // Each kind's sign, its one source, and a reason only where one is asked for.
   check(
     "stock_movements_shape",
@@ -3202,6 +3255,7 @@ export const stockMovements = pgTable("stock_movements", {
       AND ((${t.kind} = 'receipt' AND ${t.quantity} > 0 AND ${t.goodsReceivedId} IS NOT NULL AND ${t.reason} IS NULL)
         OR (${t.kind} = 'receipt_reversed' AND ${t.quantity} < 0 AND ${t.goodsReceivedId} IS NOT NULL
             AND ${t.reason} IS NOT NULL AND length(btrim(${t.reason})) > 0)
+        OR (${t.kind} = 'opening_balance' AND ${t.quantity} > 0 AND ${t.goodsReceivedId} IS NOT NULL AND ${t.reason} IS NULL)
         OR (${t.kind} = 'transfer_out' AND ${t.quantity} < 0 AND ${t.transferId} IS NOT NULL AND ${t.reason} IS NULL)
         OR (${t.kind} = 'transfer_in' AND ${t.quantity} > 0 AND ${t.transferId} IS NOT NULL AND ${t.reason} IS NULL)
         OR (${t.kind} = 'dispense' AND ${t.quantity} < 0 AND ${t.dispenseLineId} IS NOT NULL AND ${t.reason} IS NULL)
@@ -3228,10 +3282,14 @@ export const controlledDrugRegister = pgTable("controlled_drug_register", {
   facilityId: uuid().notNull().references(() => facilities.id),
   storeId: uuid().notNull(),
   drugCode: text().notNull(),
-  /** The movement it records; none for the stock brought forward when a drug's first line is written. */
+  /** The movement it records; none for the stock brought forward when a drug's first line is written, or a count. */
   movementId: uuid(),
   batchId: uuid(),
-  kind: text().$type<"brought_forward" | "receipt" | "receipt_reversed" | "transfer_out" | "transfer_in" | "dispense" | "dispense_cancelled" | "dispense_returned" | "adjustment">().notNull(),
+  kind: text().$type<"brought_forward" | "receipt" | "receipt_reversed" | "opening_balance" | "transfer_out" | "transfer_in" | "dispense" | "dispense_cancelled" | "dispense_returned" | "adjustment" | "count">().notNull(),
+  /** A count's: the stock take, what was counted of the drug in the store, and what the ledger held as it was counted (gap 46). */
+  stockTakeId: uuid(),
+  counted: integer(),
+  expected: integer(),
   /** In base units: in above zero, out below. */
   quantity: integer().notNull(),
   /** The drug's stock in the store after this line, across its items and batches. */
@@ -3250,13 +3308,40 @@ export const controlledDrugRegister = pgTable("controlled_drug_register", {
   foreignKey({ name: "controlled_drug_register_drug_fk", columns: [t.drugCode], foreignColumns: [drugCatalogue.code] }),
   foreignKey({ name: "controlled_drug_register_movement_fk", columns: [t.facilityId, t.movementId], foreignColumns: [stockMovements.facilityId, stockMovements.id] }),
   foreignKey({ name: "controlled_drug_register_batch_fk", columns: [t.facilityId, t.batchId], foreignColumns: [stockBatches.facilityId, stockBatches.id] }),
+  foreignKey({ name: "controlled_drug_register_stock_take_fk", columns: [t.facilityId, t.stockTakeId], foreignColumns: [stockTakes.facilityId, stockTakes.id] }),
   foreignKey({ name: "controlled_drug_register_patient_fk", columns: [t.facilityId, t.patientId], foreignColumns: [patients.facilityId, patients.id] }),
   foreignKey({ name: "controlled_drug_register_prescribed_by_fk", columns: [t.facilityId, t.prescribedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
   foreignKey({ name: "controlled_drug_register_recorded_by_fk", columns: [t.facilityId, t.recordedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
   index("controlled_drug_register_page_index").on(t.facilityId, t.storeId, t.drugCode, t.entry),
-  oneOf("controlled_drug_register_kind_known", t.kind, ["brought_forward", "receipt", "receipt_reversed", "transfer_out", "transfer_in", "dispense", "dispense_cancelled", "dispense_returned", "adjustment"]),
+  // A count once per drug and store.
+  uniqueIndex("controlled_drug_register_one_count").on(t.stockTakeId, t.drugCode).where(sql`${t.kind} = 'count'`),
+  oneOf("controlled_drug_register_kind_known", t.kind, ["brought_forward", "receipt", "receipt_reversed", "opening_balance", "transfer_out", "transfer_in", "dispense", "dispense_cancelled", "dispense_returned", "adjustment", "count"]),
   check("controlled_drug_register_balance_nonnegative", sql`${t.balance} >= 0`),
-  check("controlled_drug_register_source", sql`(${t.kind} = 'brought_forward') = (${t.movementId} IS NULL)`),
+  check("controlled_drug_register_source", sql`(${t.kind} IN ('brought_forward', 'count')) = (${t.movementId} IS NULL)`),
+  check(
+    "controlled_drug_register_count",
+    sql`num_nonnulls(${t.stockTakeId}, ${t.counted}, ${t.expected}) = CASE WHEN ${t.kind} = 'count' THEN 3 ELSE 0 END
+      AND (${t.kind} <> 'count' OR (${t.quantity} = 0 AND ${t.counted} >= 0 AND ${t.expected} >= 0))`,
+  ),
+]);
+
+/**
+ * A drug this facility keeps on its controlled-drug register though no
+ * national schedule lists it (gap 46, board 20): added by a pharmacist, never
+ * removed. Controlled here as a scheduled drug is, everywhere
+ * (`lib/controlled.ts`). Adding one brings what each store holds of it into
+ * the register (a trigger, migration 0144). Append-only.
+ */
+export const facilityControlledDrugs = pgTable("facility_controlled_drugs", {
+  id: uuid().primaryKey().defaultRandom(),
+  facilityId: uuid().notNull().references(() => facilities.id),
+  drugCode: text().notNull(),
+  addedBy: uuid().notNull(),
+  addedAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
+}, t => [
+  unique("facility_controlled_drugs_drug_key").on(t.facilityId, t.drugCode),
+  foreignKey({ name: "facility_controlled_drugs_drug_fk", columns: [t.drugCode], foreignColumns: [drugCatalogue.code] }),
+  foreignKey({ name: "facility_controlled_drugs_added_by_fk", columns: [t.facilityId, t.addedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
 ]);
 
 // ---------------------------------------------------------------------------
@@ -4316,6 +4401,7 @@ export const TENANT_TABLES = [
   "stock_adjustment_lines",
   "sensitive_drugs",
   "controlled_drug_register",
+  "facility_controlled_drugs",
   "stock_takes",
   "stock_take_lines",
 ] as const;

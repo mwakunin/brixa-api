@@ -44,12 +44,13 @@ export const CLINICAL_SERIES = [
 
 /**
  * The stores' series every facility gets at onboarding, yearly and six
- * digits wide (`GRN-2026-000123`). Migrations 0077, 0081 and 0096 backfill them.
+ * digits wide (`GRN-2026-000123`). Migrations 0077, 0081, 0096 and 0147 backfill them.
  */
 export const STOCK_SERIES = [
   ["goods_received", "GRN-"],
   ["stock_transfer", "TRF-"],
   ["stock_take", "STK-"],
+  ["disposal_form", "DSP-"],
 ] as const satisfies readonly (readonly [SeriesKind, string])[];
 
 /**

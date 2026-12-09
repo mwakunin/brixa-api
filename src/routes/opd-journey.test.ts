@@ -85,7 +85,7 @@ beforeEach(async () => {
   mrdt = { testId: test.id, analyteId: test.analytes[0].id };
   pharmacy = (await api("POST", "/stores", h.admin, { name: "Pharmacy", kind: "pharmacy" }, 201)).id;
   coartem = (await api("POST", "/stock-items", h.admin, { billableItemId: tablets, drugCode: "AL-20/120-TAB", baseUnit: "tablet", packSize: 24 }, 201)).id;
-  await api("POST", "/goods-received", pharmacist, { storeId: pharmacy, supplier: "KEMSA", lines: [{ stockItemId: coartem, batchNumber: "AL1", expiresOn: addDays(TODAY, 365), units: 240, totalCostCents: 120_000 }] }, 201);
+  await api("POST", "/goods-received", pharmacist, { storeId: pharmacy, supplier: "KEMSA", checkedBy: h.admin.actor.membershipId, lines: [{ stockItemId: coartem, batchNumber: "AL1", expiresOn: addDays(TODAY, 365), units: 240, totalCostCents: 120_000 }] }, 201);
   await api("PUT", "/mpesa/settings", h.admin, { shortcode: "600123", consumerKey: "consumer-key-1", consumerSecret: "consumer-secret-1", passkey: "stk-passkey-1" });
   [{ callbackToken: token }] = await db.select({ callbackToken: mpesaSettings.callbackToken }).from(mpesaSettings);
   await api("POST", "/cashier-shifts", h.cashier, { openingFloatCents: 0 });
@@ -194,7 +194,7 @@ describe("a day's outpatients (the P3 exit, through the pharmacy for P4's)", () 
     expect(dispense).toMatchObject({ unpaid: true, lines: [expect.objectContaining({ quantity: 24, amountCents: 60_000, batches: [expect.objectContaining({ batchNumber: "AL1" })] })] });
     // She pays at the cashier, and the pharmacist hands it over.
     expect(await paysCash(amina, aminaVisit)).toBe(60_000);
-    expect(await api("POST", `/dispenses/${dispense.id}/hand-over`, pharmacist)).toMatchObject({ status: "handed_over", unpaid: false });
+    expect(await api("POST", `/dispenses/${dispense.id}/hand-over`, pharmacist, {})).toMatchObject({ status: "handed_over", unpaid: false });
 
     // --- Baraka: on an appointment, billed at the end, pays by paybill ---
     const baraka = await register("Baraka");

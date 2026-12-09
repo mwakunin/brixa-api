@@ -65,7 +65,8 @@ export const recordCounts: TenantRouteHandler<RecordCountsRoute> = async (c) => 
 
 export const submitTake: TenantRouteHandler<SubmitTakeRoute> = async (c) => {
   const { id } = c.req.valid("param");
-  return answer(c, () => takes.submitStockTake(c.var.db, c.var.facility.id, id, actorOf(c))) as never;
+  const body = c.req.valid("json");
+  return answer(c, () => takes.submitStockTake(c.var.db, c.var.facility.id, id, body, actorOf(c))) as never;
 };
 
 export const cancelTake: TenantRouteHandler<CancelTakeRoute> = async (c) => {

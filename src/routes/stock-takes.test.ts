@@ -63,7 +63,7 @@ beforeEach(async () => {
   pharmacy = (await created(await post("/stores", h.admin, { name: "Pharmacy", kind: "pharmacy" }))).id;
   main = (await created(await post("/stores", h.admin, { name: "Main store", kind: "main" }))).id;
   paracetamol = (await created(await post("/stock-items", h.admin, { billableItemId: h.items.tablet, drugCode: "PCM-500-TAB", baseUnit: "tablet", packSize: 100 }))).id;
-  const note = await created(await post("/goods-received", storekeeper, { storeId: pharmacy, supplier: "MEDS", lines: [{ stockItemId: paracetamol, batchNumber: "P1", expiresOn: inDays(300), units: 3000, totalCostCents: 300_000 }] }));
+  const note = await created(await post("/goods-received", storekeeper, { storeId: pharmacy, supplier: "MEDS", checkedBy: h.admin.actor.membershipId, lines: [{ stockItemId: paracetamol, batchNumber: "P1", expiresOn: inDays(300), units: 3000, totalCostCents: 300_000 }] }));
   p1 = note.items[0].batchId;
 });
 
@@ -128,7 +128,7 @@ describe("a stock take", () => {
   });
 
   it("adds a batch found on the shelf, one open count per store at a time", async () => {
-    const other = await created(await post("/goods-received", storekeeper, { storeId: main, supplier: "MEDS", lines: [{ stockItemId: paracetamol, batchNumber: "M1", expiresOn: inDays(200), units: 50, totalCostCents: 5000 }] }));
+    const other = await created(await post("/goods-received", storekeeper, { storeId: main, supplier: "MEDS", checkedBy: h.admin.actor.membershipId, lines: [{ stockItemId: paracetamol, batchNumber: "M1", expiresOn: inDays(200), units: 50, totalCostCents: 5000 }] }));
     const take = await created(await post("/stock-takes", storekeeper, { storeId: pharmacy, stockItemIds: [paracetamol] }));
     expect(await refusal(await post("/stock-takes", pharmacist, { storeId: pharmacy }))).toBe("count_open");
 
@@ -146,13 +146,13 @@ describe("a stock take", () => {
     const change = await (await post("/price-changes", h.admin, { effectiveFrom: TODAY, reason: "Tariff", lines: [{ billableItemId: morphineItem, unitPriceCents: 10_000 }] })).json();
     await post(`/price-changes/${change.id}/approve`, h.finance);
     const morphine = (await created(await post("/stock-items", h.admin, { billableItemId: morphineItem, drugCode: "MOR-10-INJ", baseUnit: "mL", packSize: 1 }))).id;
-    const note = await created(await post("/goods-received", storekeeper, { storeId: main, supplier: "KEMSA", lines: [{ stockItemId: morphine, batchNumber: "M1", expiresOn: inDays(300), units: 20, totalCostCents: 2000 }] }));
+    const note = await created(await post("/goods-received", storekeeper, { storeId: main, supplier: "KEMSA", checkedBy: h.admin.actor.membershipId, lines: [{ stockItemId: morphine, batchNumber: "M1", expiresOn: inDays(300), units: 20, totalCostCents: 2000 }] }));
     const take = await created(await post("/stock-takes", storekeeper, { storeId: main }));
     await count(take.id, [{ batchId: note.items[0].batchId, quantity: 20 }]);
 
     // Though nothing differs.
     expect(await refusal(await post(`/stock-takes/${take.id}/submit`, storekeeper), 403)).toBe("controlled_dispenser");
-    expect((await post(`/stock-takes/${take.id}/submit`, pharmacist)).status).toBe(200);
+    expect((await post(`/stock-takes/${take.id}/submit`, pharmacist, { witnessId: storekeeper.actor.membershipId })).status).toBe(200);
 
     const nurse = await staff(["ward_nurse"]);
     expect(await refusal(await post("/stock-takes", nurse, { storeId: pharmacy }), 403)).toBe("ward_store_only");
@@ -204,11 +204,12 @@ describe("a stock take", () => {
 
   it("has its correction approved by someone who neither submitted nor counted it", async () => {
     const take = await created(await post("/stock-takes", storekeeper, { storeId: pharmacy }));
-    // The pharmacist counts; the storekeeper submits.
-    await count(take.id, [{ batchId: p1, quantity: 2990 }], pharmacist);
+    // An in-charge who is also the pharmacist counts; the storekeeper submits.
+    const inCharge = await staff(["pharmacist", "facility_admin"]);
+    await count(take.id, [{ batchId: p1, quantity: 2990 }], inCharge);
     const submitted = await (await post(`/stock-takes/${take.id}/submit`, storekeeper)).json();
 
-    expect(await refusal(await post(`/stock-adjustments/${submitted.adjustmentId}/approve`, pharmacist), 403)).toBe("counted_it");
+    expect(await refusal(await post(`/stock-adjustments/${submitted.adjustmentId}/approve`, inCharge), 403)).toBe("counted_it");
     expect((await post(`/stock-adjustments/${submitted.adjustmentId}/approve`, h.finance)).status).toBe(200);
     expect(await shelf()).toBe(2990);
   });
@@ -233,7 +234,7 @@ describe("a stock take", () => {
 
   it("lists on its sheet a batch that the last correction, approved as the count was opened, brought into the store", async () => {
     // Five of main store's batch turn up on the pharmacy's shelf: none in its ledger until the correction is approved.
-    const other = await created(await post("/goods-received", storekeeper, { storeId: main, supplier: "MEDS", lines: [{ stockItemId: paracetamol, batchNumber: "M1", expiresOn: inDays(200), units: 50, totalCostCents: 5000 }] }));
+    const other = await created(await post("/goods-received", storekeeper, { storeId: main, supplier: "MEDS", checkedBy: h.admin.actor.membershipId, lines: [{ stockItemId: paracetamol, batchNumber: "M1", expiresOn: inDays(200), units: 50, totalCostCents: 5000 }] }));
     const found = other.items[0].batchId as string;
     const first = await created(await post("/stock-takes", storekeeper, { storeId: pharmacy }));
     await count(first.id, [{ batchId: p1, quantity: 3000 }, { batchId: found, quantity: 5 }]);
@@ -275,7 +276,7 @@ describe("a stock take", () => {
     let holderPid = 0;
     const submitting = runAsFacility(h.facility.id, async (tx) => {
       try {
-        await submitStockTake(tx, h.facility.id, take.id, { ...storekeeper.actor, roles: ["storekeeper"], licenceProfession: null });
+        await submitStockTake(tx, h.facility.id, take.id, {}, { ...storekeeper.actor, roles: ["storekeeper"], licenceProfession: null });
         holderPid = await backendPid(tx);
       }
       finally {

@@ -152,6 +152,33 @@ describe("a write sent again with its key", () => {
     expect([refused.status, opened.status]).toEqual([404, 201]);
   });
 
+  it("asks for a write ended by a deadlock to be sent again, and does it once when it is", async () => {
+    // Postgres ends whichever side of a deadlock finds it first, which timing decides. So the registration is ended
+    // as a deadlock ends it, every time: by a trigger raising what a deadlock raises, once its key is claimed.
+    const key = randomUUID();
+    const body = newcomer("Wanjiru");
+    await db.execute(sql.raw(`CREATE FUNCTION test_deadlock() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'deadlock detected, for the test' USING ERRCODE = 'deadlock_detected'; END $$`));
+    await db.execute(sql.raw("CREATE TRIGGER test_deadlock BEFORE INSERT ON patients FOR EACH ROW EXECUTE FUNCTION test_deadlock()"));
+    let response: Response;
+    try {
+      response = await write("/patients", h.nurse, body, key);
+    }
+    finally {
+      await db.execute(sql.raw("DROP TRIGGER test_deadlock ON patients"));
+      await db.execute(sql.raw("DROP FUNCTION test_deadlock()"));
+    }
+
+    expect([response.status, response.headers.get("retry-after")]).toEqual([503, "1"]);
+    expect(await response.json()).toMatchObject({ code: "try_again" });
+    expect(await registered("Wanjiru")).toBe(0);
+
+    // The claim on the key ended with it, so the same key registers her, once.
+    const again = await write("/patients", h.nurse, body, key);
+    expect([again.status, again.headers.get("idempotent-replayed")]).toEqual([201, null]);
+    expect(await registered("Wanjiru")).toBe(1);
+  });
+
   it("keeps each person's keys apart", async () => {
     const key = randomUUID();
 

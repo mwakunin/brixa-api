@@ -7,8 +7,9 @@ import type { ShownNote } from "@/lib/goods-received";
 import type { TenantBindings, TenantRouteHandler } from "@/lib/types";
 
 import * as goods from "@/lib/goods-received";
+import * as opening from "@/lib/opening-stock";
 
-import type { GetNoteRoute, ListNotesRoute, ReceiveGoodsRoute, ReverseBatchRoute } from "./goods-received.routes";
+import type { GetNoteRoute, ListNotesRoute, LoadOpeningStockRoute, PreviewOpeningStockRoute, ReceiveGoodsRoute, ReverseBatchRoute } from "./goods-received.routes";
 
 function actorOf(c: Context<TenantBindings>) {
   return { userId: c.var.user!.id, membershipId: c.var.membership.id };
@@ -22,6 +23,14 @@ function refusal(c: Context, err: unknown) {
   if (NOT_FOUND.has(err.code))
     return c.json({ message: HttpStatusPhrases.NOT_FOUND }, HttpStatusCodes.NOT_FOUND);
   return c.json({ message: err.message, code: err.code, ...(err.line === undefined ? {} : { line: err.line }) }, HttpStatusCodes.CONFLICT);
+}
+
+function openingRefusal(c: Context, err: unknown) {
+  if (!(err instanceof opening.OpeningStockError))
+    return null;
+  if (err.code === "store_not_found")
+    return c.json({ message: HttpStatusPhrases.NOT_FOUND }, HttpStatusCodes.NOT_FOUND);
+  return c.json({ message: err.message, code: err.code, ...(err.rows ? { rows: err.rows } : {}) }, HttpStatusCodes.CONFLICT);
 }
 
 function listedJson(note: goods.ListedNote) {
@@ -76,6 +85,35 @@ export const reverseBatch: TenantRouteHandler<ReverseBatchRoute> = async (c) => 
   }
   catch (err) {
     const refused = refusal(c, err);
+    if (refused)
+      return refused as never;
+    throw err;
+  }
+};
+
+export const previewOpeningStock: TenantRouteHandler<PreviewOpeningStockRoute> = async (c) => {
+  const { id } = c.req.valid("param");
+  const { csv } = c.req.valid("json");
+  try {
+    return c.json(await opening.previewOpeningStock(c.var.db, id, csv), HttpStatusCodes.OK);
+  }
+  catch (err) {
+    const refused = openingRefusal(c, err);
+    if (refused)
+      return refused as never;
+    throw err;
+  }
+};
+
+export const loadOpeningStock: TenantRouteHandler<LoadOpeningStockRoute> = async (c) => {
+  const { id } = c.req.valid("param");
+  const { csv } = c.req.valid("json");
+  try {
+    const { noteId, warnings } = await opening.loadOpeningStock(c.var.db, c.var.facility.id, id, csv, actorOf(c));
+    return c.json({ ...noteJson(await goods.noteShown(c.var.db, noteId)), warnings }, HttpStatusCodes.CREATED);
+  }
+  catch (err) {
+    const refused = openingRefusal(c, err);
     if (refused)
       return refused as never;
     throw err;

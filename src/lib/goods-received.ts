@@ -1,4 +1,5 @@
 import { and, asc, count, desc, eq, inArray, ne, sql, sum } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 
 import type { AppDb } from "@/db";
 import type { MembershipRole } from "@/db/schema";
@@ -48,7 +49,10 @@ export type GoodsReceivedErrorCode
     | "quantity_too_large"
     | "received_in_future"
     | "already_reversed"
-    | "batch_moved";
+    | "batch_moved"
+    | "checker_not_found"
+    | "checker_is_receiver"
+    | "opening_stock";
 
 export class GoodsReceivedError extends Error {
   constructor(readonly code: GoodsReceivedErrorCode, readonly line?: number) {
@@ -66,6 +70,9 @@ export class GoodsReceivedError extends Error {
       received_in_future: "The day received cannot be after today",
       already_reversed: "This line has already been reversed",
       batch_moved: "Some of this batch has moved since it was received; correct it with an adjustment instead",
+      checker_not_found: "Whoever checked the delivery is not a member of staff here",
+      checker_is_receiver: "Someone other than whoever received the delivery checks it",
+      opening_stock: "Opening stock is not reversed: correct a wrong quantity with an adjustment; for a wrong batch, expiry or cost, write the batch off and receive it again. A batch that has expired is only written off",
     }[code]}`);
     this.name = "GoodsReceivedError";
   }
@@ -87,6 +94,8 @@ export interface Delivery {
   supplierReference?: string | null;
   /** The Kenyan day it arrived; today unless given. */
   receivedOn?: string;
+  /** The membership of who checked it against its note (gap 46). */
+  checkedBy: string;
   lines: ReceivedLine[];
 }
 
@@ -156,6 +165,13 @@ export async function receiveGoods(
   const receivedOn = input.receivedOn ?? today;
   if (receivedOn > today)
     throw new GoodsReceivedError("received_in_future");
+  const checkedBy = input.checkedBy.toLowerCase();
+  if (checkedBy === actor.membershipId)
+    throw new GoodsReceivedError("checker_is_receiver");
+  // Held shared, so their access does not end while the note names them.
+  const [checker] = await tx.select({ id: memberships.id }).from(memberships).where(and(eq(memberships.id, checkedBy), eq(memberships.isActive, true))).for("share").limit(1);
+  if (!checker)
+    throw new GoodsReceivedError("checker_not_found");
 
   // Postgres answers a uuid in lowercase, however it was asked for.
   const lines = input.lines.map(l => ({ ...l, stockItemId: l.stockItemId.toLowerCase() }));
@@ -172,6 +188,7 @@ export async function receiveGoods(
     supplierReference: input.supplierReference ?? null,
     receivedOn,
     receivedBy: actor.membershipId,
+    checkedBy,
   }).returning();
   const inserted = await tx.insert(stockBatches)
     .values(batches.map(b => ({ facilityId, goodsReceivedId: note.id, ...b })))
@@ -194,7 +211,7 @@ export async function receiveGoods(
     entityType: "goods_received",
     entityId: note.id,
     summary: `Received ${note.number} into ${store.name}`,
-    detail: { number: note.number, storeId: store.id, supplier: note.supplier, lines: batches.length, totalCostCents },
+    detail: { number: note.number, storeId: store.id, supplier: note.supplier, checkedBy, lines: batches.length, totalCostCents },
   });
   return { note, warnings };
 }
@@ -210,13 +227,16 @@ export async function reverseBatch(tx: AppDb, facilityId: string, id: string, re
   const batchId = id.toLowerCase();
   await lockBatches(tx, facilityId, [batchId]);
   const [batch] = await tx
-    .select({ id: stockBatches.id, line: stockBatches.line, quantity: stockBatches.quantityReceived, goodsReceivedId: stockBatches.goodsReceivedId, number: goodsReceived.number, storeId: goodsReceived.storeId })
+    .select({ id: stockBatches.id, line: stockBatches.line, quantity: stockBatches.quantityReceived, goodsReceivedId: stockBatches.goodsReceivedId, number: goodsReceived.number, kind: goodsReceived.kind, storeId: goodsReceived.storeId })
     .from(stockBatches)
     .innerJoin(goodsReceived, eq(goodsReceived.id, stockBatches.goodsReceivedId))
     .where(eq(stockBatches.id, batchId))
     .limit(1);
   if (!batch)
     throw new GoodsReceivedError("batch_not_found");
+  // Counted, not delivered: a wrong count is put right as a count is, for a second person to approve.
+  if (batch.kind === "opening")
+    throw new GoodsReceivedError("opening_stock");
 
   const others = await tx
     .select({ kind: stockMovements.kind })
@@ -258,10 +278,15 @@ export interface ListedNote {
   number: string;
   storeId: string;
   storeName: string;
-  supplier: string;
+  /** A delivery, or a store's opening stock (gap 33). */
+  kind: "delivery" | "opening";
+  /** None for opening stock. */
+  supplier: string | null;
   supplierReference: string | null;
   receivedOn: string;
   receivedByName: string;
+  /** Null only on a note from before a checker was asked. */
+  checkedByName: string | null;
   createdAt: Date;
   lines: number;
   /** As delivered, reversed lines included. */
@@ -270,11 +295,14 @@ export interface ListedNote {
 
 /** Notes, newest first, `NOTES_PAGE` at a time. Not patient data, so not audited. */
 export async function listNotes(tx: AppDb, filter: { storeId?: string; offset?: number; id?: string } = {}): Promise<ListedNote[]> {
+  const checker = alias(memberships, "checker");
+  const checkerUser = alias(user, "checker_user");
   const rows = await tx
     .select({
       note: goodsReceived,
       storeName: stores.name,
       receivedByName: user.name,
+      checkedByName: checkerUser.name,
       lines: count(stockBatches.id),
       totalCostCents: sum(stockBatches.totalCostCents),
     })
@@ -282,25 +310,29 @@ export async function listNotes(tx: AppDb, filter: { storeId?: string; offset?: 
     .innerJoin(stores, eq(stores.id, goodsReceived.storeId))
     .innerJoin(memberships, eq(memberships.id, goodsReceived.receivedBy))
     .innerJoin(user, eq(user.id, memberships.userId))
+    .leftJoin(checker, eq(checker.id, goodsReceived.checkedBy))
+    .leftJoin(checkerUser, eq(checkerUser.id, checker.userId))
     .innerJoin(stockBatches, eq(stockBatches.goodsReceivedId, goodsReceived.id))
     .where(and(
       filter.storeId ? eq(goodsReceived.storeId, filter.storeId) : undefined,
       filter.id ? eq(goodsReceived.id, filter.id) : undefined,
     ))
-    .groupBy(goodsReceived.id, stores.name, user.name)
+    .groupBy(goodsReceived.id, stores.name, user.name, checkerUser.name)
     .orderBy(desc(goodsReceived.createdAt), desc(goodsReceived.number))
     .limit(NOTES_PAGE)
     .offset(filter.offset ?? 0);
 
-  return rows.map(({ note, storeName, receivedByName, lines, totalCostCents }) => ({
+  return rows.map(({ note, storeName, receivedByName, checkedByName, lines, totalCostCents }) => ({
     id: note.id,
     number: note.number,
     storeId: note.storeId,
     storeName,
+    kind: note.kind,
     supplier: note.supplier,
     supplierReference: note.supplierReference,
     receivedOn: note.receivedOn,
     receivedByName,
+    checkedByName,
     createdAt: note.createdAt,
     lines,
     totalCostCents: Number(totalCostCents),

@@ -80,7 +80,7 @@ export const listApprovals = createRoute({
   description:
     "Every request of the types the caller decides, by role or as a stand-in today: waivers, credit notes, "
     + "write-offs and their reversals, refunds and payment reversals (finance, the in-charge); price changes "
-    + "(the same); stock adjustments (finance, a pharmacist); break-glass reviews (the in-charge). `waiting` "
+    + "(the same); stock adjustments (finance, the in-charge), whose reason is their kind and any words; break-glass reviews (the in-charge). `waiting` "
     + "leaves out the caller's own requests, payments they took and their own break-glass; newest first, "
     + "200 at a time (`offset` for the next page). "
     + "`decided` is every decision since `decidedSince`, by anyone, latest first, 200 at most. `types` lists "

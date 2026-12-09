@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { addDays, ageInYears, businessDate, dateOfBirthForAge, printedAge, printedDate, printedDateTime, startOfBusinessDay } from "./dates";
+import { addDays, ageInYears, businessDate, dateOfBirthForAge, isWrittenDate, printedAge, printedDate, printedDateTime, startOfBusinessDay } from "./dates";
 
 describe("businessDate", () => {
   it.each([
@@ -53,6 +53,13 @@ describe("ages", () => {
 
   it("round-trips: the implied date gives back the stated age", () => {
     expect(ageInYears(dateOfBirthForAge(42, "2026-11-04"), "2026-11-04")).toBe(42);
+  });
+});
+
+describe("a date written in a file", () => {
+  it("is a day of the calendar from 1900, written 2027-03-31", () => {
+    expect(["2027-03-31", "2024-02-29", "1900-01-01"].map(isWrittenDate)).toEqual([true, true, true]);
+    expect(["0000-01-01", "1899-12-31", "2023-02-29", "2023-13-01", "2027-3-31", "31/03/2027", ""].map(isWrittenDate)).toEqual([false, false, false, false, false, false, false]);
   });
 });
 

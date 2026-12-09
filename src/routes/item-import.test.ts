@@ -71,6 +71,7 @@ describe("previewing an item list", () => {
       "CONS,Consultation,drug,PCM-500-TAB,tablet,10,1",
       "MASK,Masks,service,,piece,10,1",
       "LID-2,Injection Lidocaine 2%,drug,,mL,10,1",
+      "ODD,Odd thing,widget,,,,1",
     ));
 
     const { rows } = await res.json();
@@ -85,7 +86,8 @@ describe("previewing an item list", () => {
       "unit_price: shillings, at most two decimals (2.50), or empty for none yet",
     ]);
     expect(problems[7]).toEqual(["code CONS is already a consultation item"]);
-    expect(problems[8]).toEqual(["category: drug or consumable"]);
+    expect(problems[8]).toEqual(["drug_code, base_unit and pack_size: only a drug or consumable has them; leave them empty"]);
+    expect(problems[10]).toEqual(["category: one of consultation, bed_day, lab, imaging, procedure, drug, consumable, service, other"]);
     // A name that starts with its form suggests no drug by the form alone.
     expect(problems[9]).toEqual(["drug_code: needed for a drug; choose its catalogue drug"]);
     expect(rows[7].suggestions).toEqual([]);
@@ -158,6 +160,34 @@ describe("importing an item list", () => {
 
     const [entry] = await db.select().from(auditLog).where(eq(auditLog.action, "stock_items.imported"));
     expect(entry).toMatchObject({ actorId: h.admin.id, detail: { rows: 4, created: ["AMX-500", "ORS", "GLV-M"], priceChangeId: result.priceChangeId } });
+  });
+
+  it("takes every category: a test, a fee or a service is billed only, and priced in the same change (gap 50)", async () => {
+    const res = await importFile(file(
+      "GLV-M,Gloves,consumable,,pair,50,1",
+      "XRAY-CH,Chest X-ray,imaging,,,,1500",
+      "FBC,Full blood count,lab,,,,800",
+      "CONS-SP,Specialist consultation,consultation,,,,2000",
+      "DRS-S,Small dressing,procedure,,,,300.50",
+      "CONS,Consultation,consultation,,,,500",
+    ));
+
+    expect(res.status).toBe(201);
+    const result = await res.json();
+    expect(result).toEqual({ created: 5, stockItemsAdded: 1, unchanged: 1, priceChangeId: expect.any(String) });
+    const items = (await (await call("GET", "/billable-items", h.facility.id, h.admin)).json()).items;
+    expect(Object.fromEntries(items.map((i: { code: string; category: string }) => [i.code, i.category]))).toMatchObject({ "XRAY-CH": "imaging", "FBC": "lab", "CONS-SP": "consultation", "DRS-S": "procedure", "CONS": "consultation" });
+    const stocked = (await (await call("GET", "/stock-items", h.facility.id, pharmacist)).json()).items;
+    expect(stocked.map((i: { code: string }) => i.code)).toEqual(["GLV-M"]);
+    // Today's consultation fee is already KES 500, so only the others are asked for.
+    const change = (await (await call("GET", "/price-changes", h.facility.id, h.finance)).json()).changes.find((c: { id: string }) => c.id === result.priceChangeId);
+    expect(change.lines.map((l: { code: string; unitPriceCents: number }) => [l.code, l.unitPriceCents]).sort()).toEqual([
+      ["CONS-SP", 200_000],
+      ["DRS-S", 30_050],
+      ["FBC", 80_000],
+      ["GLV-M", 100],
+      ["XRAY-CH", 150_000],
+    ]);
   });
 
   it("changes nothing when the same file is imported again, and asks only for a price that differs", async () => {

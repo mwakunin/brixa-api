@@ -165,7 +165,11 @@ export interface ListedStandIn {
   forRole: StandInRole;
   startsOn: string;
   endsOn: string;
-  /** Derived from the days and today: ended early, or past its last day, is `ended`. */
+  /**
+   * Derived from the days and today: ended early, past its last day, or named
+   * before the member's access ended and they came back (it lapsed, as
+   * `standingInOn` holds), is `ended`.
+   */
   state: StandInState;
   namedBy: string;
   namedByName: string | null;
@@ -177,7 +181,14 @@ export interface ListedStandIn {
 
 /** The facility's stand-ins, the latest named first; one by its id. */
 export async function listStandIns(tx: AppDb, id?: string): Promise<ListedStandIn[]> {
-  const rows = await tx.select().from(standIns).where(id ? eq(standIns.id, id) : undefined).orderBy(desc(standIns.namedAt)).limit(200);
+  const rows = (await tx
+    // In the database, to the microsecond, as `standingInOn` compares them.
+    .select({ standIn: standIns, lapsed: sql<boolean>`coalesce(${memberships.returnedAt} > ${standIns.namedAt}, false)` })
+    .from(standIns)
+    .innerJoin(memberships, eq(memberships.id, standIns.membershipId))
+    .where(id ? eq(standIns.id, id) : undefined)
+    .orderBy(desc(standIns.namedAt))
+    .limit(200)).map(r => ({ ...r.standIn, lapsed: r.lapsed }));
   const names = await memberNames(tx, rows.flatMap(r => [r.membershipId, r.namedBy, r.endedBy]));
   const today = businessDate();
   return rows.map(r => ({
@@ -187,7 +198,7 @@ export async function listStandIns(tx: AppDb, id?: string): Promise<ListedStandI
     forRole: r.forRole,
     startsOn: r.startsOn,
     endsOn: r.endsOn,
-    state: r.endedAt !== null || r.endsOn < today ? "ended" : r.startsOn > today ? "upcoming" : "current",
+    state: r.endedAt !== null || r.endsOn < today || r.lapsed ? "ended" : r.startsOn > today ? "upcoming" : "current",
     namedBy: r.namedBy,
     namedByName: nameIn(names, r.namedBy),
     namedAt: r.namedAt,

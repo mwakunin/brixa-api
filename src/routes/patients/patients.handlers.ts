@@ -51,6 +51,7 @@ function recordJson(r: PatientRecord) {
     smsReminders: r.smsReminders,
     recordLock: r.recordLock,
     registeredAt: r.registeredAt.toISOString(),
+    importedAt: r.importedAt?.toISOString() ?? null,
     numbers: r.numbers.map(n => ({ ...n, issuedAt: n.issuedAt.toISOString() })),
     identifiers: r.identifiers.map(i => ({ ...i, addedAt: i.addedAt.toISOString() })),
     contacts: r.contacts.map(contact => ({ ...contact, addedAt: contact.addedAt.toISOString() })),

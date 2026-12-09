@@ -1,12 +1,12 @@
 import type { SQL } from "drizzle-orm";
 
-import { and, asc, desc, eq, gte, inArray, lt } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, lt, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import type { AppDb } from "@/db";
 import type { MembershipRole } from "@/db/schema";
 
-import { breakGlassGrants, controlledDrugRegister, drugCatalogue, memberships, patientNumbers, patients, sensitiveDrugs, stockBatches, stores, user } from "@/db/schema";
+import { breakGlassGrants, controlledDrugRegister, dispenseLines, dispenses, drugCatalogue, goodsReceived, memberships, patientNumbers, patients, sensitiveDrugs, stockAdjustmentLines, stockAdjustments, stockBatches, stockMovements, stockTakes, stores, user } from "@/db/schema";
 
 import type { DispenseActor } from "./dispensing";
 import type { SensitiveCategory } from "./sensitivity";
@@ -24,6 +24,7 @@ import { alertRecorders, standingGrant } from "./sensitivity";
  */
 
 type RegisterRow = typeof controlledDrugRegister.$inferSelect;
+type AdjustmentRow = typeof stockAdjustments.$inferSelect;
 
 /** Who reads the register: the pharmacist in charge, the facility admin, the auditor. */
 export const REGISTER_READERS = ["pharmacist", "facility_admin", "auditor"] as const satisfies readonly MembershipRole[];
@@ -53,6 +54,14 @@ export interface RegisterLine {
   patientHidden: boolean;
   prescriber: Person | null;
   recordedBy: Person | null;
+  /** A receipt's, or its reversal's. */
+  supplier: string | null;
+  supplierReference: string | null;
+  adjustment: { kind: AdjustmentRow["kind"]; reason: string | null } | null;
+  /** Who saw a hand-over, a write-off or a count (gap 46). */
+  witness: string | null;
+  /** What a count found against the book as it was counted. */
+  count: { number: string; counted: number; expected: number } | null;
 }
 
 export interface RegisterPage {
@@ -67,6 +76,8 @@ const prescriber = alias(memberships, "prescriber");
 const prescriberUser = alias(user, "prescriber_user");
 const recorder = alias(memberships, "recorder");
 const recorderUser = alias(user, "recorder_user");
+const witness = alias(memberships, "witness");
+const witnessUser = alias(user, "witness_user");
 
 /**
  * The balance before the first line shown: that line's balance less its
@@ -128,9 +139,25 @@ function pageRows(tx: AppDb, page: SQL | undefined, range: { from?: Date; until?
       opNumber: patientNumbers.number,
       prescriberName: prescriberUser.name,
       recorderName: recorderUser.name,
+      supplier: goodsReceived.supplier,
+      supplierReference: goodsReceived.supplierReference,
+      adjustmentKind: stockAdjustments.kind,
+      adjustmentReason: stockAdjustments.reason,
+      countNumber: stockTakes.number,
+      witnessName: witnessUser.name,
     })
     .from(controlledDrugRegister)
     .leftJoin(stockBatches, eq(stockBatches.id, controlledDrugRegister.batchId))
+    .leftJoin(stockMovements, eq(stockMovements.id, controlledDrugRegister.movementId))
+    .leftJoin(goodsReceived, eq(goodsReceived.id, stockMovements.goodsReceivedId))
+    .leftJoin(stockAdjustmentLines, eq(stockAdjustmentLines.id, stockMovements.stockAdjustmentLineId))
+    .leftJoin(stockAdjustments, eq(stockAdjustments.id, stockAdjustmentLines.adjustmentId))
+    // The hand-over's witness on what it gave; not on its cancellation, or a return.
+    .leftJoin(dispenseLines, and(eq(dispenseLines.id, stockMovements.dispenseLineId), eq(stockMovements.kind, "dispense")))
+    .leftJoin(dispenses, eq(dispenses.id, dispenseLines.dispenseId))
+    .leftJoin(stockTakes, eq(stockTakes.id, controlledDrugRegister.stockTakeId))
+    .leftJoin(witness, eq(witness.id, sql`coalesce(${dispenses.witnessId}, ${stockAdjustments.witnessId}, ${stockTakes.witnessId})`))
+    .leftJoin(witnessUser, eq(witnessUser.id, witness.userId))
     .leftJoin(patients, eq(patients.id, controlledDrugRegister.patientId))
     .leftJoin(patientNumbers, and(eq(patientNumbers.patientId, patients.id), eq(patientNumbers.kind, "outpatient")))
     .leftJoin(prescriber, eq(prescriber.id, controlledDrugRegister.prescribedBy))
@@ -159,6 +186,11 @@ function lineShown(r: PageRow, seen: boolean): RegisterLine {
     patientHidden: r.line.patientId !== null && !seen,
     prescriber: r.line.prescribedBy ? { name: r.prescriberName ?? "", licence: r.line.prescriberLicence } : null,
     recordedBy: r.line.recordedBy ? { name: r.recorderName ?? "", licence: r.line.recorderLicence } : null,
+    supplier: r.supplier,
+    supplierReference: r.supplierReference,
+    adjustment: r.adjustmentKind ? { kind: r.adjustmentKind, reason: r.adjustmentReason } : null,
+    witness: r.witnessName,
+    count: r.line.kind === "count" ? { number: r.countNumber!, counted: r.line.counted!, expected: r.line.expected! } : null,
   };
 }
 
