@@ -165,11 +165,18 @@ function readFile(csv: string, series: OpSeries, today: string): ImportedPatient
 }
 
 /**
- * An OP number on two rows, or already a patient's here, is a problem. The
- * same person twice is only a warning: the paper register has some, and the
- * desk marks them once seen (gap 42).
+ * An OP number on two rows, or already a patient's here, is a problem, as is
+ * one kept as written that the IP series would issue: a patient's numbers
+ * share one key, so the admission given it would be refused. The same person
+ * twice is only a warning: the paper register has some, and the desk marks
+ * them once seen (gap 42).
  */
 async function checkAcross(tx: AppDb, rows: ImportedPatientRow[]): Promise<void> {
+  const [inpatient] = await tx.select({ prefix: numberSeries.prefix, padding: numberSeries.padding }).from(numberSeries).where(eq(numberSeries.kind, "inpatient")).limit(1);
+  for (const r of rows) {
+    if (inpatient && r.opNumberKept && paperNumberOf(r.opNumber!, inpatient.prefix, inpatient.padding))
+      r.problems.push(`op_number: ${r.opNumber} is written as this facility's inpatient numbers are`);
+  }
   const firstWith = new Map<string, number>();
   for (const r of rows) {
     if (!r.opNumber)
