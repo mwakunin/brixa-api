@@ -50,6 +50,10 @@ export const CreateFacilitySchema = z.object({
     // one begin the other: paper number 12 under P1 would be P10012, as OP number 10012 under P is.
     n => ![n.outpatientPrefix, n.inpatientPrefix].some(p => overlap(prefixCore(p), prefixCore(n.paperNumberPrefix))),
     { message: "The paper numbers' prefix must differ from the OP and IP prefixes, and neither may begin the other", path: ["paperNumberPrefix"] },
+  ).refine(
+    // The OP and IP numbers share one key: under P and P1, OP number 10012 and IP number 12 are both P10012.
+    n => !overlap(prefixCore(n.outpatientPrefix), prefixCore(n.inpatientPrefix)),
+    { message: "The OP and IP prefixes must differ, and neither may begin the other", path: ["inpatientPrefix"] },
   ),
   /** The first facility admin, who is emailed an invitation. */
   admin: z.object({

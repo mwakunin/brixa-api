@@ -116,9 +116,12 @@ describe("the patient list", () => {
       "Kito Mwangi,__proto__,40,2024-01-01,,,",
       // Kept as written, it would be the number the first admission is given.
       "Baraka Juma,M,40,2024-01-01,,IP-0001,",
+      // Of the OP series' spelling, past what it reads, which the desk would be given next; and an IP number of any length.
+      "Neema Atieno,F,30,2024-01-01,,OP1000000000,",
+      "Neema Wanjiku,F,30,2024-01-01,,ip 0000000001,",
     ));
     const body = await refusal(res);
-    expect(body).toMatchObject({ code: "has_problems", message: "9 rows have problems; nothing was loaded" });
+    expect(body).toMatchObject({ code: "has_problems", message: "11 rows have problems; nothing was loaded" });
     expect(body.rows.map((r: { row: number; problems: string[] }) => [r.row, r.problems])).toEqual([
       [2, ["name: at least two names, given name first"]],
       [3, [
@@ -134,6 +137,8 @@ describe("the patient list", () => {
       [9, ["age: whole years, 0 to 120"]],
       [11, ["sex: M or F (or I for intersex)"]],
       [12, ["op_number: IP-0001 is written as this facility's inpatient numbers are"]],
+      [13, ["op_number: OP1000000000 is not a number the OP series gives"]],
+      [14, ["op_number: IP 0000000001 is written as this facility's inpatient numbers are"]],
     ]);
     expect(await db.select({ id: patients.id }).from(patients)).toHaveLength(1);
 

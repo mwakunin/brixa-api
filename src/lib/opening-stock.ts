@@ -8,7 +8,7 @@ import type { CsvRecord } from "./drug-catalogue-load";
 import type { PatientActor } from "./patients";
 
 import { recordAudit } from "./audit";
-import { addDays, businessDate } from "./dates";
+import { addDays, businessDate, isWrittenDate } from "./dates";
 import { DrugFileError, parseCsv } from "./drug-catalogue-load";
 import { EXPIRY_WARNING_DAYS, MAX_LINE_QUANTITY } from "./goods-received";
 import { issueNumber } from "./number-series";
@@ -29,7 +29,6 @@ export const MAX_OPENING_ROWS = 5000;
 const MAX_LINE_COST_CENTS = 2_000_000_000;
 /** Shillings a base unit, to four decimals: a tablet from a pack of 30 at KES 350 is 11.6667. */
 const UNIT_COST_SHAPE = /^\d{1,7}(?:\.\d{1,4})?$/;
-const DATE_SHAPE = /^\d{4}-\d{2}-\d{2}$/;
 
 export type OpeningStockErrorCode = "unreadable" | "has_problems" | "store_not_found" | "store_retired" | "already_opened" | "store_has_stock";
 
@@ -67,10 +66,6 @@ export interface OpeningRow {
 
 interface FoundItem { stockItemId: string; name: string; drugCode: string | null; baseUnit: string; packSize: number; isActive: boolean }
 
-function isDate(text: string): boolean {
-  return DATE_SHAPE.test(text) && !Number.isNaN(Date.parse(`${text}T00:00:00Z`)) && new Date(`${text}T00:00:00Z`).toISOString().startsWith(text);
-}
-
 /** Quantity times shillings a unit (to four decimals), rounded to the cent; in BigInt, since the product passes 2^53. */
 function lineCostCents(quantity: number, unitCost: string): number {
   const [whole, fraction = ""] = unitCost.split(".");
@@ -85,7 +80,7 @@ function parseRow(fields: string[], row: number): OpeningRow {
     code: code.toUpperCase(),
     name: null,
     batchNumber: batchNumber === "" ? null : batchNumber,
-    expiresOn: isDate(expiresOn) ? expiresOn : null,
+    expiresOn: isWrittenDate(expiresOn) ? expiresOn : null,
     quantity: /^\d{1,9}$/.test(quantity) && Number(quantity) >= 1 && Number(quantity) <= MAX_LINE_QUANTITY ? Number(quantity) : null,
     baseUnit: null,
     totalCostCents: null,

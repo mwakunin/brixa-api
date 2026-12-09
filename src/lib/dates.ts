@@ -63,6 +63,19 @@ export function ageInYears(dateOfBirth: string, today: string = businessDate()):
 }
 
 /**
+ * A day as a file to load writes it, `2027-03-31`: one the calendar has, from
+ * 1900 on. Earlier ones are a slip, and year 0000, which a date in the
+ * calendar can still read as, is one the database refuses.
+ */
+export function isWrittenDate(text: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text) || text < "1900-01-01")
+    return false;
+  const day = new Date(`${text}T00:00:00Z`);
+  // 2023-02-30 is read as 2 March, and 2023-13-01 not at all.
+  return !Number.isNaN(day.getTime()) && day.toISOString().startsWith(text);
+}
+
+/**
  * The date of birth a stated age implies: today's Kenyan date, `years`
  * earlier. 29 February falls back to the 28th in a year without it.
  */

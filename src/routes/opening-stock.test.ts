@@ -140,11 +140,13 @@ describe("opening stock", () => {
       `PCM-500,PC1,${inDays(300)},5,1`,
       "GLV-M,,,10,1,extra",
       `PCM-500,PC2,${inDays(400)},100000000,9999999`,
+      // A day the calendar has, but the database does not.
+      "GLV-M,G-0000,0000-01-01,1,0",
     ].join("\n");
 
     const res = await load(sheet);
     const body = await refusal(res);
-    expect(body).toMatchObject({ code: "has_problems", message: "6 rows have problems; nothing was loaded" });
+    expect(body).toMatchObject({ code: "has_problems", message: "7 rows have problems; nothing was loaded" });
     expect(body.rows.map((r: { row: number; problems: string[] }) => [r.row, r.problems])).toEqual([
       [2, ["batch_number: needed for a drug"]],
       [3, ["expires_on: a date written 2027-03-31", "quantity: a whole number of base units from 1 to 100,000,000", "unit_cost: shillings a base unit, up to four decimals (11.6667), or 0 for donated stock"]],
@@ -152,6 +154,7 @@ describe("opening stock", () => {
       [6, ["code PCM-500, batch PC1, is also on row 5; add them into one row"]],
       [7, ["has 6 fields, not 5"]],
       [8, ["unit_cost: the row's value comes to more than KES 20,000,000"]],
+      [9, ["expires_on: a date written 2027-03-31"]],
     ]);
     expect(await db.select().from(goodsReceived)).toEqual([]);
 

@@ -182,6 +182,13 @@ describe("onboarding a facility", () => {
     expect(overlap.res.status).toBe(422);
     const within = await onboard(superadmin, { kmhfrCode: "12349", numbering: { inpatientPrefix: "PO-IP", paperNumberPrefix: "PO" } });
     expect(within.res.status).toBe(422);
+    // The OP and IP numbers share one key, so neither series may give one of the other's.
+    const sameSeries = await onboard(superadmin, { kmhfrCode: "12350", numbering: { outpatientPrefix: "A", inpatientPrefix: "a-" } });
+    expect(sameSeries.res.status).toBe(422);
+    expect((await sameSeries.res.json()).error.issues).toEqual([
+      expect.objectContaining({ path: ["numbering", "inpatientPrefix"], message: "The OP and IP prefixes must differ, and neither may begin the other" }),
+    ]);
+    expect((await onboard(superadmin, { kmhfrCode: "12351", numbering: { outpatientPrefix: "OP", inpatientPrefix: "OPD" } })).res.status).toBe(422);
     const own = await onboard(superadmin, { kmhfrCode: "12347", numbering: { paperNumberPrefix: "pb" } });
     const [chosen] = await db.select({ prefix: facilities.paperNumberPrefix }).from(facilities).where(eq(facilities.id, (await own.res.json()).id));
     expect(chosen.prefix).toBe("PB");

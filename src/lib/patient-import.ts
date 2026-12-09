@@ -9,7 +9,7 @@ import type { CsvRecord } from "./drug-catalogue-load";
 import type { PatientActor } from "./patients";
 
 import { recordAudit } from "./audit";
-import { businessDate, dateOfBirthForAge } from "./dates";
+import { businessDate, dateOfBirthForAge, isWrittenDate } from "./dates";
 import { isUniqueViolation } from "./db-errors";
 import { DrugFileError, parseCsv } from "./drug-catalogue-load";
 import { formatNumber, periodOf } from "./number-series";
@@ -37,7 +37,6 @@ export const PATIENT_HEADER = ["name", "sex", "age", "seen_on", "phone", "op_num
 export const MAX_PATIENT_ROWS = 10_000;
 const INSERT_CHUNK = 1000;
 const SEXES = new Map<string, "male" | "female" | "intersex">([["m", "male"], ["male", "male"], ["f", "female"], ["female", "female"], ["i", "intersex"], ["intersex", "intersex"]]);
-const DATE_SHAPE = /^\d{4}-\d{2}-\d{2}$/;
 /** The same person, probably: the same names and sex, born within this many years of each other by the ages given. */
 const SAME_PERSON_YEARS = 2;
 
@@ -71,10 +70,6 @@ export interface ImportedPatientRow {
 
 interface OpSeries { id: string; prefix: string; padding: number; periodKey: string }
 
-function isDate(text: string): boolean {
-  return DATE_SHAPE.test(text) && !Number.isNaN(Date.parse(`${text}T00:00:00Z`)) && new Date(`${text}T00:00:00Z`).toISOString().startsWith(text);
-}
-
 function parseRow(fields: string[], row: number, series: OpSeries, today: string): ImportedPatientRow {
   const [name = "", sex = "", age = "", seenOn = "", phone = "", opNumber = "", residence = ""] = fields.map(f => f.trim());
   const words = name.split(/\s+/).filter(w => w !== "");
@@ -106,7 +101,7 @@ function parseRow(fields: string[], row: number, series: OpSeries, today: string
   const years = /^\d{1,3}$/.test(age) ? Number(age) : null;
   if (years === null || years > 120)
     problem("age: whole years, 0 to 120");
-  if (!isDate(seenOn) || seenOn > today || seenOn < "1900-01-01") {
+  if (!isWrittenDate(seenOn) || seenOn > today) {
     problem("seen_on: the day the age was recorded, written 2024-03-31, not after today");
   }
   else if (years !== null && years <= 120) {
@@ -124,6 +119,10 @@ function parseRow(fields: string[], row: number, series: OpSeries, today: string
     if (inSeries) {
       parsed.opNumber = inSeries;
     }
+    else if (spelledWith(opNumber, series.prefix)) {
+      // OP and digits the series does not read: kept as written, the desk could issue it later.
+      problem(`op_number: ${kept} is not a number the OP series gives`);
+    }
     else if (kept.length > 30 || !ONE_LINE.test(kept)) {
       problem("op_number: up to 30 characters on one line");
     }
@@ -135,6 +134,18 @@ function parseRow(fields: string[], row: number, series: OpSeries, today: string
   if (residence.length > 100 || (residence !== "" && !ONE_LINE.test(residence)))
     problem("residence: up to 100 characters on one line");
   return parsed;
+}
+
+/**
+ * Whether `typed` is `prefix` and digits alone, however spaced or punctuated:
+ * a number that series could give, at any length. One kept as written would
+ * share the key of a number the desk issues later.
+ */
+function spelledWith(typed: string, prefix: string): boolean {
+  const core = (text: string) => text.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const typedCore = core(typed);
+  const prefixCore = core(prefix);
+  return typedCore.startsWith(prefixCore) && /^\d+$/.test(typedCore.slice(prefixCore.length));
 }
 
 async function outpatientSeries(tx: AppDb): Promise<OpSeries> {
@@ -172,9 +183,9 @@ function readFile(csv: string, series: OpSeries, today: string): ImportedPatient
  * them once seen (gap 42).
  */
 async function checkAcross(tx: AppDb, rows: ImportedPatientRow[]): Promise<void> {
-  const [inpatient] = await tx.select({ prefix: numberSeries.prefix, padding: numberSeries.padding }).from(numberSeries).where(eq(numberSeries.kind, "inpatient")).limit(1);
+  const [inpatient] = await tx.select({ prefix: numberSeries.prefix }).from(numberSeries).where(eq(numberSeries.kind, "inpatient")).limit(1);
   for (const r of rows) {
-    if (inpatient && r.opNumberKept && paperNumberOf(r.opNumber!, inpatient.prefix, inpatient.padding))
+    if (inpatient && r.opNumberKept && spelledWith(r.opNumber!, inpatient.prefix))
       r.problems.push(`op_number: ${r.opNumber} is written as this facility's inpatient numbers are`);
   }
   const firstWith = new Map<string, number>();
