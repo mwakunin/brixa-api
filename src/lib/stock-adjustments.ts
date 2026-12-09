@@ -6,6 +6,7 @@ import { billableItems, stockAdjustmentLines, stockAdjustments, stockBatches, st
 
 import type { WitnessRefusal } from "./controlled";
 import type { DispenseActor } from "./dispensing";
+import type { PrintedContent } from "./document-content";
 import type { PatientActor } from "./patients";
 import type { Rejection, RejectionReason } from "./rejections";
 
@@ -13,7 +14,9 @@ import { recordAudit } from "./audit";
 import { isControlled, WITNESS_MESSAGES, witnessFor } from "./controlled";
 import { businessDate } from "./dates";
 import { mayGiveControlled } from "./dispensing";
+import { issueDocument } from "./documents";
 import { memberNames, nameIn } from "./member-names";
+import { formatKes } from "./money";
 import { rejectionColumns, rejectionWords } from "./rejections";
 import { lockBatches } from "./stock-levels";
 
@@ -40,6 +43,7 @@ export type StockAdjustmentErrorCode
     | "not_pending"
     | "same_person"
     | "counted_it"
+    | "witnessed_it"
     | "not_requester"
     | "value_too_large"
     | "store_retired"
@@ -58,6 +62,7 @@ export class StockAdjustmentError extends Error {
       not_pending: "This adjustment has already been decided",
       same_person: "Someone other than whoever asked for it decides it",
       counted_it: "A stock take's correction is approved by someone whose count is on none of its lines",
+      witnessed_it: "Someone other than its witness approves it",
       not_requester: "Only whoever asked for it may withdraw it",
       value_too_large: "That line is worth more than one adjustment records; split it",
       store_retired: "That store has been retired since this was asked for",
@@ -180,6 +185,9 @@ export async function approveStockAdjustment(tx: AppDb, facilityId: string, id: 
     .limit(1);
   if (counted)
     throw new StockAdjustmentError("counted_it");
+  // The witness signs apart from the pharmacist and the in-charge (gap 46, the disposal form).
+  if (adjustment.witnessId === actor.membershipId)
+    throw new StockAdjustmentError("witnessed_it");
   // Held shared, as a delivery or transfer holds it, so the store is not retired while stock moves into it.
   const [store] = await tx.select({ isActive: stores.isActive }).from(stores).where(eq(stores.id, adjustment.storeId)).for("share");
   if (!store.isActive)
@@ -201,15 +209,19 @@ export async function approveStockAdjustment(tx: AppDb, facilityId: string, id: 
     stockAdjustmentLineId: l.id,
     recordedBy: actor.membershipId,
   })));
-  const [approved] = await tx.update(stockAdjustments).set({ status: "approved", decidedBy: actor.membershipId, decidedAt: new Date() }).where(eq(stockAdjustments.id, id)).returning();
+  // Expired or damaged stock is destroyed: its form is printed now, and signed as it is (gap 46).
+  const disposalForm = adjustment.kind === "expired" || adjustment.kind === "damaged"
+    ? await issueDocument(tx, { facilityId, kind: "disposal_form", content: await printedDisposal(tx, adjustment, actor.membershipId), issuedBy: actor })
+    : null;
+  const [approved] = await tx.update(stockAdjustments).set({ status: "approved", decidedBy: actor.membershipId, decidedAt: new Date(), disposalFormId: disposalForm?.id ?? null }).where(eq(stockAdjustments.id, id)).returning();
   await recordAudit(tx, {
     facilityId,
     actorId: actor.userId,
     action: "stock_adjustment.approved",
     entityType: "stock_adjustment",
     entityId: id,
-    summary: `Approved a stock adjustment (${adjustment.kind})`,
-    detail: { valueCents: lines.reduce((sum, l) => sum + l.valueCents, 0) },
+    summary: `Approved a stock adjustment (${adjustment.kind})${disposalForm ? `, disposal form ${disposalForm.number}` : ""}`,
+    detail: { valueCents: lines.reduce((sum, l) => sum + l.valueCents, 0), ...(disposalForm ? { disposalForm: disposalForm.number } : {}) },
   });
   return approved;
 }
@@ -254,9 +266,57 @@ export interface ShownStockAdjustment {
   /** Why a second person rejected it; null unless rejected. */
   rejectionReason: RejectionReason | null;
   rejectionNote: string | null;
+  /** Who saw a controlled drug written off (gap 46). */
+  witnessId: string | null;
+  witnessName: string | null;
+  /** The form an approved write-off of expired or damaged stock printed (gap 46). */
+  disposalFormId: string | null;
   /** Signed: below zero a loss, at the batches' cost. */
   valueCents: number;
-  lines: { batchId: string; batchNumber: string | null; expiresOn: string | null; code: string; name: string; quantity: number; valueCents: number }[];
+  lines: AdjustmentLine[];
+}
+
+interface AdjustmentLine { batchId: string; batchNumber: string | null; expiresOn: string | null; code: string; name: string; baseUnit: string; quantity: number; valueCents: number }
+
+/** Adjustments' lines, by item code, with their batch and item. */
+async function linesOf(tx: AppDb, adjustmentIds: string[]): Promise<Map<string, AdjustmentLine[]>> {
+  const lines = await tx
+    .select({ adjustmentId: stockAdjustmentLines.adjustmentId, batchId: stockAdjustmentLines.batchId, batchNumber: stockBatches.batchNumber, expiresOn: stockBatches.expiresOn, code: billableItems.code, name: billableItems.name, baseUnit: stockItems.baseUnit, quantity: stockAdjustmentLines.quantity, valueCents: stockAdjustmentLines.valueCents })
+    .from(stockAdjustmentLines)
+    .innerJoin(stockBatches, eq(stockBatches.id, stockAdjustmentLines.batchId))
+    .innerJoin(stockItems, eq(stockItems.id, stockBatches.stockItemId))
+    .innerJoin(billableItems, eq(billableItems.id, stockItems.billableItemId))
+    .where(inArray(stockAdjustmentLines.adjustmentId, adjustmentIds))
+    .orderBy(asc(billableItems.code));
+  return new Map([...Map.groupBy(lines, l => l.adjustmentId)].map(([id, own]) => [id, own.map(({ adjustmentId: _, ...l }) => l)]));
+}
+
+/**
+ * The disposal form (gap 46, board 19): what is written off, by batch, at
+ * its cost, who asked and approved, and the witness; then blanks for the
+ * day and method of destruction and the three signatures.
+ */
+async function printedDisposal(tx: AppDb, adjustment: AdjustmentRow, approvedBy: string): Promise<PrintedContent> {
+  const [store] = await tx.select({ name: stores.name }).from(stores).where(eq(stores.id, adjustment.storeId)).limit(1);
+  const lines = (await linesOf(tx, [adjustment.id])).get(adjustment.id) ?? [];
+  const names = await memberNames(tx, [adjustment.requestedBy, approvedBy, adjustment.witnessId]);
+  return {
+    title: "Disposal form",
+    fields: [
+      { label: "Store", value: store.name },
+      { label: "Written off as", value: adjustment.kind === "expired" ? "Expired" : "Damaged" },
+      ...(adjustment.reason ? [{ label: "Reason", value: adjustment.reason }] : []),
+      { label: "Asked for by", value: nameIn(names, adjustment.requestedBy) ?? "" },
+      { label: "Approved by", value: nameIn(names, approvedBy) ?? "" },
+      ...(adjustment.witnessId ? [{ label: "Witness", value: nameIn(names, adjustment.witnessId) ?? "" }] : []),
+    ],
+    table: {
+      columns: [{ label: "Item" }, { label: "Batch" }, { label: "Expires" }, { label: "Quantity", align: "right" }, { label: "Value", align: "right" }],
+      rows: lines.map(l => [`${l.name} (${l.code})`, l.batchNumber ?? "", l.expiresOn ?? "", `${-l.quantity} ${l.baseUnit}`, formatKes(-l.valueCents)]),
+    },
+    totals: [{ label: "Total value", value: formatKes(-lines.reduce((sum, l) => sum + l.valueCents, 0)) }],
+    blanks: ["Date destroyed", "Method of destruction", "Pharmacist", "In-charge", "Witness"],
+  };
 }
 
 /** Adjustments, newest first, 50 a page; `pending` is the approvers' list. Not patient data, so not audited. */
@@ -268,18 +328,10 @@ export async function listStockAdjustments(tx: AppDb, filter: { status?: StockAd
   )).orderBy(desc(stockAdjustments.requestedAt), desc(stockAdjustments.id)).limit(50).offset(filter.offset ?? 0);
   if (adjustments.length === 0)
     return [];
-  const lines = await tx
-    .select({ adjustmentId: stockAdjustmentLines.adjustmentId, batchId: stockAdjustmentLines.batchId, batchNumber: stockBatches.batchNumber, expiresOn: stockBatches.expiresOn, code: billableItems.code, name: billableItems.name, quantity: stockAdjustmentLines.quantity, valueCents: stockAdjustmentLines.valueCents })
-    .from(stockAdjustmentLines)
-    .innerJoin(stockBatches, eq(stockBatches.id, stockAdjustmentLines.batchId))
-    .innerJoin(stockItems, eq(stockItems.id, stockBatches.stockItemId))
-    .innerJoin(billableItems, eq(billableItems.id, stockItems.billableItemId))
-    .where(inArray(stockAdjustmentLines.adjustmentId, adjustments.map(a => a.id)))
-    .orderBy(asc(billableItems.code));
-  const linesOf = Map.groupBy(lines, l => l.adjustmentId);
-  const names = await memberNames(tx, adjustments.flatMap(a => [a.requestedBy, a.decidedBy]));
+  const lines = await linesOf(tx, adjustments.map(a => a.id));
+  const names = await memberNames(tx, adjustments.flatMap(a => [a.requestedBy, a.decidedBy, a.witnessId]));
   return adjustments.map((a) => {
-    const own = (linesOf.get(a.id) ?? []).map(({ adjustmentId: _, ...l }) => l);
+    const own = lines.get(a.id) ?? [];
     return {
       id: a.id,
       storeId: a.storeId,
@@ -294,6 +346,9 @@ export async function listStockAdjustments(tx: AppDb, filter: { status?: StockAd
       decidedAt: a.decidedAt,
       rejectionReason: a.rejectionReason,
       rejectionNote: a.rejectionNote,
+      witnessId: a.witnessId,
+      witnessName: nameIn(names, a.witnessId),
+      disposalFormId: a.disposalFormId,
       valueCents: own.reduce((sum, l) => sum + l.valueCents, 0),
       lines: own,
     };

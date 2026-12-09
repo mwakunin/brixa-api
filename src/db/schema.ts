@@ -625,7 +625,7 @@ export const signInEvents = pgTable("sign_in_events", {
 export const numberSeries = pgTable("number_series", {
   id: uuid().primaryKey().defaultRandom(),
   facilityId: uuid().notNull().references(() => facilities.id),
-  kind: text().$type<"outpatient" | "inpatient" | "admission" | "receipt" | "invoice" | "credit_note" | "refund" | "prescription" | "lab_accession" | "lab_report" | "goods_received" | "stock_transfer" | "stock_take">().notNull(),
+  kind: text().$type<"outpatient" | "inpatient" | "admission" | "receipt" | "invoice" | "credit_note" | "refund" | "prescription" | "lab_accession" | "lab_report" | "goods_received" | "stock_transfer" | "stock_take" | "disposal_form">().notNull(),
   /** Facility-chosen, e.g. `OP`. Applies to numbers issued from now on. */
   prefix: text().notNull(),
   /** Zero-padded width: 4 gives OP0001. A number grows past it, never truncates. */
@@ -636,7 +636,7 @@ export const numberSeries = pgTable("number_series", {
 }, t => [
   unique("number_series_facility_id_kind_key").on(t.facilityId, t.kind),
   unique("number_series_facility_id_id_key").on(t.facilityId, t.id),
-  oneOf("number_series_kind_known", t.kind, ["outpatient", "inpatient", "admission", "receipt", "invoice", "credit_note", "refund", "prescription", "lab_accession", "lab_report", "goods_received", "stock_transfer", "stock_take"]),
+  oneOf("number_series_kind_known", t.kind, ["outpatient", "inpatient", "admission", "receipt", "invoice", "credit_note", "refund", "prescription", "lab_accession", "lab_report", "goods_received", "stock_transfer", "stock_take", "disposal_form"]),
   oneOf("number_series_reset_period_known", t.resetPeriod, ["never", "yearly", "daily"]),
   check("number_series_prefix_shape", sql`${t.prefix} ~ '^[A-Za-z0-9/-]{1,12}$'`),
   check("number_series_padding_range", sql`${t.padding} BETWEEN 1 AND 12`),
@@ -858,7 +858,7 @@ export const invitations = pgTable("invitations", {
 export const documents = pgTable("documents", {
   id: uuid().primaryKey().defaultRandom(),
   facilityId: uuid().notNull().references(() => facilities.id),
-  kind: text().$type<"receipt" | "invoice" | "credit_note" | "refund" | "prescription" | "lab_report">().notNull(),
+  kind: text().$type<"receipt" | "invoice" | "credit_note" | "refund" | "prescription" | "lab_report" | "disposal_form">().notNull(),
   /** From this facility's number series of the same kind. */
   number: text().notNull(),
   /**
@@ -884,7 +884,7 @@ export const documents = pgTable("documents", {
     columns: [t.facilityId, t.issuedBy],
     foreignColumns: [memberships.facilityId, memberships.id],
   }),
-  oneOf("documents_kind_known", t.kind, ["receipt", "invoice", "credit_note", "refund", "prescription", "lab_report"]),
+  oneOf("documents_kind_known", t.kind, ["receipt", "invoice", "credit_note", "refund", "prescription", "lab_report", "disposal_form"]),
   // 20 bytes of base64url: a shorter code typed in by hand would be guessable.
   check("documents_verification_code_shape", sql`${t.verificationCode} ~ '^[A-Za-z0-9_-]{27}$'`),
   // Voided means at some time, for a stated reason; otherwise neither. The
@@ -3051,6 +3051,8 @@ export const stockAdjustments = pgTable("stock_adjustments", {
   requestedBy: uuid().notNull(),
   /** Who saw a controlled drug written off: another member (gap 46, board 20). */
   witnessId: uuid(),
+  /** The disposal form an approved write-off of expired or damaged stock prints (gap 46). */
+  disposalFormId: uuid(),
   requestedAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
   decidedBy: uuid(),
   decidedAt: timestamp({ withTimezone: true }),
@@ -3063,7 +3065,10 @@ export const stockAdjustments = pgTable("stock_adjustments", {
   foreignKey({ name: "stock_adjustments_requested_by_fk", columns: [t.facilityId, t.requestedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
   foreignKey({ name: "stock_adjustments_decided_by_fk", columns: [t.facilityId, t.decidedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
   foreignKey({ name: "stock_adjustments_witness_fk", columns: [t.facilityId, t.witnessId], foreignColumns: [memberships.facilityId, memberships.id] }),
-  check("stock_adjustments_witness", sql`${t.witnessId} IS NULL OR ${t.witnessId} <> ${t.requestedBy}`),
+  foreignKey({ name: "stock_adjustments_disposal_form_fk", columns: [t.facilityId, t.disposalFormId], foreignColumns: [documents.facilityId, documents.id] }),
+  check("stock_adjustments_disposal_form", sql`${t.disposalFormId} IS NULL OR (${t.status} = 'approved' AND ${t.kind} IN ('expired', 'damaged'))`),
+  // Never its asker, nor whoever approves it.
+  check("stock_adjustments_witness", sql`${t.witnessId} IS NULL OR (${t.witnessId} <> ${t.requestedBy} AND (${t.status} <> 'approved' OR ${t.witnessId} <> ${t.decidedBy}))`),
   index("stock_adjustments_status_index").on(t.facilityId, t.status),
   oneOf("stock_adjustments_kind_known", t.kind, ["expired", "damaged", "lost", "found", "correction", "other"]),
   oneOf("stock_adjustments_status_known", t.status, ["pending", "approved", "rejected", "withdrawn"]),

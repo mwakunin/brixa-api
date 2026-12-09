@@ -8,7 +8,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { Hospital, StaffMember } from "@/test/hospital";
 
 import db from "@/db";
-import { auditLog, controlledDrugRegister, dispenses, memberships, stockAdjustments, stockTakes } from "@/db/schema";
+import { auditLog, controlledDrugRegister, dispenses, documents, memberships, stockAdjustments, stockTakes } from "@/db/schema";
 import { runAsFacility } from "@/db/tenant-transaction";
 import { addDays, businessDate } from "@/lib/dates";
 import { pgErrorCode } from "@/lib/db-errors";
@@ -538,22 +538,29 @@ describe("witnesses (gap 46)", () => {
     expect(pgErrorCode(again)).toBe("23505");
   });
 
-  it("see a controlled drug written off, and are not asked for what goes on the shelf, or a drug not controlled", async () => {
+  it("see a controlled drug written off, which they do not approve, and are not asked for what goes on the shelf, or a drug not controlled", async () => {
     const note = await receive(main, morphine, "M1", 50);
     const batchId = note.items[0].batchId;
     const ask = (body: Record<string, unknown>) => post("/stock-adjustments", pharmacist, { storeId: main, ...body });
 
     expect(await refused(await ask({ kind: "damaged", lines: [{ batchId, quantity: -1 }] }))).toBe("witness_needed");
     expect(await refused(await ask({ kind: "damaged", witnessId: pharmacist.actor.membershipId, lines: [{ batchId, quantity: -1 }] }))).toBe("witness_is_actor");
-    const damaged = await created(await ask({ kind: "damaged", witnessId: storekeeper.actor.membershipId, lines: [{ batchId, quantity: -1 }] }));
+    const damaged = await created(await ask({ kind: "damaged", witnessId: h.admin.actor.membershipId, lines: [{ batchId, quantity: -1 }] }));
     expect((await created(await ask({ kind: "found", lines: [{ batchId, quantity: 1 }] }))).status).toBe("pending");
     const ibuprofen = await stockItem("IBU-400", "IBU-400-TAB", "tablet");
     const tablets = await receive(main, ibuprofen, "I1", 100);
     expect((await created(await post("/stock-adjustments", storekeeper, { storeId: main, kind: "damaged", lines: [{ batchId: tablets.items[0].batchId, quantity: -1 }] }))).status).toBe("pending");
 
     const [row] = await db.select().from(stockAdjustments).where(eq(stockAdjustments.id, damaged.id));
-    expect(row.witnessId).toBe(storekeeper.actor.membershipId);
-    expect((await post(`/stock-adjustments/${damaged.id}/approve`, h.admin)).status).toBe(200);
+    expect(row.witnessId).toBe(h.admin.actor.membershipId);
+    // Approved by another than its witness.
+    const byWitness = await post(`/stock-adjustments/${damaged.id}/approve`, h.admin);
+    expect([byWitness.status, (await byWitness.json()).code]).toEqual([403, "witnessed_it"]);
+    const approved = await (await post(`/stock-adjustments/${damaged.id}/approve`, h.finance)).json();
+    expect(approved.witnessName).toBe("Test User");
+    // Its disposal form names the witness, who signs it too.
+    const [form] = await db.select().from(documents).where(eq(documents.id, approved.disposalFormId));
+    expect(form.content.fields).toContainEqual({ label: "Witness", value: "Test User" });
     expect((await read(main)).lines.at(-1)).toMatchObject({ kind: "adjustment", quantityOut: 1, adjustment: { kind: "damaged", reason: null }, witness: "Test User" });
   });
 });

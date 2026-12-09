@@ -7,7 +7,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { Hospital, StaffMember } from "@/test/hospital";
 
 import db from "@/db";
-import { auditLog, charges, user } from "@/db/schema";
+import { auditLog, charges, documents, user } from "@/db/schema";
 import { runAsFacility } from "@/db/tenant-transaction";
 import { addDays, businessDate } from "@/lib/dates";
 import { pgConstraintName, pgErrorCode } from "@/lib/db-errors";
@@ -211,6 +211,39 @@ describe("a stock adjustment", () => {
     expect(approved.status).toBe("approved");
     expect(await shelf()).toBe(3000);
     expect(await refusal(await post(`/stock-adjustments/${asked.id}/approve`, h.finance))).toBe("not_pending");
+  });
+
+  it("prints a disposal form once expired or damaged stock is approved, to sign by hand (gap 46)", async () => {
+    const damaged = await created(await post("/stock-adjustments", storekeeper, { storeId: pharmacy, kind: "damaged", reason: "Wet in the store", lines: [{ batchId: p1, quantity: -10 }] }));
+    expect(damaged).toMatchObject({ disposalFormId: null, witnessId: null, witnessName: null });
+
+    const approved = await (await post(`/stock-adjustments/${damaged.id}/approve`, h.finance)).json();
+    expect(approved).toMatchObject({ status: "approved", disposalFormId: expect.any(String), lines: [expect.objectContaining({ baseUnit: "tablet", quantity: -10 })] });
+    const [form] = await db.select().from(documents).where(eq(documents.id, approved.disposalFormId));
+    expect(form).toMatchObject({ kind: "disposal_form", number: `DSP-${businessDate().slice(0, 4)}-000001`, issuedBy: h.finance.actor.membershipId });
+    expect(form.content).toMatchObject({
+      title: "Disposal form",
+      fields: [
+        { label: "Store", value: "Pharmacy" },
+        { label: "Written off as", value: "Damaged" },
+        { label: "Reason", value: "Wet in the store" },
+        { label: "Asked for by", value: "Test User" },
+        { label: "Approved by", value: "Test User" },
+      ],
+      table: { rows: [["PCM-500 (PCM-500)", "P1", inDays(300), "10 tablet", "KES 10.00"]] },
+      totals: [{ label: "Total value", value: "KES 10.00" }],
+      blanks: ["Date destroyed", "Method of destruction", "Pharmacist", "In-charge", "Witness"],
+    });
+    const [entry] = await db.select().from(auditLog).where(eq(auditLog.action, "stock_adjustment.approved"));
+    expect(entry.detail).toMatchObject({ disposalForm: form.number });
+    // Printed by the stores, the approvers and the auditor.
+    for (const who of [storekeeper, pharmacist, h.admin, h.auditor])
+      expect((await call("GET", `/documents/${form.id}/pdf`, h.facility.id, who)).status).toBe(200);
+    expect((await call("GET", `/documents/${form.id}/pdf`, h.facility.id, h.cashier)).status).toBe(403);
+
+    // Stock lost, or found, is not destroyed: no form.
+    const lost = await created(await post("/stock-adjustments", storekeeper, { storeId: pharmacy, kind: "lost", lines: [{ batchId: p1, quantity: -1 }] }));
+    expect((await (await post(`/stock-adjustments/${lost.id}/approve`, h.finance)).json()).disposalFormId).toBeNull();
   });
 
   it("puts found stock into no store retired since it was asked for", async () => {

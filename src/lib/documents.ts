@@ -44,6 +44,8 @@ export const DOCUMENT_READERS: Record<DocumentKind, readonly MembershipRole[]> =
   prescription: ["doctor", "clinical_officer", "nurse", "ward_nurse", "pharmacist", "pharm_tech"],
   // Clinical, like results: the clinicians, and the lab that prints it for a walk-in.
   lab_report: ["doctor", "clinical_officer", "nurse", "ward_nurse", "lab_tech", "lab_supervisor"],
+  // Stores: who asks for a write-off, who approves it, and the auditor (gap 46).
+  disposal_form: ["pharmacist", "storekeeper", "facility_admin", "finance_manager", "auditor"],
 };
 
 export function mayRead(roles: readonly MembershipRole[], kind: DocumentKind): boolean {

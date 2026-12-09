@@ -39,9 +39,14 @@ const AdjustmentSchema = z.object({
   decidedAt: z.string().nullable(),
   /** Why a second person rejected it, shown to the asker; null unless rejected. */
   ...rejectionSchema,
+  /** Who saw a controlled drug written off (gap 46). */
+  witnessId: z.uuid().nullable(),
+  witnessName: z.string().nullable(),
+  /** An approved write-off of expired or damaged stock: its disposal form, printed at `/documents/{id}/pdf` (gap 46). */
+  disposalFormId: z.uuid().nullable(),
   /** Signed, at the batches' cost: below zero a loss. */
   valueCents: z.number(),
-  lines: z.array(z.object({ batchId: z.uuid(), batchNumber: z.string().nullable(), expiresOn: z.string().nullable(), code: z.string(), name: z.string(), quantity: z.number(), valueCents: z.number() })),
+  lines: z.array(z.object({ batchId: z.uuid(), batchNumber: z.string().nullable(), expiresOn: z.string().nullable(), code: z.string(), name: z.string(), baseUnit: z.string(), quantity: z.number(), valueCents: z.number() })),
 });
 
 const RequestBodySchema = z.strictObject({
@@ -123,7 +128,7 @@ function decision(path: string, summary: string, description: string, middleware
   });
 }
 
-export const approveAdjustment = decision("/stock-adjustments/{id}/approve", "Approve a stock adjustment", "By someone other than its asker (rule 24) and, for a stock take's correction, than anyone whose count stands on a line of it (`counted_it`); its batches move now.", approvers);
+export const approveAdjustment = decision("/stock-adjustments/{id}/approve", "Approve a stock adjustment", "By someone other than its asker (rule 24) and, for a stock take's correction, than anyone whose count stands on a line of it (`counted_it`), and than its witness (`witnessed_it`, gap 46); its batches move now.", approvers);
 export const rejectAdjustment = createRoute({
   tags,
   method: "post",
