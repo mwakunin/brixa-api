@@ -180,7 +180,7 @@ One listed exception: notices about a person's own sign-in are sent straight aft
 | Visit finish | Scheduler, every 15 minutes | Fan out per facility; close outpatient visits with nothing pending (`src/lib/visit-finish.ts`) |
 | Daily report | Scheduler, daily | Fan out per facility; generate the summary |
 
-Expiry and low-stock alerts are not a job: `GET /stock-alerts` works them out from the ledger when read (`ROADMAP.md` P4, slice 6).
+Expiry and low-stock alerts are not a job: `GET /stock-alerts` works them out from the ledger when read (`ROADMAP.md` P4, slice 6). Nor are the cashier's takings: `GET /reports/takings` works them out when read (`SCHEMA.md` §7.7).
 
 **File storage.** One bucket per environment, not per facility. Tenant-prefixed random keys, e.g. `tenants/{facilityId}/patients/{patientId}/{uuid}`. Public access prevention on, uniform bucket-level access, versioning and soft delete on, Data Access audit logs on. Sign URLs via the service account's IAM `signBlob` permission, not key files. Validate file type and size; strip image EXIF data; scan external documents. Keep all access behind a small storage interface (`put`, `get`, `createSignedUrl`, `delete`): `src/lib/storage.ts`, with `newObjectKey` for keys and `src/lib/object-storage.ts` for the configured driver. Bucket location cannot be changed after creation.
 

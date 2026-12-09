@@ -42,7 +42,10 @@ export function businessDate(at: Date = new Date()): string {
 /** The Kenyan day `days` after (or before, if negative) `date`. */
 export function addDays(date: string, days: number): string {
   const [y, m, d] = date.split("-").map(Number);
-  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+  // Not Date.UTC, which reads a year before 100 as 1900 and after.
+  const shifted = new Date(0);
+  shifted.setUTCFullYear(y, m - 1, d + days);
+  return shifted.toISOString().slice(0, 10);
 }
 
 /**

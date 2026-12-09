@@ -25,6 +25,11 @@ describe("business days in Kenya", () => {
     expect(addDays("2026-03-01", -1)).toBe("2026-02-28");
   });
 
+  it("keep a year before 100 as it is, never as 1900 and after", () => {
+    expect(addDays("0099-12-31", 1)).toBe("0100-01-01");
+    expect(addDays("0050-06-15", 0)).toBe("0050-06-15");
+  });
+
   it.each(["2026-01-01", "2026-06-30", "2026-11-04"])("begin at Nairobi's midnight: %s", (date) => {
     const start = startOfBusinessDay(date);
 

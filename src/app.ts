@@ -38,6 +38,7 @@ import prescriptions from "@/routes/prescriptions/prescriptions.index";
 import prices from "@/routes/prices/prices.index";
 import queues from "@/routes/queues/queues.index";
 import refunds from "@/routes/refunds/refunds.index";
+import reports from "@/routes/reports/reports.index";
 import resultReviews from "@/routes/result-reviews/result-reviews.index";
 import sensitiveDrugs from "@/routes/sensitive-drugs/sensitive-drugs.index";
 import shifts from "@/routes/shifts/shifts.index";
@@ -142,6 +143,7 @@ const tenantRoutes = [
   refunds,
   approvals,
   mpesa,
+  reports,
 ] as unknown as readonly AppOpenAPI[];
 
 [...unscopedRoutes, ...developmentRoutes, ...tenantRoutes].forEach((route) => {

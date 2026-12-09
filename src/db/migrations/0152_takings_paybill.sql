@@ -1,0 +1,2 @@
+-- The takings (gap 34): the paybill's transactions found by Safaricom's time, to tick against the M-Pesa statement.
+CREATE INDEX "mpesa_transactions_transacted_index" ON "mpesa_transactions" USING btree ("facility_id","transacted_at");

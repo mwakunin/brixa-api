@@ -1,3 +1,4 @@
+import type { z } from "@hono/zod-openapi";
 import type { Context } from "hono";
 
 import * as HttpStatusCodes from "stoker/http-status-codes";
@@ -9,13 +10,14 @@ import type { TenantBindings, TenantRouteHandler } from "@/lib/types";
 
 import * as payments from "@/lib/payments";
 
-import type { CloseShiftRoute, CurrentShiftRoute, GetShiftRoute, ListShiftsRoute, OpenShiftRoute } from "./shifts.routes";
+import type { CloseShiftRoute, CurrentShiftRoute, GetShiftRoute, ListShiftsRoute, OpenShiftRoute, ShiftSchema } from "./shifts.routes";
 
 function actorOf(c: Context<TenantBindings>): PatientActor {
   return { userId: c.var.user!.id, membershipId: c.var.membership.id };
 }
 
-function shiftJson(shift: ShiftSummary) {
+/** A shift as the API answers it: the cashier's desk, finance's list and the takings. */
+export function shiftJson(shift: ShiftSummary): z.infer<typeof ShiftSchema> {
   return {
     id: shift.id,
     cashierId: shift.cashierId,
