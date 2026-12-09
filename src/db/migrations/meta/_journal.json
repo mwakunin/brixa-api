@@ -1065,6 +1065,13 @@
       "when": 1796827199745,
       "tag": "0151_takings",
       "breakpoints": true
+    },
+    {
+      "idx": 152,
+      "version": "7",
+      "when": 1796827936633,
+      "tag": "0152_takings_paybill",
+      "breakpoints": true
     }
   ]
 }

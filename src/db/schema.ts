@@ -3882,6 +3882,8 @@ export const mpesaTransactions = pgTable("mpesa_transactions", {
   unique("mpesa_transactions_facility_id_id_key").on(t.facilityId, t.id),
   unique("mpesa_transactions_facility_id_transaction_id_key").on(t.facilityId, t.transactionId),
   index("mpesa_transactions_status_index").on(t.facilityId, t.status),
+  // The takings: the paybill's transactions on a day (lib/takings.ts).
+  index("mpesa_transactions_transacted_index").on(t.facilityId, t.transactedAt),
   // An early STK callback, found by its checkout id once the send records it.
   // Hash, not btree: a btree entry has a size limit, and an oversized id from a caller would make the insert fail.
   index("mpesa_transactions_stk_checkout_index").using("hash", stkCheckoutId(t.rawPayload)).where(sql`${t.source} = 'stk'`),

@@ -1,8 +1,8 @@
-import { and, asc, eq, gt, gte, isNull, lt, or } from "drizzle-orm";
+import { and, asc, eq, gt, gte, isNull, lt, or, sql } from "drizzle-orm";
 
 import type { AppDb } from "@/db";
 
-import { cashierShifts, invoiceAdjustments, payments, refunds } from "@/db/schema";
+import { allocations, billableItems, cashierShifts, chargeAssignments, charges, invoiceAdjustments, invoiceLines, mpesaTransactions, payments, refunds } from "@/db/schema";
 
 import type { AdjustmentKind } from "./adjustments";
 import type { PatientActor } from "./patients";
@@ -18,6 +18,13 @@ import { shiftSummary } from "./payments";
  * report of the second staff walkthrough's board 23): the money taken, by way
  * of paying, less what was given back; what was let go instead of collected;
  * and each cashier's shift, its cash expected against its cash counted.
+ *
+ * The money taken is told two ways that come to the same total: by way of
+ * paying, and by what it paid for. A payment is applied to bills, not to
+ * their lines, so each amount applied is split over its bill's lines by their
+ * item's category, in proportion, in whole shillings; what a payment has on
+ * no bill is a row of its own. And the paybill's own count of the days'
+ * M-Pesa, placed or not, is there to tick against the M-Pesa statement.
  *
  * Worked out when read, from what each desk recorded, never stored (rule 4),
  * with the same "live" as everywhere else: a payment reversed as recorded in
@@ -44,6 +51,24 @@ export const REFUND_METHODS = ["mpesa", "cash", "card", "bank"] as const satisfi
 /** What is let go instead of collected: each takes a second person's approval. */
 export const LET_GO_KINDS = ["waiver", "credit_note", "write_off"] as const satisfies readonly AdjustmentKind[];
 
+export type BillableCategory = typeof billableItems.$inferSelect.category;
+/** What a payment paid for, in the order the report prints it: the outpatient's journey, then the rest. */
+export const SERVICE_CATEGORIES = [
+  "consultation",
+  "lab",
+  "imaging",
+  "procedure",
+  "drug",
+  "consumable",
+  "service",
+  "bed_day",
+  "other",
+] as const satisfies readonly BillableCategory[];
+type Unlisted = Exclude<BillableCategory, (typeof SERVICE_CATEGORIES)[number]>;
+// A compile error here names a category the column allows and the report would leave out.
+const _everyCategory: [Unlisted] extends [never] ? true : Unlisted = true;
+void _everyCategory;
+
 export interface Tally {
   count: number;
   amountCents: number;
@@ -60,16 +85,49 @@ export interface Takings {
   givenBack: Tally & { byMethod: ({ method: RefundMethod } & Tally)[] };
   /** Taken less given back. */
   netCents: number;
+  /**
+   * `taken` by what it paid for: each category with money in it, in the
+   * report's order. With `notOnABillCents` it comes to `taken` exactly.
+   */
+  byService: { category: BillableCategory; amountCents: number }[];
+  /** Taken in the range and on no bill now: the patient's credit, or since given back. */
+  notOnABillCents: number;
   /** Payments received in the range and reversed since, as recorded in error: in none of the figures above. */
   reversed: Tally;
   /** Waivers, credit notes and write-offs approved in the range and standing: not money taken. */
   letGo: ({ kind: AdjustmentKind } & Tally)[];
   /** Every shift open at any moment of the range, oldest first, each whole. */
   shifts: ShiftSummary[];
+  /** The paybill's transactions in the range, by Safaricom's time: placed on a patient, waiting to be, or set aside. */
+  mpesa: { received: Tally; placed: Tally; waiting: Tally; setAside: Tally };
 }
 
 function tally(rows: { amountCents: number }[]): Tally {
   return { count: rows.length, amountCents: rows.reduce((sum, r) => sum + r.amountCents, 0) };
+}
+
+/**
+ * `cents` (whole shillings) split over parts in proportion to their weights,
+ * in whole shillings, summing to `cents` exactly: each part its share rounded
+ * down, then the shillings left over to the largest remainders, the earlier
+ * part first on a tie. BigInt, since a share's numerator can pass 2^53.
+ */
+export function splitInProportion(cents: number, weights: number[]): number[] {
+  const shillings = BigInt(cents / 100);
+  const total = weights.reduce((sum, w) => sum + BigInt(w), 0n);
+  const exact = weights.map(w => shillings * BigInt(w));
+  const shares = exact.map(e => e / total);
+  let left = shillings - shares.reduce((sum, share) => sum + share, 0n);
+  const byRemainder = exact
+    .map((e, i) => ({ i, remainder: e % total }))
+    .sort((a, b) => (a.remainder === b.remainder ? a.i - b.i : a.remainder > b.remainder ? -1 : 1));
+  for (const { i } of byRemainder) {
+    if (left === 0n)
+      break;
+    shares[i] += 1n;
+    left -= 1n;
+  }
+  return shares.map(share => Number(share) * 100);
 }
 
 /** Days from `from` to `to`, both counted. */
@@ -83,10 +141,30 @@ export async function takings(tx: AppDb, facilityId: string, from: string, to: s
   const end = startOfBusinessDay(addDays(to, 1));
 
   const received = await tx
-    .select({ method: payments.method, amountCents: payments.amountCents, reversedAt: payments.reversedAt })
+    .select({ id: payments.id, method: payments.method, amountCents: payments.amountCents, reversedAt: payments.reversedAt })
     .from(payments)
     .where(and(gte(payments.receivedAt, start), lt(payments.receivedAt, end)));
   const standing = received.filter(p => p.reversedAt === null);
+
+  // What each of them has on bills, each bill's lines by category. An itemised
+  // line, the only kind, bills one charge. Only the payments read above count,
+  // so the two tables come to the same total whatever commits in between.
+  const applied = await tx
+    .select({
+      allocationId: allocations.id,
+      paymentId: allocations.paymentId,
+      allocatedCents: allocations.amountCents,
+      category: billableItems.category,
+      lineCents: sql<number>`sum(${invoiceLines.amountCents})`.mapWith(Number),
+    })
+    .from(allocations)
+    .innerJoin(payments, eq(payments.id, allocations.paymentId))
+    .innerJoin(invoiceLines, eq(invoiceLines.invoiceId, allocations.invoiceId))
+    .innerJoin(chargeAssignments, eq(chargeAssignments.invoiceLineId, invoiceLines.id))
+    .innerJoin(charges, eq(charges.id, chargeAssignments.chargeId))
+    .innerJoin(billableItems, eq(billableItems.id, charges.billableItemId))
+    .where(and(isNull(allocations.reversedAt), isNull(payments.reversedAt), gte(payments.receivedAt, start), lt(payments.receivedAt, end)))
+    .groupBy(allocations.id, allocations.paymentId, allocations.amountCents, billableItems.category);
 
   const paidOut = await tx
     .select({ method: refunds.method, amountCents: refunds.amountCents })
@@ -113,8 +191,23 @@ export async function takings(tx: AppDb, facilityId: string, from: string, to: s
   for (const { id } of open)
     shifts.push(await shiftSummary(tx, id));
 
+  const paybill = await tx
+    .select({
+      status: mpesaTransactions.status,
+      count: sql<number>`count(*)`.mapWith(Number),
+      amountCents: sql<number>`coalesce(sum(${mpesaTransactions.amountCents}), 0)`.mapWith(Number),
+    })
+    .from(mpesaTransactions)
+    .where(and(gte(mpesaTransactions.transactedAt, start), lt(mpesaTransactions.transactedAt, end)))
+    .groupBy(mpesaTransactions.status);
+  const ofStatus = (status: "allocated" | "unmatched" | "rejected"): Tally => {
+    const row = paybill.find(r => r.status === status);
+    return { count: row?.count ?? 0, amountCents: row?.amountCents ?? 0 };
+  };
+
   const taken = tally(standing);
   const givenBack = tally(paidOut);
+  const { byService, notOnABillCents } = byWhatItPaidFor(standing, applied);
 
   await recordAudit(tx, {
     facilityId,
@@ -133,8 +226,47 @@ export async function takings(tx: AppDb, facilityId: string, from: string, to: s
     taken,
     givenBack: { ...givenBack, byMethod: REFUND_METHODS.map(method => ({ method, ...tally(paidOut.filter(r => r.method === method)) })) },
     netCents: taken.amountCents - givenBack.amountCents,
+    byService,
+    notOnABillCents,
     reversed: tally(received.filter(p => p.reversedAt !== null)),
     letGo: LET_GO_KINDS.map(kind => ({ kind, ...tally(approved.filter(a => a.kind === kind)) })),
     shifts,
+    mpesa: {
+      received: { count: paybill.reduce((sum, r) => sum + r.count, 0), amountCents: paybill.reduce((sum, r) => sum + r.amountCents, 0) },
+      placed: ofStatus("allocated"),
+      waiting: ofStatus("unmatched"),
+      setAside: ofStatus("rejected"),
+    },
+  };
+}
+
+/** The standing payments split by what they paid for, and what they have on no bill. */
+function byWhatItPaidFor(
+  standing: { id: string; amountCents: number }[],
+  applied: { allocationId: string; paymentId: string; allocatedCents: number; category: BillableCategory; lineCents: number }[],
+): Pick<Takings, "byService" | "notOnABillCents"> {
+  const amounts = new Map(standing.map(p => [p.id, p.amountCents]));
+  const onBills = new Map<string, number>();
+  const byCategory = new Map<BillableCategory, number>();
+
+  const ofAllocation = new Map<string, typeof applied>();
+  for (const part of applied) {
+    if (amounts.has(part.paymentId))
+      ofAllocation.set(part.allocationId, [...(ofAllocation.get(part.allocationId) ?? []), part]);
+  }
+  for (const parts of ofAllocation.values()) {
+    const { paymentId, allocatedCents } = parts[0];
+    // In the report's order, so a tie in the rounding always goes the same way.
+    parts.sort((a, b) => SERVICE_CATEGORIES.indexOf(a.category) - SERVICE_CATEGORIES.indexOf(b.category));
+    const shares = splitInProportion(allocatedCents, parts.map(p => p.lineCents));
+    parts.forEach((p, i) => byCategory.set(p.category, (byCategory.get(p.category) ?? 0) + shares[i]));
+    onBills.set(paymentId, (onBills.get(paymentId) ?? 0) + allocatedCents);
+  }
+
+  return {
+    byService: SERVICE_CATEGORIES
+      .filter(category => (byCategory.get(category) ?? 0) > 0)
+      .map(category => ({ category, amountCents: byCategory.get(category)! })),
+    notOnABillCents: standing.reduce((sum, p) => sum + p.amountCents - (onBills.get(p.id) ?? 0), 0),
   };
 }

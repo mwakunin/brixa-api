@@ -8,7 +8,7 @@ import { auditLog, cashierShifts, mpesaTransactions } from "@/db/schema";
 import { runAsFacility } from "@/db/tenant-transaction";
 import { approveAdjustment, approveReversal, requestAdjustment, requestReversal } from "@/lib/adjustments";
 import { addDays } from "@/lib/dates";
-import { assignTransaction } from "@/lib/mpesa";
+import { assignTransaction, rejectTransaction } from "@/lib/mpesa";
 import { openShift, recordPayment } from "@/lib/payments";
 import { resetDb } from "@/test/helpers";
 import { at, call, hospital, TODAY } from "@/test/hospital";
@@ -42,8 +42,8 @@ async function billed() {
 }
 
 let receipts = 0;
-/** An M-Pesa transaction Safaricom took at `transactedAt`, placed on the patient by finance. */
-async function mpesa(patientId: string, source: "c2b" | "stk", amountCents: number, transactedAt: Date) {
+/** An M-Pesa transaction Safaricom took at `transactedAt`, waiting to be placed on a patient. */
+async function paybill(source: "c2b" | "stk", amountCents: number, transactedAt: Date) {
   receipts += 1;
   const [transaction] = await db.insert(mpesaTransactions).values({
     facilityId: h.facility.id,
@@ -55,7 +55,12 @@ async function mpesa(patientId: string, source: "c2b" | "stk", amountCents: numb
     transactedAt,
     rawPayload: {},
   }).returning();
-  return tx(t => assignTransaction(t, h.facility.id, transaction.id, { patientId }, h.finance.actor));
+  return transaction.id;
+}
+/** The same, placed on the patient by finance. */
+async function mpesa(patientId: string, source: "c2b" | "stk", amountCents: number, transactedAt: Date) {
+  const id = await paybill(source, amountCents, transactedAt);
+  return tx(t => assignTransaction(t, h.facility.id, id, { patientId }, h.finance.actor));
 }
 
 const zero = { count: 0, amountCents: 0 };
@@ -170,6 +175,62 @@ describe("the takings", () => {
     ]);
     expect(found).toMatchObject({ taken: zero, netCents: 0 });
     expect((await takings(`?from=${yesterday()}`)).letGo[0]).toEqual({ kind: "waiver", count: 1, amountCents: 3_000 });
+  });
+
+  it("split what was taken by the service it paid for, in proportion over the bill, the rest not on a bill", async () => {
+    await call("POST", "/cashier-shifts", h.facility.id, h.cashier, { openingFloatCents: 500_000 });
+    const [first, second, third] = [await billed(), await billed(), await billed()];
+    // KES 600 over a KES 508 bill: 500 for the consultation, 8 for the tablets, 92 kept as credit.
+    await pay({ patientId: first.patientId, method: "cash", amountCents: 60_000, invoiceId: first.invoiceId });
+    // KES 100 towards a bill: 98 to the consultation and 2 to the tablets, by the largest remainders.
+    const part = await pay({ patientId: second.patientId, method: "card", amountCents: 10_000, reference: "AUTH 1", invoiceId: second.invoiceId });
+    // Paid on a bill, then reversed: neither taken nor paid for anything.
+    const wrong = await pay({ patientId: third.patientId, method: "cash", amountCents: 50_800, invoiceId: third.invoiceId });
+    expect((await call("POST", `/payments/${wrong.id}/reverse`, h.facility.id, h.finance, { reason: "Recorded on the wrong patient" })).status).toBe(200);
+
+    const found = await takings();
+    expect(found).toMatchObject({
+      taken: { count: 2, amountCents: 70_000 },
+      byService: [{ category: "consultation", amountCents: 59_800 }, { category: "drug", amountCents: 1_000 }],
+      notOnABillCents: 9_200,
+    });
+
+    // Taken off the bill again, the KES 100 is credit: on no bill.
+    expect((await call("POST", `/allocations/${part.allocations[0].id}/reverse`, h.facility.id, h.finance, { reason: "Wrong bill" })).status).toBe(200);
+    expect(await takings()).toMatchObject({
+      byService: [{ category: "consultation", amountCents: 50_000 }, { category: "drug", amountCents: 800 }],
+      notOnABillCents: 19_200,
+    });
+
+    // Received yesterday and placed on a bill today: it belongs to the day it was received.
+    const earlier = await tx(t => recordPayment(t, h.facility.id, { patientId: second.patientId, method: "bank", amountCents: 40_000, reference: "FT26120800002" }, h.finance.actor, at(-1, 20)));
+    expect((await call("POST", `/payments/${earlier}/allocations`, h.facility.id, h.finance, { invoiceId: second.invoiceId })).status).toBe(201);
+    expect((await takings()).byService).toEqual([{ category: "consultation", amountCents: 50_000 }, { category: "drug", amountCents: 800 }]);
+    expect(await takings(`?from=${yesterday()}`)).toMatchObject({
+      taken: { count: 1, amountCents: 40_000 },
+      byService: [{ category: "consultation", amountCents: 39_400 }, { category: "drug", amountCents: 600 }],
+      notOnABillCents: 0,
+    });
+  });
+
+  it("count the paybill's own transactions by Safaricom's time: placed on a patient, waiting, or set aside", async () => {
+    const patientId = await h.patient();
+    await mpesa(patientId, "c2b", 30_000, at(0, 1));
+    await paybill("c2b", 7_000, at(0, 2));
+    const paidInError = await paybill("stk", 2_000, at(0, 3));
+    await tx(t => rejectTransaction(t, h.facility.id, paidInError, "Paid in error", h.finance.actor));
+    await paybill("c2b", 9_000, at(-1, 12));
+
+    const found = await takings();
+    expect(found.mpesa).toEqual({
+      received: { count: 3, amountCents: 39_000 },
+      placed: { count: 1, amountCents: 30_000 },
+      waiting: { count: 1, amountCents: 7_000 },
+      setAside: { count: 1, amountCents: 2_000 },
+    });
+    // Only what was placed is money taken.
+    expect(found.taken).toEqual({ count: 1, amountCents: 30_000 });
+    expect((await takings(`?from=${yesterday()}`)).mpesa).toMatchObject({ received: { count: 1, amountCents: 9_000 }, waiting: { count: 1, amountCents: 9_000 } });
   });
 
   it("list every shift open at any moment of the days, each whole, a night shift on both its days", async () => {

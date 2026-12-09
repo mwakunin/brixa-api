@@ -3,7 +3,7 @@ import * as HttpStatusCodes from "stoker/http-status-codes";
 import { jsonContent } from "stoker/openapi/helpers";
 import { createErrorSchema } from "stoker/openapi/schemas";
 
-import { daysIn, LET_GO_KINDS, PAYMENT_METHODS, REFUND_METHODS, TAKINGS_MAX_DAYS, TAKINGS_READERS } from "@/lib/takings";
+import { daysIn, LET_GO_KINDS, PAYMENT_METHODS, REFUND_METHODS, SERVICE_CATEGORIES, TAKINGS_MAX_DAYS, TAKINGS_READERS } from "@/lib/takings";
 import { requireMembershipRole } from "@/middlewares/auth";
 import { facilityHeaders, tenantResponses } from "@/routes/facility/facility.routes";
 import { ShiftSchema } from "@/routes/shifts/shifts.routes";
@@ -26,12 +26,26 @@ const TakingsSchema = z.object({
   givenBack: z.object({ ...Tally, byMethod: z.array(z.object({ method: z.enum(REFUND_METHODS), ...Tally })) }),
   /** Taken less given back. */
   netCents: z.number().int(),
+  /**
+   * `taken` by what it paid for: each amount applied to a bill split over the bill's lines by their
+   * item's category, in proportion, in whole shillings. Only categories with money in them, in the
+   * report's order. With `notOnABillCents` it comes to `taken` exactly.
+   */
+  byService: z.array(z.object({ category: z.enum(SERVICE_CATEGORIES), amountCents: z.number().int() })),
+  /** Taken in the range and on no bill now: the patient's credit, or since given back. */
+  notOnABillCents: z.number().int(),
   /** Payments received in the range and reversed since, as recorded in error: in none of the figures above. */
   reversed: TallySchema,
   /** Waivers, credit notes and write-offs approved in the range and standing: not money taken, so in no other figure. */
   letGo: z.array(z.object({ kind: z.enum(LET_GO_KINDS), ...Tally })),
   /** Every shift open at any moment of the range, oldest first, each whole: one past midnight shows on both days. */
   shifts: z.array(ShiftSchema),
+  /**
+   * The paybill's own count of the range, by Safaricom's time, to tick against the M-Pesa statement:
+   * every transaction, those placed on a patient (the M-Pesa rows of `byMethod`), those waiting to be
+   * placed, and those finance set aside.
+   */
+  mpesa: z.object({ received: TallySchema, placed: TallySchema, waiting: TallySchema, setAside: TallySchema }),
 });
 
 const QuerySchema = z.object({
@@ -48,7 +62,8 @@ export const viewTakings = createRoute({
   path: "/reports/takings",
   summary: "The takings for a day, or a range of days",
   description:
-    "The money taken by way of paying, less what was given back; payments since reversed; waivers, credit "
+    "The money taken by way of paying and by what it paid for, less what was given back; payments since "
+    + "reversed; the paybill's own count; waivers, credit "
     + "notes and write-offs; and each cashier's shift, its cash expected against its cash counted. "
     + "Each record counts on its Kenyan day: a payment the day it was received (M-Pesa, the day "
     + "Safaricom took it), a refund the day it was paid out, an adjustment the day it was approved. "
