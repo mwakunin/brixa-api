@@ -428,6 +428,65 @@ describe("the lab reading an order's report", () => {
   });
 });
 
+describe("the lab opening a specimen", () => {
+  const open = (specimenId: string, who: StaffMember = labTech) => call("GET", `/specimens/${specimenId}`, h.facility.id, who);
+
+  it("gives each test's result as it stands, in full, a corrected one with its reason, and is audited", async () => {
+    const t = await tested([tests.hb, tests.mrdt]);
+    const first = await (await enter(t.specimenId, hb(t, 14.2))).json();
+    await act(first.id, "verify");
+    const corrected = await (await enter(t.specimenId, hb(t, 12.1, { correctionReason: "Read wrong" }))).json();
+
+    const res = await open(t.specimenId);
+
+    expect(res.status).toBe(200);
+    const opened = await res.json();
+    expect(opened).toMatchObject({
+      id: t.specimenId,
+      status: "received",
+      tests: [{ code: "HB", result: { id: corrected.id, status: "entered" } }, { code: "MRDT", result: null }],
+    });
+    // The superseded version is not shown: the one that stands is, with every value.
+    expect(opened.results).toEqual([expect.objectContaining({
+      id: corrected.id,
+      version: 2,
+      status: "entered",
+      correctionReason: "Read wrong",
+      values: [expect.objectContaining({ code: "HGB", value: 12.1, flag: "low" })],
+    })]);
+
+    const [audit] = await db.select().from(auditLog).where(eq(auditLog.action, "lab.specimen_viewed"));
+    expect(audit).toMatchObject({ entityType: "specimen", entityId: t.specimenId, actorId: labTech.id });
+  });
+
+  it("shows a sensitive test's result to any lab member, which a clinician outside it is not shown", async () => {
+    await call("PATCH", `/lab-tests/${tests.hb}`, h.facility.id, h.admin, { sensitiveCategory: "hiv" });
+    const t = await tested([tests.hb]);
+    const result = await (await enter(t.specimenId, hb(t, 13.1))).json();
+    await act(result.id, "release", { reason: "Alone on duty" }, labTech);
+
+    const opened = await (await open(t.specimenId, supervisor)).json();
+    expect(opened.results).toEqual([expect.objectContaining({ id: result.id, values: [expect.objectContaining({ value: 13.1 })] })]);
+
+    const otherDoctor = await staff(["doctor"]);
+    const listed = await (await call("GET", `/encounters/${t.encounterId}/lab-results`, h.facility.id, otherDoctor)).json();
+    expect([listed.results, listed.restricted.length]).toEqual([[], 1]);
+  });
+
+  it("finds no specimen that is not there, or another facility's, and is the lab's alone", async () => {
+    const t = await tested([tests.hb]);
+    const other = await hospital();
+    const otherTech = await signedInUser();
+    await addMembership(otherTech.id, other.facility.id, ["lab_tech"]);
+
+    expect((await open(randomUUID())).status).toBe(404);
+    expect((await open("not-an-id")).status).toBe(422);
+    expect((await call("GET", `/specimens/${t.specimenId}`, other.facility.id, otherTech as never)).status).toBe(404);
+    for (const who of [doctor, h.nurse, h.cashier, h.admin])
+      expect((await open(t.specimenId, who)).status).toBe(403);
+  });
+});
+
 describe("the lab's worklist with results", () => {
   it("pages an encounter's results", async () => {
     const t = await tested();
