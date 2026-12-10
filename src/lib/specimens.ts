@@ -33,7 +33,7 @@ import type { RequestedBy, WorklistPatient } from "./worklist-patient";
 import { recordAudit } from "./audit";
 import { isUniqueViolation } from "./db-errors";
 import { balancesCents } from "./invoice-balance";
-import { hasResults, judgedFor, pendingResults, testsToResult } from "./lab-results";
+import { hasResults, judgedFor, pendingResults, resultsWhere, testsToResult } from "./lab-results";
 import { issueNumber } from "./number-series";
 import { likePrefix } from "./patients";
 import { orderer, orderingMembership, patientColumns, patientOf, requestedByOf, requesterColumns } from "./worklist-patient";
@@ -621,4 +621,34 @@ export async function searchSpecimens(tx: AppDb, facilityId: string, query: stri
     detail: { query: q, results: found.length },
   });
   return found;
+}
+
+export interface OpenedSpecimen extends ShownSpecimen {
+  /** Each test's current result in full, whatever its status: what the lab corrects. */
+  results: ShownResult[];
+}
+
+/**
+ * One specimen, with each of its tests' current results in full: what a
+ * lab member opens to correct a result once the worklist no longer shows it
+ * (gap 55, found building the lab's correction screen, 2026-12-10). The
+ * values as sent stand beside the corrected ones. The lab's own work, so a
+ * sensitive test's result is shown to any lab member (rule 27), as the
+ * worklist shows it to verify. Audited, since it names the patient and their
+ * results (rule 9).
+ */
+export async function viewSpecimen(tx: AppDb, facilityId: string, id: string, actor: PatientActor, today?: string): Promise<OpenedSpecimen> {
+  const [specimen] = await specimensWhere(tx, eq(specimens.id, id), today);
+  if (!specimen)
+    throw new SpecimenError("not_found");
+  const results = await resultsWhere(tx, and(eq(labResults.specimenId, id), ne(labResults.status, "superseded")));
+  await recordAudit(tx, {
+    facilityId,
+    actorId: actor.userId,
+    action: "lab.specimen_viewed",
+    entityType: "specimen",
+    entityId: id,
+    summary: `Opened specimen ${specimen.accessionNumber} with its results (${results.length})`,
+  });
+  return { ...specimen, results };
 }
