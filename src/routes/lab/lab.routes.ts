@@ -249,6 +249,25 @@ export const searchSpecimens = createRoute({
   },
 });
 
+export const viewSpecimen = createRoute({
+  tags,
+  method: "get",
+  path: "/specimens/{id}",
+  summary: "Open a specimen with its results",
+  description:
+    "As found, with each test's current result in full (`results`), "
+    + "whatever its status: what a result is corrected from, the values as "
+    + "sent beside the corrected ones. The lab's own work, so a sensitive "
+    + "test's result shows to any lab member. Audited.",
+  middleware: [labOnly] as const,
+  request: { headers: facilityHeaders, params: IdParamsSchema },
+  responses: {
+    [HttpStatusCodes.OK]: jsonContent(SpecimenSchema.extend({ results: z.array(ResultSchema) }), "The specimen"),
+    [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(IdParamsSchema), "Not a specimen id"),
+    ...clinicalResponses,
+  },
+});
+
 export const collectSpecimen = createRoute({
   tags,
   method: "post",
@@ -411,6 +430,7 @@ export const readOrderReport = createRoute({
 
 export type ViewWorklistRoute = typeof viewWorklist;
 export type SearchSpecimensRoute = typeof searchSpecimens;
+export type ViewSpecimenRoute = typeof viewSpecimen;
 export type EnterResultRoute = typeof enterResult;
 export type ReleaseResultRoute = typeof releaseResult;
 export type VerifyResultRoute = typeof verifyResult;
