@@ -764,6 +764,7 @@ Designed to the level of key rules. Detailed sketches come with their phase (`RO
   - Everything withheld is listed together under `restricted`, by date only.
   - A last visit to a sensitive clinic the reader may not see shows its date alone, since a clinic's name discloses. Only staff assigned its category, or a break-glass grant, see more. A locked patient's last visit shows its date and clinic to every clinician, since the lock restricts clinical records and not where the patient queued; its diagnoses and medicines show only to whoever recorded them, or through a grant.
   - Records seen through a grant alert their recorders, once.
+  - **The reader's own grant** (`breakGlass`, decided 2026-12-13 for brixa-web #31): their break-glass on the patient while it stands, the last to end, with its `expiresAt` and the visit it ends with (`encounterId`), else null. A screen that kept what a grant opened learns from any read when to stop showing it, a reload included: the web keeps nothing of a grant outside memory. Nobody else's grant is shown.
 
 **As built (P3, slice 4a): orders and the lab catalogue.** Decided 2026-11-10 and 2026-11-11 (`ROADMAP.md` P3):
 

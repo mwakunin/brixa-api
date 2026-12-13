@@ -51,6 +51,7 @@ export const viewConsultation: TenantRouteHandler<ViewConsultationRoute> = async
       reports: seen.reports,
       restricted: restrictedJson(seen.restricted),
       lastVisit: seen.lastVisit && { ...seen.lastVisit, startedAt: seen.lastVisit.startedAt.toISOString() },
+      breakGlass: seen.breakGlass && { ...seen.breakGlass, expiresAt: seen.breakGlass.expiresAt.toISOString() },
     }, HttpStatusCodes.OK);
   }
   catch (err) {

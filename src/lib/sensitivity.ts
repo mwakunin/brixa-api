@@ -119,6 +119,8 @@ export interface Reader {
   categories: ReadonlySet<SensitiveCategory>;
   /** Their break-glass grant for this patient, while it lasts. */
   grantId: string | null;
+  /** When that grant ends: at `expiresAt`, or as the visit `encounterId` closes, if sooner. */
+  grantEnds: { expiresAt: Date; encounterId: string | null } | null;
   /** Whether the patient's whole record is locked. */
   locked: boolean;
 }
@@ -149,12 +151,18 @@ export function standingGrant(membershipId: string, at: Date): SQL | undefined {
 export async function readerOf(tx: AppDb, patientId: string, actor: PatientActor, at = new Date()): Promise<Reader> {
   const [member] = await tx.select({ categories: memberships.sensitiveCategories }).from(memberships).where(eq(memberships.id, actor.membershipId)).limit(1);
   const [grant] = await tx
-    .select({ id: breakGlassGrants.id })
+    .select({ id: breakGlassGrants.id, expiresAt: breakGlassGrants.expiresAt, encounterId: breakGlassGrants.encounterId })
     .from(breakGlassGrants)
     .where(and(eq(breakGlassGrants.patientId, patientId), standingGrant(actor.membershipId, at)))
     .orderBy(desc(breakGlassGrants.expiresAt))
     .limit(1);
-  return { membershipId: actor.membershipId, categories: new Set(member?.categories ?? []), grantId: grant?.id ?? null, locked: await isLocked(tx, patientId) };
+  return {
+    membershipId: actor.membershipId,
+    categories: new Set(member?.categories ?? []),
+    grantId: grant?.id ?? null,
+    grantEnds: grant ? { expiresAt: grant.expiresAt, encounterId: grant.encounterId } : null,
+    locked: await isLocked(tx, patientId),
+  };
 }
 
 /** Whether a patient's whole record is locked. */

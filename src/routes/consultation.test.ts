@@ -242,6 +242,23 @@ describe("the consultation", () => {
     expect(listed.map((g: { id: string }) => g.id)).toEqual([grant.id]);
   });
 
+  it("gives the reader's own break-glass on the patient while it stands, so a screen ends what it shows on time, and nobody else's", async () => {
+    const c = await clinic();
+    const { encounterId, patientId } = await c.visit(c.ccc);
+    await c.complain(encounterId, "Here for a refill", c.cccNurse);
+    expect((await (await c.consultation(encounterId, c.other)).json()).breakGlass).toBeNull();
+
+    const grant = await (await call("POST", `/patients/${patientId}/break-glass`, c.facility.id, c.other, { reason: "Collapsed in casualty; needs regimen" })).json();
+
+    const read = await (await c.consultation(encounterId, c.other)).json();
+    expect(read.breakGlass).toEqual({ id: grant.id, expiresAt: grant.expiresAt, encounterId });
+    expect(read.complaint.text).toBe("Here for a refill");
+    expect((await (await c.consultation(encounterId, c.doctor)).json()).breakGlass).toBeNull();
+    // It ends with the visit it was broken in.
+    expect((await call("POST", `/encounters/${encounterId}/cancel`, c.facility.id, c.nurse, { reason: "Registered twice" })).status).toBe(200);
+    expect((await (await c.consultation(encounterId, c.other)).json()).breakGlass).toBeNull();
+  });
+
   it("is for clinical staff only", async () => {
     const c = await clinic();
     const { encounterId } = await c.visit(c.gopd);

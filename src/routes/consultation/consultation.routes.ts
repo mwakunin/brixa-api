@@ -78,6 +78,16 @@ const ConsultationSchema = z.object({
     diagnoses: z.array(z.string()),
     medicines: z.array(z.string()),
   }).nullable(),
+  /**
+   * Your own break-glass on this patient while it stands, the last to end:
+   * what it opens shows until `expiresAt`, or until the visit `encounterId`
+   * closes, if sooner. Null when none stands.
+   */
+  breakGlass: z.object({
+    id: z.uuid(),
+    expiresAt: z.string(),
+    encounterId: z.uuid().nullable(),
+  }).nullable(),
 });
 
 export const viewConsultation = createRoute({
