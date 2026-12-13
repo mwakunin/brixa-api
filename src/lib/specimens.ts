@@ -642,6 +642,11 @@ export async function viewSpecimen(tx: AppDb, facilityId: string, id: string, ac
   if (!specimen)
     throw new SpecimenError("not_found");
   const results = await resultsWhere(tx, and(eq(labResults.specimenId, id), ne(labResults.status, "superseded")));
+  // Each test's result as the full results say: one corrected between the two reads is named once, as it now stands.
+  const tests = specimen.tests.map((test) => {
+    const result = results.find(r => r.orderItemId === test.orderItemId);
+    return { ...test, result: result ? { id: result.id, status: result.status } : null };
+  });
   await recordAudit(tx, {
     facilityId,
     actorId: actor.userId,
@@ -650,5 +655,5 @@ export async function viewSpecimen(tx: AppDb, facilityId: string, id: string, ac
     entityId: id,
     summary: `Opened specimen ${specimen.accessionNumber} with its results (${results.length})`,
   });
-  return { ...specimen, results };
+  return { ...specimen, tests, results };
 }
