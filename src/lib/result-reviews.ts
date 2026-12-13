@@ -139,7 +139,7 @@ export async function resultsToReview(
   const rows = await unreviewed(tx, input.scope === "mine" ? actor.membershipId : null, input.offset ?? 0);
   const [member] = await tx.select({ categories: memberships.sensitiveCategories }).from(memberships).where(eq(memberships.id, actor.membershipId)).limit(1);
   // Across many patients, so no one patient's break-glass grant opens anything here.
-  const reader = { membershipId: actor.membershipId, categories: new Set<SensitiveCategory>(member?.categories ?? []), grantId: null };
+  const reader = { membershipId: actor.membershipId, categories: new Set<SensitiveCategory>(member?.categories ?? []), grantId: null, grantEnds: null };
   const guards = await orderGuards(tx, [...new Set(rows.map(r => r.orderId))]);
   const locked = await lockedOf(tx, [...new Set([...guards.values()].map(g => g.patientId))]);
   const seen = rows.filter((r) => {

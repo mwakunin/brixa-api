@@ -143,6 +143,8 @@ export interface Consultation {
   /** Everything withheld from the reader (rule 27), by date only. */
   restricted: { recordedAt: Date }[];
   lastVisit: LastVisit | null;
+  /** The reader's own break-glass on the patient while it stands, the last to end: for a screen to stop showing what it opened when it ends. */
+  breakGlass: { id: string; expiresAt: Date; encounterId: string | null } | null;
 }
 
 interface Seen {
@@ -290,5 +292,6 @@ export async function viewConsultation(tx: AppDb, facilityId: string, encounterI
     reports: results.reports,
     restricted,
     lastVisit: last?.visit ?? null,
+    breakGlass: reader.grantId && reader.grantEnds ? { id: reader.grantId, ...reader.grantEnds } : null,
   };
 }
