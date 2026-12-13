@@ -96,7 +96,8 @@ export class PatientError extends Error {
       | "paper_number_taken"
       | "same_record"
       | "already_same"
-      | "not_marked",
+      | "not_marked"
+      | "already_on_file",
     readonly candidates: (PatientSummary & { reasons: DuplicateReason[] })[] = [],
     message?: string,
   ) {
@@ -109,6 +110,7 @@ export class PatientError extends Error {
       same_record: "Choose another patient's record",
       already_same: "These two records are already marked as the same person",
       not_marked: "This record is not marked as the same person as another",
+      already_on_file: "This patient already has this number",
     }[code]);
     this.name = "PatientError";
   }
@@ -432,7 +434,7 @@ export async function searchPatients(
 export interface PatientRecord extends Omit<PatientRow, "facilityId" | "registeredBy" | "updatedAt"> {
   sameAs: KeptRecord | null;
   numbers: { kind: "outpatient" | "inpatient"; number: string; issuedAt: Date }[];
-  identifiers: { type: IdentifierType; value: string; addedAt: Date }[];
+  identifiers: { id: string; type: IdentifierType; value: string; addedAt: Date }[];
   contacts: PatientContact[];
 }
 
@@ -455,7 +457,7 @@ async function load(tx: AppDb, id: string): Promise<PatientRecord | null> {
     .where(eq(patientNumbers.patientId, id))
     .orderBy(asc(patientNumbers.issuedAt));
   const identifiers = await tx
-    .select({ type: patientIdentifiers.type, value: patientIdentifiers.value, addedAt: patientIdentifiers.addedAt })
+    .select({ id: patientIdentifiers.id, type: patientIdentifiers.type, value: patientIdentifiers.value, addedAt: patientIdentifiers.addedAt })
     .from(patientIdentifiers)
     .where(eq(patientIdentifiers.patientId, id))
     .orderBy(asc(patientIdentifiers.addedAt));
@@ -617,6 +619,80 @@ export async function addIdentifier(
   });
 
   return (await load(tx, id))!;
+}
+
+/**
+ * Corrects an ID number typed wrong, in place, as a patient's details are:
+ * the old and new values are audited, and another patient who already has
+ * the new number is shown first. An identity document corrected to another
+ * kind of number leaves the patient one, or a reason there is none.
+ */
+export async function correctIdentifier(
+  tx: AppDb,
+  facilityId: string,
+  patientId: string,
+  identifierId: string,
+  input: { type?: IdentifierType; value?: string; confirmNotDuplicate?: boolean },
+  actor: PatientActor,
+): Promise<PatientRecord> {
+  // The patient's lock first, as adding a number takes it.
+  const [patient] = await tx.select().from(patients).where(eq(patients.id, patientId)).for("update").limit(1);
+  if (!patient)
+    throw new PatientError("not_found");
+  const [current] = await tx
+    .select()
+    .from(patientIdentifiers)
+    .where(and(eq(patientIdentifiers.id, identifierId), eq(patientIdentifiers.patientId, patientId)))
+    .limit(1);
+  if (!current)
+    throw new PatientError("not_found");
+
+  const type = input.type ?? current.type;
+  const value = input.value === undefined ? current.value : normalizeIdentifier(input.value);
+  if (type === current.type && value === current.value)
+    return (await load(tx, patientId))!;
+
+  const [held] = await tx
+    .select({ id: patientIdentifiers.id })
+    .from(patientIdentifiers)
+    .where(and(eq(patientIdentifiers.patientId, patientId), eq(patientIdentifiers.type, type), eq(patientIdentifiers.value, value)))
+    .limit(1);
+  if (held)
+    throw new PatientError("already_on_file");
+  if (!input.confirmNotDuplicate) {
+    const holders = await tx
+      .selectDistinct({ id: patientIdentifiers.patientId })
+      .from(patientIdentifiers)
+      .where(and(eq(patientIdentifiers.type, type), eq(patientIdentifiers.value, value)));
+    const others = holders.map(h => h.id).filter(other => other !== patientId);
+    if (others.length > 0) {
+      const found = await summaries(tx, inArray(patients.id, others), 5);
+      throw new PatientError("possible_duplicate", found.map(p => ({ ...p, reasons: ["same_id"] })));
+    }
+  }
+
+  const isDocument = (kind: IdentifierType) => (IDENTITY_DOCUMENTS as readonly string[]).includes(kind);
+  await tx.update(patientIdentifiers).set({ type, value }).where(eq(patientIdentifiers.id, identifierId));
+  if (isDocument(current.type) && !isDocument(type) && !patient.noIdReason && !await holdsIdentityDocument(tx, patientId))
+    throw new PatientError("id_required");
+  if (patient.noIdReason && isDocument(type))
+    await tx.update(patients).set({ noIdReason: null }).where(eq(patients.id, patientId));
+
+  const changed = { type: { from: current.type, to: type }, value: { from: current.value, to: value } };
+  await recordAudit(tx, {
+    facilityId,
+    actorId: actor.userId,
+    action: "patient.identifier_corrected",
+    entityType: "patient",
+    entityId: patientId,
+    summary: `Corrected a ${current.type.replaceAll("_", " ")}`,
+    detail: {
+      identifierId,
+      ...Object.fromEntries(Object.entries(changed).filter(([, { from, to }]) => from !== to)),
+    },
+  });
+
+  return (await load(tx, patientId))!;
 }
 
 // ---------------------------------------------------------------------------

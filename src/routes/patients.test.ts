@@ -493,6 +493,59 @@ describe("correcting a patient's details", () => {
     expect((await warned.json()).candidates.map((p: { id: string }) => p.id)).toEqual([holder.id]);
   });
 
+  it("corrects an ID number typed wrong, warning first if another patient has the new one, with the change audited", async () => {
+    const holder = await registered(wanjiru());
+    const patient = await registered(wanjiru({
+      givenName: "Jane",
+      familyName: "Otieno",
+      phone: "0799000111",
+      identifiers: [{ type: "national_id", value: "1234567" }],
+    }));
+    const [typed] = patient.identifiers;
+    const correct = (body: unknown, as: Person = clerk) => call("PATCH", `/patients/${patient.id}/identifiers/${typed.id}`, facility.id, as, body);
+
+    const warned = await correct({ value: "12345678" });
+    expect(warned.status).toBe(409);
+    expect((await warned.json()).candidates.map((p: { id: string }) => p.id)).toEqual([holder.id]);
+    expect(await auditOf("patient.identifier_corrected")).toEqual([]);
+
+    const res = await correct({ type: "passport", value: "ak 765 432" });
+    expect(res.status).toBe(200);
+    expect((await res.json()).identifiers).toEqual([{ id: typed.id, type: "passport", value: "AK765432", addedAt: typed.addedAt }]);
+    const [entry] = await auditOf("patient.identifier_corrected");
+    expect(entry).toMatchObject({
+      actorId: clerk.id,
+      entityId: patient.id,
+      detail: { identifierId: typed.id, type: { from: "national_id", to: "passport" }, value: { from: "1234567", to: "AK765432" } },
+    });
+    // Found by the number now on file, and no longer by the one typed wrong.
+    const found = async (q: string) => (await (await call("GET", `/patients?q=${q}`, facility.id, clerk)).json()).patients.map((p: { id: string }) => p.id);
+    expect([await found("AK765432"), await found("1234567")]).toEqual([[patient.id], []]);
+
+    // The same again changes nothing, and audits nothing.
+    expect((await correct({ value: "AK765432" })).status).toBe(200);
+    expect(await auditOf("patient.identifier_corrected")).toHaveLength(1);
+    // Given anyway once the clerk has seen the other patient.
+    expect((await correct({ value: "12345678", type: "national_id", confirmNotDuplicate: true })).status).toBe(200);
+  });
+
+  it("corrects an ID number only to one the patient does not have already, through its own patient, by front-desk staff", async () => {
+    const patient = await registered(wanjiru({ identifiers: [{ type: "national_id", value: "12345678" }, { type: "passport", value: "AK123456" }] }));
+    const other = await registered(wanjiru({ givenName: "Jane", familyName: "Otieno", phone: "0799000111", identifiers: [], noIdReason: "not_carried" }));
+    const passport = patient.identifiers.find((i: { type: string }) => i.type === "passport");
+    const correct = (patientId: string, body: unknown, as: Person = clerk) => call("PATCH", `/patients/${patientId}/identifiers/${passport.id}`, facility.id, as, body);
+
+    expect(await (await correct(patient.id, { type: "national_id", value: "12345678" })).json()).toMatchObject({ code: "already_on_file" });
+    expect((await correct(other.id, { value: "AK999999" })).status).toBe(404);
+    expect((await correct(patient.id, {})).status).toBe(422);
+    // A patient's only identity document stays one, unless there is a reason there is none.
+    const only = await registered(wanjiru({ givenName: "Amani", familyName: "Mwangi", phone: "0711000222", identifiers: [{ type: "national_id", value: "55554444" }] }));
+    const toSha = await call("PATCH", `/patients/${only.id}/identifiers/${only.identifiers[0].id}`, facility.id, clerk, { type: "sha_number" });
+    expect([toSha.status, JSON.stringify(await toSha.json())]).toEqual([422, expect.stringContaining("identity document")]);
+    const cashier = await signedInUserAt(facility.id, ["cashier"] as MembershipRole[]);
+    expect((await correct(patient.id, { value: "AK999999" }, cashier)).status).toBe(403);
+  });
+
   it("is not for the cashier", async () => {
     const patient = await registered(wanjiru());
     const cashier = await signedInUserAt(facility.id, ["cashier"] as MembershipRole[]);

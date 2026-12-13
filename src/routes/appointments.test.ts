@@ -119,6 +119,21 @@ describe("booking", () => {
     expect(record.smsReminders).toBe(true);
   });
 
+  it("lets a clinician book a review without the answer about texts, which the front desk asks later: nothing is recorded and no text goes", async () => {
+    const c = await clinic();
+    const withPhone = await c.patient({ phone: "0712345678" });
+
+    const review = await booked(c, { patientId: withPhone }, c.doctor);
+    const record = await (await call("GET", `/patients/${withPhone}`, c.facility.id, c.clerk)).json();
+    expect([record.smsReminders, await audits(c, "patient.sms_reminders_set")]).toEqual([null, []]);
+    expect(await remind(c, (await reminderOf(review.id, IN(2))).id)).toBe("skipped");
+    // The front desk still asks: its own booking is refused until it has the answer.
+    expect(await code(await book(c, { patientId: withPhone, date: IN(3) }))).toEqual([409, "sms_answer_needed"]);
+    // A clinician's answer, when given, is recorded as anyone's.
+    await booked(c, { patientId: withPhone, date: IN(4), smsReminders: true }, c.doctor);
+    expect((await audits(c, "patient.sms_reminders_set"))[0].detail).toEqual({ from: null, to: true });
+  });
+
   it("asks a patient with a phone about reminders the first time, and records a follow-up's visit", async () => {
     const c = await clinic();
     const withPhone = await c.patient({ phone: "0712345678" });

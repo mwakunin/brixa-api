@@ -14,6 +14,7 @@ import { normalizePhone } from "@/lib/phone";
 import type {
   AddContactRoute,
   AddIdentifierRoute,
+  CorrectIdentifierRoute,
   GetPatientRoute,
   ListSamePersonRoute,
   MarkSamePersonRoute,
@@ -201,6 +202,22 @@ export const addIdentifier: TenantRouteHandler<AddIdentifierRoute> = async (c) =
 
   try {
     const record = await patients.addIdentifier(c.var.db, c.var.facility.id, id, body, actorOf(c));
+    return c.json(recordJson(record), HttpStatusCodes.OK);
+  }
+  catch (err) {
+    const refused = refusal(c, err);
+    if (refused)
+      return refused as never;
+    throw err;
+  }
+};
+
+export const correctIdentifier: TenantRouteHandler<CorrectIdentifierRoute> = async (c) => {
+  const { id, identifierId } = c.req.valid("param");
+  const body = c.req.valid("json");
+
+  try {
+    const record = await patients.correctIdentifier(c.var.db, c.var.facility.id, id, identifierId, body, actorOf(c));
     return c.json(recordJson(record), HttpStatusCodes.OK);
   }
   catch (err) {

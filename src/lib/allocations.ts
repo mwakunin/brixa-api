@@ -1,4 +1,4 @@
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import type { AppDb } from "@/db";
 
@@ -232,4 +232,83 @@ export async function reverseAllocation(tx: AppDb, facilityId: string, id: strin
     detail: { paymentId: allocation.paymentId, invoiceId: allocation.invoiceId, reason },
   });
   return reversed;
+}
+
+/**
+ * Locks the standing payments with live allocations to an invoice, by id,
+ * for a credit note to take some of them back. Called before the invoice's
+ * lock (M8: payments before invoices).
+ */
+export async function lockPaymentsOn(tx: AppDb, invoiceId: string): Promise<string[]> {
+  const rows = await tx
+    .select({ id: payments.id })
+    .from(payments)
+    .where(and(
+      isNull(payments.reversedAt),
+      inArray(payments.id, tx.select({ id: allocations.paymentId }).from(allocations).where(and(eq(allocations.invoiceId, invoiceId), isNull(allocations.reversedAt)))),
+    ))
+    .orderBy(asc(payments.id))
+    .for("update");
+  return rows.map(row => row.id);
+}
+
+/**
+ * Takes `amountCents` off an invoice's allocations, for a credit note on a
+ * paid bill: the newest of the locked payments' first. Each allocation taken
+ * from is reversed, and what it keeps is allocated again, so the money taken
+ * returns to its payment's credit, to be refunded or used. Under the
+ * payments' locks, then the invoice's. Answers what could not be taken: more
+ * than nothing only when a payment was applied to the bill after its
+ * payments were locked.
+ */
+export async function takeBack(
+  tx: AppDb,
+  facilityId: string,
+  invoiceId: string,
+  amountCents: number,
+  locked: string[],
+  reason: string,
+  actor: PatientActor,
+  at = new Date(),
+): Promise<number> {
+  const live = locked.length === 0
+    ? []
+    : await tx
+        .select()
+        .from(allocations)
+        .where(and(eq(allocations.invoiceId, invoiceId), isNull(allocations.reversedAt), inArray(allocations.paymentId, locked)))
+        .orderBy(desc(allocations.allocatedAt), desc(allocations.id));
+
+  let left = amountCents;
+  for (const allocation of live) {
+    if (left === 0)
+      break;
+    const taken = Math.min(allocation.amountCents, left);
+    await tx.update(allocations)
+      .set({ reversedAt: at, reversedBy: actor.membershipId, reversalReason: reason })
+      .where(eq(allocations.id, allocation.id));
+    const [kept] = taken < allocation.amountCents
+      ? await tx.insert(allocations).values({
+          facilityId,
+          paymentId: allocation.paymentId,
+          invoiceId,
+          accountId: allocation.accountId,
+          amountCents: allocation.amountCents - taken,
+          allocatedBy: actor.membershipId,
+          allocatedAt: at,
+        }).returning({ id: allocations.id })
+      : [];
+
+    await recordAudit(tx, {
+      facilityId,
+      actorId: actor.userId,
+      action: "allocation.reversed",
+      entityType: "allocation",
+      entityId: allocation.id,
+      summary: `Took back ${formatKes(taken)} of an allocation of ${formatKes(allocation.amountCents)}: ${reason}`,
+      detail: { paymentId: allocation.paymentId, invoiceId, reason, takenBackCents: taken, keptAs: kept?.id ?? null },
+    });
+    left -= taken;
+  }
+  return left;
 }

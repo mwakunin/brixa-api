@@ -41,7 +41,7 @@ export type ReturnErrorCode
     | "same_person"
     | "on_draft_bill"
     | "split_billed"
-    | "bill_paid";
+    | "bill_credited";
 
 export class ReturnError extends Error {
   constructor(readonly code: ReturnErrorCode) {
@@ -56,7 +56,7 @@ export class ReturnError extends Error {
       same_person: "Someone other than whoever took it back decides this",
       on_draft_bill: "Its charge is on a draft bill: finalise or discard the draft first",
       split_billed: "Its charge is billed in part, or across bills: billing credits it by hand",
-      bill_paid: "Its bill is paid: the cashier frees the payment first, then the credit can be asked for and the money refunded",
+      bill_credited: "Its bill has had too much taken off already to credit this: billing credits it by hand",
     }[code]);
     this.name = "ReturnError";
   }
@@ -181,7 +181,7 @@ async function credit(tx: AppDb, facilityId: string, line: LineContext, ret: { q
   }
   catch (err) {
     if (err instanceof AdjustmentError && err.code === "exceeds_balance")
-      throw new ReturnError("bill_paid");
+      throw new ReturnError("bill_credited");
     throw err;
   }
 }

@@ -1,10 +1,10 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import type { Hospital, Person } from "@/test/hospital";
 
 import db, { pool } from "@/db";
-import { auditLog, documents, payments, user } from "@/db/schema";
+import { auditLog, documents, invoices, payments, user } from "@/db/schema";
 import { runAsFacility } from "@/db/tenant-transaction";
 import { approveAdjustment, requestAdjustment } from "@/lib/adjustments";
 import { allocate } from "@/lib/allocations";
@@ -13,7 +13,7 @@ import { addDays } from "@/lib/dates";
 import { FIELD_LENGTH } from "@/lib/document-content";
 import { admitPatient, dischargePatient } from "@/lib/encounters";
 import { billsPaidFor, recordPayment } from "@/lib/payments";
-import { resetDb } from "@/test/helpers";
+import { backendPid, resetDb, waitForBlockedBackend } from "@/test/helpers";
 import { at, call, hospital, TODAY } from "@/test/hospital";
 
 /** The Kenyan year now: read when used, since TODAY is re-read for each test. */
@@ -327,6 +327,37 @@ describe("payments", () => {
     expect(await refusal(asked)).toEqual([409, "exceeds_balance"]);
   });
 
+  it("take back what a credit note credits on a paid bill once it is approved, newest payment first, as credit to refund; a waiver still needs what is owed", async () => {
+    const { patientId, invoiceId } = await billed();
+    const older = await (await pay({ patientId, method: "cash", amountCents: 20_000, invoiceId })).json();
+    const newer = await (await pay({ patientId, method: "cash", amountCents: 30_800, invoiceId })).json();
+    const ask = (body: Record<string, unknown>) =>
+      call("POST", `/invoices/${invoiceId}/adjustments`, h.facility.id, h.cashier, { reason: "Returned unused", ...body });
+    const payment = async (id: string) => (await call("GET", `/payments/${id}`, h.facility.id, h.finance)).json();
+
+    expect(await refusal(await ask({ kind: "waiver", amountCents: 1_000 }))).toEqual([409, "exceeds_balance"]);
+    expect(await refusal(await ask({ kind: "credit_note", amountCents: 50_900 }))).toEqual([409, "exceeds_balance"]);
+    const asked = await ask({ kind: "credit_note", amountCents: 40_000 });
+    expect(asked.status).toBe(201);
+    // Nothing moves until it is approved.
+    expect((await payment(newer.id)).unallocatedCents).toBe(0);
+    const approved = await call("POST", `/adjustments/${(await asked.json()).id}/approve`, h.facility.id, h.finance);
+    expect(approved.status).toBe(200);
+
+    expect(await invoice(invoiceId)).toMatchObject({ paidCents: 10_800, balanceCents: 0 });
+    expect([(await payment(newer.id)).unallocatedCents, (await payment(older.id)).unallocatedCents]).toEqual([30_800, 9_200]);
+    const account = await (await call("GET", `/patients/${patientId}/account`, h.facility.id, h.cashier)).json();
+    expect(account.creditCents).toBe(40_000);
+    // Each payment taken back says why, and by whom.
+    const takenBack = await db.select().from(auditLog).where(and(eq(auditLog.facilityId, h.facility.id), eq(auditLog.action, "allocation.reversed")));
+    expect(takenBack.map(entry => [entry.actorId, (entry.detail as { reason: string }).reason])).toEqual([
+      [h.finance.id, "Credit note: Returned unused"],
+      [h.finance.id, "Credit note: Returned unused"],
+    ]);
+    // The credit is refunded as any other.
+    expect((await call("POST", `/payments/${newer.id}/refunds`, h.facility.id, h.cashier, { reason: "Returned unused" })).status).toBe(201);
+  });
+
   it("show on the patient's account, oldest first, which is audited and kept to those who handle money", async () => {
     const { patientId, invoiceId } = await billed();
     await pay({ patientId, method: "cash", amountCents: 10_000 });
@@ -510,6 +541,45 @@ describe("races", () => {
 
     expect(results.map(r => r.status).sort()).toEqual(["fulfilled", "rejected"]);
     expect((results.find(r => r.status === "rejected") as PromiseRejectedResult).reason).toMatchObject({ code: "exceeds_payment" });
+  });
+
+  it("a credit note taking back a payment waits for that payment's lock before the bill's, so it never deadlocks with the payment being applied (M8)", async () => {
+    const { patientId, invoiceId } = await billed();
+    const paymentId = (await (await pay({ patientId, method: "cash", amountCents: 50_000, invoiceId })).json()).id as string;
+    const adjustmentId = await tx(t => requestAdjustment(t, h.facility.id, { invoiceId, kind: "credit_note", amountCents: 20_000, reason: "Returned unused" }, h.cashier.actor));
+    let release!: () => void;
+    let ready!: () => void;
+    const mayGo = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const started = new Promise<void>((resolve) => {
+      ready = resolve;
+    });
+    let holderPid = 0;
+    // As allocate does: the payment's lock, then the bill's.
+    const applying = tx(async (t) => {
+      try {
+        await t.select({ id: payments.id }).from(payments).where(eq(payments.id, paymentId)).for("update");
+        holderPid = await backendPid(t);
+      }
+      finally {
+        ready();
+        await mayGo;
+      }
+      await t.select({ id: invoices.id }).from(invoices).where(eq(invoices.id, invoiceId)).for("update");
+    });
+    await started;
+
+    const approving = tx(t => approveAdjustment(t, h.facility.id, adjustmentId, h.finance.actor));
+    try {
+      expect(await waitForBlockedBackend(holderPid)).toBe(true);
+    }
+    finally {
+      release();
+    }
+    const results = await Promise.allSettled([applying, approving]);
+    expect(results.map(r => r.status === "rejected" ? (r.reason as { code?: string }).code ?? String(r.reason) : r.status)).toEqual(["fulfilled", "fulfilled"]);
+    expect(await invoice(invoiceId)).toMatchObject({ paidCents: 30_800, balanceCents: 0 });
   });
 
   it("a payment and an adjustment at once never take off more than the bill", async () => {

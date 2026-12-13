@@ -154,6 +154,10 @@ const AddIdentifierBodySchema = IdentifierSchema.extend({
   confirmNotDuplicate: z.boolean().default(false),
 });
 
+const CorrectIdentifierBodySchema = IdentifierSchema.partial().extend({
+  confirmNotDuplicate: z.boolean().default(false),
+}).refine(body => body.type !== undefined || body.value !== undefined, "Nothing to change");
+
 /** The record kept of a patient registered twice. */
 const KeptRecordSchema = z.object({ id: z.uuid(), opNumber: z.string().nullable() });
 
@@ -211,7 +215,7 @@ const PatientRecordSchema = PatientSummarySchema.omit({ opNumber: true, idDocume
   /** Loaded from the paper register's list at go-live, not registered at the desk: worth checking with the patient. */
   importedAt: z.string().nullable(),
   numbers: z.array(z.object({ kind: z.enum(["outpatient", "inpatient"]), number: z.string(), issuedAt: z.string() })),
-  identifiers: z.array(z.object({ type: z.enum(IDENTIFIER_TYPES), value: z.string(), addedAt: z.string() })),
+  identifiers: z.array(z.object({ id: z.uuid(), type: z.enum(IDENTIFIER_TYPES), value: z.string(), addedAt: z.string() })),
   contacts: z.array(ContactRecordSchema),
 });
 
@@ -238,6 +242,7 @@ const MarksQuerySchema = z.object({ offset: z.coerce.number().int().min(0).max(1
 
 const PatientParamsSchema = z.object({ id: z.uuid() });
 const ContactParamsSchema = z.object({ id: z.uuid(), contactId: z.uuid() });
+const IdentifierParamsSchema = z.object({ id: z.uuid(), identifierId: z.uuid() });
 const SearchQuerySchema = z.object({
   q: z.string().trim().min(2).max(100).openapi({ description: "An OP or IP number, phone, ID number, or names" }),
 });
@@ -341,6 +346,33 @@ export const addIdentifier = createRoute({
     [HttpStatusCodes.OK]: jsonContent(PatientRecordSchema, "Added"),
     [HttpStatusCodes.CONFLICT]: jsonContent(z.union([DuplicateSchema, KeyReusedSchema]), "Another patient has this number, or an Idempotency-Key already used for another request"),
     [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(AddIdentifierBodySchema), "Invalid identifier"),
+    ...tenantResponses,
+  },
+});
+
+export const correctIdentifier = createRoute({
+  tags,
+  method: "patch",
+  path: "/patients/{id}/identifiers/{identifierId}",
+  summary: "Correct an ID number",
+  description:
+    "Its type, its number or both, in place; the old and new values are recorded in the audit log. "
+    + "Answers 409 with the other patient if someone else already has the new number (send again with "
+    + "`confirmNotDuplicate` to correct it anyway), and `already_on_file` if this patient has it already. "
+    + "An identity document corrected to another kind of number needs another one on file, or the reason there is none.",
+  middleware: [registrarsOnly] as const,
+  request: {
+    headers: facilityHeaders,
+    params: IdentifierParamsSchema,
+    body: jsonContentRequired(CorrectIdentifierBodySchema, "What to correct"),
+  },
+  responses: {
+    [HttpStatusCodes.OK]: jsonContent(PatientRecordSchema, "Corrected"),
+    [HttpStatusCodes.CONFLICT]: jsonContent(
+      z.union([DuplicateSchema, z.object({ message: z.string(), code: z.literal("already_on_file") }), KeyReusedSchema]),
+      "Another patient has this number, this patient has it already, or an Idempotency-Key already used for another request",
+    ),
+    [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(CorrectIdentifierBodySchema), "Invalid correction"),
     ...tenantResponses,
   },
 });
@@ -467,6 +499,7 @@ export type SearchPatientsRoute = typeof searchPatients;
 export type GetPatientRoute = typeof getPatient;
 export type UpdatePatientRoute = typeof updatePatient;
 export type AddIdentifierRoute = typeof addIdentifier;
+export type CorrectIdentifierRoute = typeof correctIdentifier;
 export type AddContactRoute = typeof addContact;
 export type UpdateContactRoute = typeof updateContact;
 export type MarkSamePersonRoute = typeof markSamePerson;

@@ -123,6 +123,22 @@ describe("a patient's return", () => {
     expect(await standing(encounterId)).toEqual([{ quantity: "15.000", amountCents: 3800 }]);
   });
 
+  it("once paid, asks for a credit note as well, which approved gives the money back as credit to refund; refused once the bill has had too much taken off for it", async () => {
+    const { encounterId, lineId, patientId } = await handedOver();
+    const bill = await created(await post(`/encounters/${encounterId}/bill-now`, h.cashier));
+    const paid = await created(await post("/payments", h.cashier, { patientId, method: "bank", amountCents: 3800, reference: "FT5678", invoiceId: bill.id }));
+
+    const back = await created(await giveBack(lineId, { quantity: 5, reason: "Fever gone", fitForResale: true }));
+    expect((await post(`/adjustments/${back.invoiceAdjustmentId}/approve`, h.finance)).status).toBe(200);
+    const payment = await (await call("GET", `/payments/${paid.id}`, h.facility.id, h.finance)).json();
+    expect(payment.unallocatedCents).toBe(1300);
+
+    // KES 25 left on the bill; a credit note of KES 20 leaves KES 5, too little for five more tablets.
+    const credit = await created(await post(`/invoices/${bill.id}/adjustments`, h.cashier, { kind: "credit_note", amountCents: 2000, reason: "Goodwill" }));
+    expect((await post(`/adjustments/${credit.id}/approve`, h.finance)).status).toBe(200);
+    expect(await refusal(await giveBack(lineId, { quantity: 5, reason: "All of it", fitForResale: true }))).toBe("bill_credited");
+  });
+
   it("unfit to sell again, waits for a second person and puts nothing back", async () => {
     const { encounterId, lineId } = await handedOver();
     const back = await created(await giveBack(lineId, { quantity: 5, reason: "Strip opened and wet", fitForResale: false }));
