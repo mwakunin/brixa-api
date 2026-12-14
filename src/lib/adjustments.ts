@@ -12,7 +12,7 @@ import type { Rejection, RejectionReason } from "./rejections";
 import { lockPaymentsOn, takeBack } from "./allocations";
 import { recordAudit } from "./audit";
 import { billedFields } from "./billing";
-import { isUniqueViolation } from "./db-errors";
+import { isUniqueViolation, MetAnother } from "./db-errors";
 import { issueDocument, voidDocument } from "./documents";
 import { adjustedCents, balanceCents } from "./invoice-balance";
 import { formatKes } from "./money";
@@ -169,9 +169,11 @@ export async function approveAdjustment(tx: AppDb, facilityId: string, id: strin
   if (adjustment.amountCents > await roomOn(tx, invoice, adjustment.kind))
     throw new AdjustmentError("exceeds_balance");
   const paid = adjustment.amountCents - await balanceCents(tx, invoice);
+  // Short only when a payment was applied to the bill after its payments were
+  // locked and before the bill was: there was room, so it is sent again.
   if (adjustment.kind === "credit_note" && paid > 0
     && await takeBack(tx, facilityId, invoice.id, paid, paying, `Credit note: ${adjustment.reason}`, actor, at) > 0) {
-    throw new AdjustmentError("exceeds_balance");
+    throw new MetAnother("A payment was applied to the bill while its credit note was approved");
   }
 
   const document = adjustment.kind === "credit_note"

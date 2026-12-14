@@ -244,9 +244,10 @@ export async function reverseAllocation(tx: AppDb, facilityId: string, id: strin
 }
 
 /**
- * Locks the standing payments with live allocations to an invoice, by id,
- * for a credit note to take some of them back. Called before the invoice's
- * lock (M8: payments before invoices).
+ * Locks the standing payments with live allocations to an invoice, for a
+ * credit note to take some of them back: oldest first, then by id, as
+ * `lockEncounterCredit` takes a visit's, so the two never wait on each other.
+ * Called before the invoice's lock (M8: payments before invoices).
  */
 export async function lockPaymentsOn(tx: AppDb, invoiceId: string): Promise<string[]> {
   const rows = await tx
@@ -256,7 +257,7 @@ export async function lockPaymentsOn(tx: AppDb, invoiceId: string): Promise<stri
       isNull(payments.reversedAt),
       inArray(payments.id, tx.select({ id: allocations.paymentId }).from(allocations).where(and(eq(allocations.invoiceId, invoiceId), isNull(allocations.reversedAt)))),
     ))
-    .orderBy(asc(payments.id))
+    .orderBy(asc(payments.receivedAt), asc(payments.id))
     .for("update");
   return rows.map(row => row.id);
 }
