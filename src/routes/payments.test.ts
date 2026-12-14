@@ -359,6 +359,18 @@ describe("payments", () => {
     expect((await call("POST", `/payments/${newer.id}/refunds`, h.facility.id, h.cashier, { reason: "Returned unused" })).status).toBe(201);
   });
 
+  it("leave a credit note free to be approved once the bill's only payment is reversed: a payment reversed pays nothing", async () => {
+    const { patientId, invoiceId } = await billed();
+    const paid = await (await pay({ patientId, method: "cash", amountCents: 50_800, invoiceId })).json();
+    expect((await call("POST", `/payments/${paid.id}/reverse`, h.facility.id, h.finance, { reason: "Wrong patient" })).status).toBe(200);
+    const asked = await call("POST", `/invoices/${invoiceId}/adjustments`, h.facility.id, h.cashier, { kind: "credit_note", amountCents: 5_000, reason: "Returned unused" });
+    expect(asked.status).toBe(201);
+
+    const approved = await call("POST", `/adjustments/${(await asked.json()).id}/approve`, h.facility.id, h.finance);
+    expect(approved.status).toBe(200);
+    expect(await invoice(invoiceId)).toMatchObject({ paidCents: 0, balanceCents: 45_800 });
+  });
+
   it("show on the patient's account, oldest first, which is audited and kept to those who handle money", async () => {
     const { patientId, invoiceId } = await billed();
     await pay({ patientId, method: "cash", amountCents: 10_000 });

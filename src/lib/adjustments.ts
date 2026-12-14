@@ -3,7 +3,7 @@ import { alias } from "drizzle-orm/pg-core";
 
 import type { AppDb } from "@/db";
 
-import { accounts, adjustmentReversals, allocations, documents, encounters, invoiceAdjustments, invoices, memberships, patientNumbers, patients, user } from "@/db/schema";
+import { accounts, adjustmentReversals, allocations, documents, encounters, invoiceAdjustments, invoices, memberships, patientNumbers, patients, payments, user } from "@/db/schema";
 
 import type { PrintedContent } from "./document-content";
 import type { PatientActor } from "./patients";
@@ -155,7 +155,9 @@ async function paidByOthers(tx: AppDb, invoiceId: string, locked: string[]): Pro
   const [other] = await tx
     .select({ id: allocations.id })
     .from(allocations)
-    .where(and(eq(allocations.invoiceId, invoiceId), isNull(allocations.reversedAt), locked.length > 0 ? notInArray(allocations.paymentId, locked) : undefined))
+    // A payment reversed leaves its allocations as they were, and pays nothing: the balance counts neither.
+    .innerJoin(payments, eq(payments.id, allocations.paymentId))
+    .where(and(eq(allocations.invoiceId, invoiceId), isNull(allocations.reversedAt), isNull(payments.reversedAt), locked.length > 0 ? notInArray(allocations.paymentId, locked) : undefined))
     .limit(1);
   return other !== undefined;
 }
