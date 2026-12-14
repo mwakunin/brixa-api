@@ -265,7 +265,8 @@ export async function lockPaymentsOn(tx: AppDb, invoiceId: string): Promise<stri
 /**
  * Takes `amountCents` off an invoice's allocations, for a credit note on a
  * paid bill: the newest of the locked payments' first. Each allocation taken
- * from is reversed, and what it keeps is allocated again, so the money taken
+ * from is reversed, and what it keeps is allocated again, at the time it was
+ * first allocated, so it keeps its place in that order; the money taken
  * returns to its payment's credit, to be refunded or used. Under the
  * payments' locks, then the invoice's. Answers what could not be taken: more
  * than nothing only when a payment was applied to the bill after its
@@ -305,7 +306,7 @@ export async function takeBack(
           accountId: allocation.accountId,
           amountCents: allocation.amountCents - taken,
           allocatedBy: actor.membershipId,
-          allocatedAt: at,
+          allocatedAt: allocation.allocatedAt,
         }).returning({ id: allocations.id })
       : [];
 

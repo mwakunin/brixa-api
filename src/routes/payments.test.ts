@@ -355,6 +355,10 @@ describe("payments", () => {
       [h.finance.id, "Credit note: Returned unused"],
       [h.finance.id, "Credit note: Returned unused"],
     ]);
+    // What the older keeps is allocated at its first time, so it keeps its place for the next credit note.
+    const olders = await db.select({ allocatedAt: allocations.allocatedAt, reversedAt: allocations.reversedAt }).from(allocations).where(eq(allocations.paymentId, older.id));
+    expect(olders).toHaveLength(2);
+    expect(olders.find(row => row.reversedAt === null)?.allocatedAt).toEqual(olders.find(row => row.reversedAt !== null)?.allocatedAt);
     // The credit is refunded as any other.
     expect((await call("POST", `/payments/${newer.id}/refunds`, h.facility.id, h.cashier, { reason: "Returned unused" })).status).toBe(201);
   });
@@ -636,6 +640,49 @@ describe("races", () => {
     // 30,800 was owed once the reversal committed, so the credit note took nothing back from the older payment.
     expect(await invoice(invoiceId)).toMatchObject({ paidCents: 20_000, balanceCents: 25_800 });
     expect((await (await call("GET", `/payments/${newer}`, h.facility.id, h.finance)).json()).unallocatedCents).toBe(30_800);
+  });
+
+  it("an allocation reversed by hand waits for its payment's lock before it takes the bill's (M8), so it never holds the bill while a credit note's approval holds the payment", async () => {
+    const { patientId, invoiceId } = await billed();
+    const paymentId = (await (await pay({ patientId, method: "cash", amountCents: 50_800, invoiceId })).json()).id as string;
+    const [applied] = await db.select({ id: allocations.id }).from(allocations).where(eq(allocations.paymentId, paymentId));
+    let release!: () => void;
+    let ready!: () => void;
+    const mayGo = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const started = new Promise<void>((resolve) => {
+      ready = resolve;
+    });
+    let holderPid = 0;
+    // As a credit note's approval does: the payment's lock first.
+    const holding = tx(async (t) => {
+      try {
+        await t.select({ id: payments.id }).from(payments).where(eq(payments.id, paymentId)).for("update");
+        holderPid = await backendPid(t);
+      }
+      finally {
+        ready();
+        await mayGo;
+      }
+    });
+    await started;
+
+    const reversing = tx(t => reverseAllocation(t, h.facility.id, applied.id, "Applied to the wrong bill", h.finance.actor));
+    let bill: unknown;
+    try {
+      expect(await waitForBlockedBackend(holderPid)).toBe(true);
+      // Waiting for the payment, the reversal has not taken the bill.
+      bill = await tx(async t => (await t.select({ id: invoices.id }).from(invoices).where(eq(invoices.id, invoiceId)).for("update", { noWait: true })).length)
+        .catch(err => pgErrorCode(err));
+    }
+    finally {
+      release();
+    }
+    expect(bill).toBe(1);
+    const results = await Promise.allSettled([holding, reversing]);
+    expect(results.map(r => r.status)).toEqual(["fulfilled", "fulfilled"]);
+    expect(await invoice(invoiceId)).toMatchObject({ paidCents: 0 });
   });
 
   it("a payment applied to the bill after a credit note locked its payments, before it locked the bill, keeps the approval from finishing: nothing is kept, it is sent again, and then takes from that payment, the newest", async () => {
