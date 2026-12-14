@@ -217,6 +217,24 @@ describe("a patient's return", () => {
       expect(await decided.json()).toMatchObject({ sensitive: true, code: "-", name: "Medicine", reason: "Not shown: a sensitive medicine" });
     }
   });
+
+  it("credits a sensitive medicine under the name bills give it, without why it came back, where billing reads it", async () => {
+    const { encounterId, lineId } = await handedOver();
+    expect((await call("PUT", "/sensitive-drugs", h.facility.id, h.admin, { drugCode: "PCM-500-TAB", category: "hiv" })).status).toBe(200);
+
+    // Unbilled: the charge is replaced.
+    await created(await giveBack(lineId, { quantity: 5, reason: "Side effects", fitForResale: true }));
+    const cancelled = await db.select({ reason: charges.cancellationReason }).from(charges).where(eq(charges.encounterId, encounterId));
+    expect(cancelled.map(c => c.reason).filter(Boolean)).toEqual(["Returned 5 of Medicine"]);
+
+    // Billed: a credit note is asked for, and prints its reason.
+    expect((await post(`/encounters/${encounterId}/bill-now`, h.cashier)).status).toBe(201);
+    const back = await created(await giveBack(lineId, { quantity: 1, reason: "Side effects", fitForResale: true }));
+    const pending = (await (await call("GET", "/adjustments?status=pending", h.facility.id, h.finance)).json()).adjustments;
+    expect(pending).toEqual([expect.objectContaining({ id: back.invoiceAdjustmentId, reason: "Returned 1 of Medicine" })]);
+    // The pharmacy keeps why it came back.
+    expect(await (await call("GET", "/dispense-returns", h.facility.id, pharmacist)).json()).toMatchObject({ returns: expect.arrayContaining([expect.objectContaining({ id: back.id, reason: "Side effects" })]) });
+  });
 });
 
 describe("a stock adjustment", () => {

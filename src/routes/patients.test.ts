@@ -546,6 +546,22 @@ describe("correcting a patient's details", () => {
     expect((await correct(patient.id, { value: "AK999999" }, cashier)).status).toBe(403);
   });
 
+  it("clears the reason there was no ID once a number is corrected into an identity document, and audits that too", async () => {
+    const patient = await registered(wanjiru({ identifiers: [{ type: "sha_number", value: "SHA12" }], noIdReason: "not_carried" }));
+    const sha = patient.identifiers[0];
+
+    const res = await call("PATCH", `/patients/${patient.id}/identifiers/${sha.id}`, facility.id, clerk, { type: "national_id", value: "23456789" });
+    expect(res.status).toBe(200);
+    expect((await res.json()).noIdReason).toBeNull();
+    const [entry] = await auditOf("patient.identifier_corrected");
+    expect(entry.detail).toEqual({
+      identifierId: sha.id,
+      type: { from: "sha_number", to: "national_id" },
+      value: { from: "SHA12", to: "23456789" },
+      noIdReason: { from: "not_carried", to: null },
+    });
+  });
+
   it("is not for the cashier", async () => {
     const patient = await registered(wanjiru());
     const cashier = await signedInUserAt(facility.id, ["cashier"] as MembershipRole[]);

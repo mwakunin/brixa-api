@@ -626,11 +626,11 @@ describe("races", () => {
     expect((await (await call("GET", `/payments/${newer}`, h.facility.id, h.finance)).json()).unallocatedCents).toBe(30_800);
   });
 
-  it("a payment applied to the bill after a credit note locked its payments, before it locked the bill, keeps the approval from finishing: nothing is kept, it is sent again, and then takes that payment back", async () => {
+  it("a payment applied to the bill after a credit note locked its payments, before it locked the bill, keeps the approval from finishing: nothing is kept, it is sent again, and then takes from that payment, the newest", async () => {
     const { patientId, invoiceId } = await billed();
-    await pay({ patientId, method: "cash", amountCents: 800, invoiceId });
-    const adjustmentId = await tx(t => requestAdjustment(t, h.facility.id, { invoiceId, kind: "credit_note", amountCents: 20_000, reason: "Returned unused" }, h.cashier.actor));
-    const paymentId = await tx(t => recordPayment(t, h.facility.id, { patientId, method: "cash", amountCents: 50_000 }, h.cashier.actor));
+    const older = (await (await pay({ patientId, method: "cash", amountCents: 20_000, invoiceId })).json()).id as string;
+    const adjustmentId = await tx(t => requestAdjustment(t, h.facility.id, { invoiceId, kind: "credit_note", amountCents: 5_000, reason: "Returned unused" }, h.cashier.actor));
+    const paymentId = await tx(t => recordPayment(t, h.facility.id, { patientId, method: "cash", amountCents: 30_800 }, h.cashier.actor));
     let release!: () => void;
     let ready!: () => void;
     const mayGo = new Promise<void>((resolve) => {
@@ -643,7 +643,7 @@ describe("races", () => {
     // The rest of the bill paid, not yet committed: the credit note locks the first payment alone, then waits for the bill.
     const applying = tx(async (t) => {
       try {
-        await allocate(t, h.facility.id, { paymentId, invoiceId, amountCents: 50_000 }, h.clerk.actor);
+        await allocate(t, h.facility.id, { paymentId, invoiceId, amountCents: 30_800 }, h.clerk.actor);
         holderPid = await backendPid(t);
       }
       finally {
@@ -662,32 +662,38 @@ describe("races", () => {
     }
     const results = await Promise.allSettled([applying, approving]);
     expect(results.map(r => r.status === "rejected" ? pgErrorCode(r.reason) ?? (r.reason as { code?: string }).code ?? String(r.reason) : r.status)).toEqual(["fulfilled", PG_ERRORS.SERIALIZATION_FAILURE]);
-    // Nothing kept: the first payment's 800 is still on the bill, and the credit note still waits.
+    // Nothing kept: both payments are still on the bill whole, and the credit note still waits.
+    const unallocated = async (id: string) => (await (await call("GET", `/payments/${id}`, h.facility.id, h.finance)).json()).unallocatedCents;
     expect(await invoice(invoiceId)).toMatchObject({ paidCents: 50_800, balanceCents: 0 });
+    expect([await unallocated(older), await unallocated(paymentId)]).toEqual([0, 0]);
     await tx(t => approveAdjustment(t, h.facility.id, adjustmentId, h.finance.actor));
-    expect(await invoice(invoiceId)).toMatchObject({ paidCents: 30_800, balanceCents: 0 });
-    expect((await (await call("GET", `/payments/${paymentId}`, h.facility.id, h.finance)).json()).unallocatedCents).toBe(20_000);
+    // The older alone could have covered it: taken from the newest, as a credit note takes back.
+    expect(await invoice(invoiceId)).toMatchObject({ paidCents: 45_800, balanceCents: 0 });
+    expect([await unallocated(older), await unallocated(paymentId)]).toEqual([0, 5_000]);
   });
 
   it("a credit note locks the bill's payments oldest first, then by id, as finalising locks a visit's, so the two never wait on each other (M8)", async () => {
     const { patientId, invoiceId } = await billed();
-    const newer = (await (await pay({ patientId, method: "cash", amountCents: 20_000, invoiceId })).json()).id as string;
-    // Received an hour before, with an id that sorts after the newer's: by id alone, the credit note would lock the newer first.
+    // Two payments, the one received an hour before with the id that sorts after: by id alone, the credit note would
+    // lock the newer first. Both are drawn again until so, an even chance each time.
     class SortsBefore extends Error {}
-    let older = "";
-    for (let tries = 0; older === "" && tries < 30; tries += 1) {
-      older = await tx(async (t) => {
-        const id = await recordPayment(t, h.facility.id, { patientId, method: "cash", amountCents: 20_000, invoiceId }, h.cashier.actor, new Date(Date.now() - 3_600_000));
-        if (id < newer)
+    let pair: { older: string; newer: string } | null = null;
+    for (let tries = 0; !pair && tries < 30; tries += 1) {
+      pair = await tx(async (t) => {
+        const newer = await recordPayment(t, h.facility.id, { patientId, method: "cash", amountCents: 20_000, invoiceId }, h.cashier.actor);
+        const older = await recordPayment(t, h.facility.id, { patientId, method: "cash", amountCents: 20_000, invoiceId }, h.cashier.actor, new Date(Date.now() - 3_600_000));
+        if (older < newer)
           throw new SortsBefore();
-        return id;
+        return { older, newer };
       }).catch((err: unknown) => {
         if (err instanceof SortsBefore)
-          return "";
+          return null;
         throw err;
       });
     }
-    expect(older > newer).toBe(true);
+    if (!pair)
+      throw new Error("No two payments in opposite orders in 30 tries");
+    const { older, newer } = pair;
     const adjustmentId = await tx(t => requestAdjustment(t, h.facility.id, { invoiceId, kind: "credit_note", amountCents: 5_000, reason: "Returned unused" }, h.cashier.actor));
     let release!: () => void;
     let ready!: () => void;

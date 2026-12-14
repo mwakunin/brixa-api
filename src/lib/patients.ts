@@ -675,10 +675,12 @@ export async function correctIdentifier(
   await tx.update(patientIdentifiers).set({ type, value }).where(eq(patientIdentifiers.id, identifierId));
   if (isDocument(current.type) && !isDocument(type) && !patient.noIdReason && !await holdsIdentityDocument(tx, patientId))
     throw new PatientError("id_required");
-  if (patient.noIdReason && isDocument(type))
+  // A document on file says why there was none: the reason given is cleared, and the audit says so.
+  const reasonCleared = patient.noIdReason !== null && isDocument(type);
+  if (reasonCleared)
     await tx.update(patients).set({ noIdReason: null }).where(eq(patients.id, patientId));
 
-  const changed = { type: { from: current.type, to: type }, value: { from: current.value, to: value } };
+  const changed = { type: { from: current.type, to: type }, value: { from: current.value, to: value }, ...(reasonCleared ? { noIdReason: { from: patient.noIdReason, to: null } } : {}) };
   await recordAudit(tx, {
     facilityId,
     actorId: actor.userId,
