@@ -143,6 +143,10 @@ describe("registering a patient", () => {
     const body = await warned.json();
     expect(body.code).toBe("possible_duplicate");
     expect(body.candidates).toEqual([expect.objectContaining({ id: first.id, opNumber: "OP0001", reasons: [reason] })]);
+    // Who was shown the other patient is on record, though the warning kept nothing else.
+    expect(await auditOf("patient.duplicates_shown")).toEqual([
+      expect.objectContaining({ actorId: clerk.id, entityId: null, detail: { shown: [{ id: first.id, reasons: [reason] }] } }),
+    ]);
 
     const confirmed = await register(wanjiru({ ...overrides, confirmNotDuplicate: true }));
     expect(confirmed.status).toBe(201);
@@ -491,6 +495,9 @@ describe("correcting a patient's details", () => {
 
     expect(warned.status).toBe(409);
     expect((await warned.json()).candidates.map((p: { id: string }) => p.id)).toEqual([holder.id]);
+    expect(await auditOf("patient.duplicates_shown")).toEqual([
+      expect.objectContaining({ actorId: clerk.id, entityId: other.id, detail: { shown: [{ id: holder.id, reasons: ["same_id"] }] } }),
+    ]);
   });
 
   it("corrects an ID number typed wrong, warning first if another patient has the new one, with the change audited", async () => {
@@ -508,6 +515,9 @@ describe("correcting a patient's details", () => {
     expect(warned.status).toBe(409);
     expect((await warned.json()).candidates.map((p: { id: string }) => p.id)).toEqual([holder.id]);
     expect(await auditOf("patient.identifier_corrected")).toEqual([]);
+    expect(await auditOf("patient.duplicates_shown")).toEqual([
+      expect.objectContaining({ actorId: clerk.id, entityId: patient.id, detail: { shown: [{ id: holder.id, reasons: ["same_id"] }] } }),
+    ]);
 
     const res = await correct({ type: "passport", value: "ak 765 432" });
     expect(res.status).toBe(200);
@@ -527,6 +537,7 @@ describe("correcting a patient's details", () => {
     expect(await auditOf("patient.identifier_corrected")).toHaveLength(1);
     // Given anyway once the clerk has seen the other patient.
     expect((await correct({ value: "12345678", type: "national_id", confirmNotDuplicate: true })).status).toBe(200);
+    expect(await auditOf("patient.duplicates_shown")).toHaveLength(1);
   });
 
   it("corrects an ID number only to one the patient does not have already, through its own patient, by front-desk staff", async () => {

@@ -375,6 +375,7 @@ export const auditLog = pgTable("audit_log", {
     | "patient.contact_updated"
     | "patient.viewed"
     | "patient.searched"
+    | "patient.duplicates_shown"
     | "encounter.opened"
     | "encounter.closed"
     | "encounter.open_listed"

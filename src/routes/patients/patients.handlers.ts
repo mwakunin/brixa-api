@@ -10,6 +10,7 @@ import { ageInYears, dateOfBirthForAge } from "@/lib/dates";
 import { isCheckViolation, pgConstraintName } from "@/lib/db-errors";
 import * as patients from "@/lib/patients";
 import { normalizePhone } from "@/lib/phone";
+import { recordRefusal } from "@/lib/refusal-audit";
 
 import type {
   AddContactRoute,
@@ -80,6 +81,25 @@ const FIELD_OF: Partial<Record<patients.PatientError["code"], string>> = {
   same_record: "otherPatientId",
 };
 
+/**
+ * The patients a duplicate warning names, recorded as shown (rule 9) in a
+ * transaction of their own: the request's rolls back with its 409, and the
+ * entry with it. `patientId` is the record the number was given for, or null
+ * at registration.
+ */
+async function auditShown(c: Context<TenantBindings>, err: unknown, patientId: string | null) {
+  if (!(err instanceof patients.PatientError) || err.code !== "possible_duplicate")
+    return;
+  await recordRefusal(c.var.facility.id, {
+    actorId: c.var.user!.id,
+    action: "patient.duplicates_shown",
+    entityType: "patient",
+    entityId: patientId,
+    summary: `Warned of possible duplicates (${err.candidates.length} shown)`,
+    detail: { shown: err.candidates.map(p => ({ id: p.id, reasons: p.reasons })) },
+  });
+}
+
 /** A refusal the route declares, or null to let the error through. */
 function refusal(c: Context<TenantBindings>, err: unknown) {
   if (err instanceof patients.PatientError) {
@@ -139,6 +159,7 @@ export const registerPatient: TenantRouteHandler<RegisterPatientRoute> = async (
     return c.json(recordJson(record!), HttpStatusCodes.CREATED);
   }
   catch (err) {
+    await auditShown(c, err, null);
     const refused = refusal(c, err);
     if (refused)
       return refused as never;
@@ -205,6 +226,7 @@ export const addIdentifier: TenantRouteHandler<AddIdentifierRoute> = async (c) =
     return c.json(recordJson(record), HttpStatusCodes.OK);
   }
   catch (err) {
+    await auditShown(c, err, id);
     const refused = refusal(c, err);
     if (refused)
       return refused as never;
@@ -221,6 +243,7 @@ export const correctIdentifier: TenantRouteHandler<CorrectIdentifierRoute> = asy
     return c.json(recordJson(record), HttpStatusCodes.OK);
   }
   catch (err) {
+    await auditShown(c, err, id);
     const refused = refusal(c, err);
     if (refused)
       return refused as never;

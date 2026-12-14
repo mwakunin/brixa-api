@@ -7,7 +7,8 @@ type Entry = Omit<Parameters<typeof recordAudit>[1], "facilityId">;
 
 /**
  * Records a refusal (rule 27: a break-glass attempt or a restricted record
- * refused) in a transaction of its own. The request's transaction rolls back
+ * refused), or what a refusal showed (rule 9: the patients a duplicate warning
+ * names), in a transaction of its own. The request's transaction rolls back
  * with its 4xx (middlewares/tenant.ts), and the refusal with it, so an entry
  * written there would never be seen.
  */
