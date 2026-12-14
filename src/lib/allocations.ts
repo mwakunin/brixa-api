@@ -209,8 +209,17 @@ export async function applyCredit(
  * Un-applies an allocation; its money returns to the payment's credit. On a
  * reversed payment the allocation already counts for nothing, and there is
  * no credit to return.
+ *
+ * Under its payment's lock, then its bill's (M8), as a credit note's
+ * take-back is: one waits for the other, so the take-back never reads the
+ * bill's balance before this and picks what to take back after it.
  */
 export async function reverseAllocation(tx: AppDb, facilityId: string, id: string, reason: string, actor: PatientActor): Promise<AllocationRow> {
+  const [on] = await tx.select({ paymentId: allocations.paymentId, invoiceId: allocations.invoiceId }).from(allocations).where(eq(allocations.id, id)).limit(1);
+  if (on) {
+    await tx.select({ id: payments.id }).from(payments).where(eq(payments.id, on.paymentId)).for("update");
+    await tx.select({ id: invoices.id }).from(invoices).where(eq(invoices.id, on.invoiceId)).for("update");
+  }
   const [allocation] = await tx.select().from(allocations).where(eq(allocations.id, id)).for("update").limit(1);
   if (!allocation)
     throw new AllocationError("allocation_not_found");
