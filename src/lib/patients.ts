@@ -717,24 +717,28 @@ function contactColumns(contact: ContactInput): ContactColumns {
   };
 }
 
-/** Adds someone to reach about the patient, such as a child's guardian. */
+/**
+ * Adds someone to reach about the patient, such as a child's guardian: the
+ * record as it is now, and which of its contacts was added, since another
+ * may have the same name.
+ */
 export async function addContact(
   tx: AppDb,
   facilityId: string,
   patientId: string,
   input: ContactInput,
   actor: PatientActor,
-): Promise<PatientRecord> {
+): Promise<{ record: PatientRecord; contactId: string }> {
   const [patient] = await tx.select({ id: patients.id }).from(patients).where(eq(patients.id, patientId)).limit(1);
   if (!patient)
     throw new PatientError("not_found");
 
-  await insertContact(tx, facilityId, patientId, input, actor);
-  return (await load(tx, patientId))!;
+  const contactId = await insertContact(tx, facilityId, patientId, input, actor);
+  return { record: (await load(tx, patientId))!, contactId };
 }
 
-/** Stores a contact and audits its addition, whether at registration or later. */
-async function insertContact(tx: AppDb, facilityId: string, patientId: string, input: ContactInput, actor: PatientActor): Promise<void> {
+/** Stores a contact and audits its addition, whether at registration or later: its id. */
+async function insertContact(tx: AppDb, facilityId: string, patientId: string, input: ContactInput, actor: PatientActor): Promise<string> {
   const columns = contactColumns(input);
   const [contact] = await tx.insert(patientContacts)
     .values({ facilityId, patientId, ...columns, addedBy: actor.membershipId })
@@ -749,6 +753,7 @@ async function insertContact(tx: AppDb, facilityId: string, patientId: string, i
     summary: columns.relationship ? `Added a contact (${columns.relationship})` : "Added a contact",
     detail: { contactId: contact.id, ...columns },
   });
+  return contact.id;
 }
 
 export type ContactChanges = Partial<ContactInput>;

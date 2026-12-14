@@ -256,8 +256,8 @@ export const addContact: TenantRouteHandler<AddContactRoute> = async (c) => {
   const body = c.req.valid("json");
 
   try {
-    const record = await patients.addContact(c.var.db, c.var.facility.id, id, contactInput(body), actorOf(c));
-    return c.json(recordJson(record), HttpStatusCodes.OK);
+    const { record, contactId } = await patients.addContact(c.var.db, c.var.facility.id, id, contactInput(body), actorOf(c));
+    return c.json({ ...recordJson(record), addedContactId: contactId }, HttpStatusCodes.OK);
   }
   catch (err) {
     const refused = refusal(c, err);

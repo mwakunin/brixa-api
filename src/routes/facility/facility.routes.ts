@@ -36,6 +36,11 @@ export const tenantResponses = {
   [HttpStatusCodes.UNAUTHORIZED]: jsonContent(unauthorizedSchema, "Not signed in"),
   [HttpStatusCodes.FORBIDDEN]: jsonContent(forbiddenSchema, "Facility suspended, or role not allowed"),
   [HttpStatusCodes.NOT_FOUND]: jsonContent(notFoundSchema, "Not found, or not yours: the facility, a membership there, or what the request names, in its path, query or body (a `patientId`, for one)"),
+  [HttpStatusCodes.SERVICE_UNAVAILABLE]: jsonContent(
+    z.union([z.object({ message: z.string(), code: z.literal("try_again") }), z.object({ message: z.string() })]),
+    "Nothing was done: the write met another changing the same records (`try_again`, `lib/on-error.ts`), or the API is still starting. "
+    + "Send it again after `Retry-After`, with the same Idempotency-Key",
+  ),
 };
 
 /**

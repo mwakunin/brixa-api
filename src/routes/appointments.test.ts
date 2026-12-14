@@ -5,7 +5,7 @@ import type { StaffMember } from "@/test/hospital";
 
 import app from "@/app";
 import db, { pool } from "@/db";
-import { appointmentReminders, appointments, auditLog, charges, outbox, queueEntries } from "@/db/schema";
+import { appointmentReminders, appointments, auditLog, charges, outbox, queueEntries, user } from "@/db/schema";
 import { runAsFacility } from "@/db/tenant-transaction";
 import { drainOutbox } from "@/jobs/outbox-worker";
 import { abandonAppointmentReminder, reminderDueAt, sendAppointmentReminder } from "@/lib/appointment-reminders";
@@ -378,15 +378,25 @@ describe("lists", () => {
     expect(theirs).toEqual({ appointments: [], total: 1 });
   });
 
-  it("lists a patient's appointments latest first, cancelled ones too, and records their answer to reminders", async () => {
+  it("lists a patient's appointments latest first, cancelled ones too, each with who booked it and during which visit, and records their answer to reminders", async () => {
     const c = await clinic();
     const patientId = await c.patient({ phone: "0712345678" });
     const first = await booked(c, { patientId, smsReminders: true });
     const second = await booked(c, { patientId, date: IN(5) });
     await post(c, `/appointments/${first.id}/cancel`, { reason: "Moved away" });
+    // The doctor's review, booked from the consultation.
+    const visit = await (await post(c, "/encounters", { patientId, kind: "opd", queueAt: null })).json();
+    const review = await booked(c, { patientId, date: IN(7) }, c.doctor);
+    await db.update(user).set({ name: "Daktari Booker" }).where(eq(user.id, c.doctor.id));
 
     const listed = await (await call("GET", `/patients/${patientId}/appointments`, c.facility.id, c.clerk)).json();
-    expect(listed.appointments.map((a: { id: string; status: string }) => [a.id, a.status])).toEqual([[second.id, "booked"], [first.id, "cancelled"]]);
+    const clerk = { membershipId: c.clerk.actor.membershipId, name: "Test User" };
+    const doctor = { membershipId: c.doctor.actor.membershipId, name: "Daktari Booker" };
+    expect(listed.appointments.map((a: { id: string; status: string; bookedBy: unknown; bookedDuring: string | null }) => [a.id, a.status, a.bookedBy, a.bookedDuring])).toEqual([
+      [review.id, "booked", doctor, visit.id],
+      [second.id, "booked", clerk, null],
+      [first.id, "cancelled", clerk, null],
+    ]);
 
     const answer = (wanted: boolean) => call("PUT", `/patients/${patientId}/sms-reminders`, c.facility.id, c.clerk, { wanted });
     expect(await (await answer(false)).json()).toEqual({ smsReminders: false });

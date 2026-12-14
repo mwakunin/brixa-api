@@ -65,6 +65,9 @@ const ListedSchema = z.object({
   status: StatusSchema,
   missed: z.boolean(),
   bookedAt: z.string(),
+  bookedBy: z.object({ membershipId: z.uuid(), name: z.string() }),
+  /** The visit or admission it was booked during, if any: a review the doctor asked for. */
+  bookedDuring: z.uuid().nullable(),
   encounterId: z.uuid().nullable(),
 });
 

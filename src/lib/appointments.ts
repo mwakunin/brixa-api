@@ -411,12 +411,18 @@ export interface ListedAppointment {
   /** Still booked after its day: derived, never stored. */
   missed: boolean;
   bookedAt: Date;
+  /** Who booked it. */
+  bookedBy: { membershipId: string; name: string };
+  /** The visit or admission it was booked during, if any: a review the doctor asked for. */
+  bookedDuring: string | null;
   /** The visit it was checked into. */
   encounterId: string | null;
 }
 
 const clinicianMembership = alias(memberships, "clinician_membership");
 const clinicianUser = alias(user, "clinician_user");
+const bookerMembership = alias(memberships, "booker_membership");
+const bookerUser = alias(user, "booker_user");
 
 /** The rows a list shows, newest page logic left to the caller. */
 function listQuery(tx: AppDb) {
@@ -432,6 +438,9 @@ function listQuery(tx: AppDb) {
       time: appointments.scheduledTime,
       status: appointments.status,
       bookedAt: appointments.bookedAt,
+      bookedById: appointments.bookedBy,
+      bookedByName: bookerUser.name,
+      bookedDuring: appointments.bookedDuring,
       encounterId: appointments.encounterId,
       total: sql<number>`count(*) over ()`.mapWith(Number),
     })
@@ -440,7 +449,9 @@ function listQuery(tx: AppDb) {
     .leftJoin(patientNumbers, and(eq(patientNumbers.patientId, patients.id), eq(patientNumbers.kind, "outpatient")))
     .innerJoin(servicePoints, eq(servicePoints.id, appointments.servicePointId))
     .leftJoin(clinicianMembership, eq(clinicianMembership.id, appointments.clinicianId))
-    .leftJoin(clinicianUser, eq(clinicianUser.id, clinicianMembership.userId));
+    .leftJoin(clinicianUser, eq(clinicianUser.id, clinicianMembership.userId))
+    .innerJoin(bookerMembership, eq(bookerMembership.id, appointments.bookedBy))
+    .innerJoin(bookerUser, eq(bookerUser.id, bookerMembership.userId));
 }
 
 type ListRow = Awaited<ReturnType<ReturnType<typeof listQuery>["execute"]>>[number];
@@ -456,6 +467,8 @@ function listed(r: ListRow, today: string): ListedAppointment {
     status: r.status,
     missed: r.status === "booked" && r.date < today,
     bookedAt: r.bookedAt,
+    bookedBy: { membershipId: r.bookedById, name: r.bookedByName },
+    bookedDuring: r.bookedDuring,
     encounterId: r.encounterId,
   };
 }
