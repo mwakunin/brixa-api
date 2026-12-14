@@ -143,6 +143,10 @@ describe("registering a patient", () => {
     const body = await warned.json();
     expect(body.code).toBe("possible_duplicate");
     expect(body.candidates).toEqual([expect.objectContaining({ id: first.id, opNumber: "OP0001", reasons: [reason] })]);
+    // Who was shown the other patient is on record, though the warning kept nothing else.
+    expect(await auditOf("patient.duplicates_shown")).toEqual([
+      expect.objectContaining({ actorId: clerk.id, entityId: null, detail: { shown: [{ id: first.id, reasons: [reason] }] } }),
+    ]);
 
     const confirmed = await register(wanjiru({ ...overrides, confirmNotDuplicate: true }));
     expect(confirmed.status).toBe(201);
@@ -408,6 +412,11 @@ describe("correcting a patient's details", () => {
       { residence: { from: "Soko estate", to: "Mlimani village" } },
       { residence: { from: "Mlimani village", to: null } },
     ]));
+    // The same again changes nothing, and still answers with the record: audited as a read.
+    expect(await auditOf("patient.viewed")).toHaveLength(0);
+    expect((await patch(patient.id, { residence: null })).status).toBe(200);
+    expect(await auditOf("patient.updated")).toHaveLength(2);
+    expect(await auditOf("patient.viewed")).toMatchObject([{ actorId: clerk.id, entityId: patient.id }]);
   });
 
   it("removes the old phone when told there is none any more", async () => {
@@ -463,9 +472,12 @@ describe("correcting a patient's details", () => {
     const add = () => call("POST", `/patients/${patient.id}/identifiers`, facility.id, clerk, { type: "national_id", value: "87654321" });
 
     await add();
+    expect(await auditOf("patient.viewed")).toHaveLength(0);
     expect((await add()).status).toBe(200);
 
     expect(await auditOf("patient.identifier_added")).toHaveLength(1);
+    // The answer is still the record: audited as a read.
+    expect(await auditOf("patient.viewed")).toMatchObject([{ actorId: clerk.id, entityId: patient.id }]);
   });
 
   it("keeps the reason there is no ID until an ID is on file", async () => {
@@ -491,6 +503,84 @@ describe("correcting a patient's details", () => {
 
     expect(warned.status).toBe(409);
     expect((await warned.json()).candidates.map((p: { id: string }) => p.id)).toEqual([holder.id]);
+    expect(await auditOf("patient.duplicates_shown")).toEqual([
+      expect.objectContaining({ actorId: clerk.id, entityId: other.id, detail: { shown: [{ id: holder.id, reasons: ["same_id"] }] } }),
+    ]);
+  });
+
+  it("corrects an ID number typed wrong, warning first if another patient has the new one, with the change audited", async () => {
+    const holder = await registered(wanjiru());
+    const patient = await registered(wanjiru({
+      givenName: "Jane",
+      familyName: "Otieno",
+      phone: "0799000111",
+      identifiers: [{ type: "national_id", value: "1234567" }],
+    }));
+    const [typed] = patient.identifiers;
+    const correct = (body: unknown, as: Person = clerk) => call("PATCH", `/patients/${patient.id}/identifiers/${typed.id}`, facility.id, as, body);
+
+    const warned = await correct({ value: "12345678" });
+    expect(warned.status).toBe(409);
+    expect((await warned.json()).candidates.map((p: { id: string }) => p.id)).toEqual([holder.id]);
+    expect(await auditOf("patient.identifier_corrected")).toEqual([]);
+    expect(await auditOf("patient.duplicates_shown")).toEqual([
+      expect.objectContaining({ actorId: clerk.id, entityId: patient.id, detail: { shown: [{ id: holder.id, reasons: ["same_id"] }] } }),
+    ]);
+
+    const res = await correct({ type: "passport", value: "ak 765 432" });
+    expect(res.status).toBe(200);
+    expect((await res.json()).identifiers).toEqual([{ id: typed.id, type: "passport", value: "AK765432", addedAt: typed.addedAt }]);
+    const [entry] = await auditOf("patient.identifier_corrected");
+    expect(entry).toMatchObject({
+      actorId: clerk.id,
+      entityId: patient.id,
+      detail: { identifierId: typed.id, type: { from: "national_id", to: "passport" }, value: { from: "1234567", to: "AK765432" } },
+    });
+    // Found by the number now on file, and no longer by the one typed wrong.
+    const found = async (q: string) => (await (await call("GET", `/patients?q=${q}`, facility.id, clerk)).json()).patients.map((p: { id: string }) => p.id);
+    expect([await found("AK765432"), await found("1234567")]).toEqual([[patient.id], []]);
+
+    // The same again changes nothing, and is audited only as a read: the answer is still the record.
+    expect(await auditOf("patient.viewed")).toHaveLength(0);
+    expect((await correct({ value: "AK765432" })).status).toBe(200);
+    expect(await auditOf("patient.identifier_corrected")).toHaveLength(1);
+    expect(await auditOf("patient.viewed")).toMatchObject([{ actorId: clerk.id, entityId: patient.id }]);
+    // Given anyway once the clerk has seen the other patient.
+    expect((await correct({ value: "12345678", type: "national_id", confirmNotDuplicate: true })).status).toBe(200);
+    expect(await auditOf("patient.duplicates_shown")).toHaveLength(1);
+  });
+
+  it("corrects an ID number only to one the patient does not have already, through its own patient, by front-desk staff", async () => {
+    const patient = await registered(wanjiru({ identifiers: [{ type: "national_id", value: "12345678" }, { type: "passport", value: "AK123456" }] }));
+    const other = await registered(wanjiru({ givenName: "Jane", familyName: "Otieno", phone: "0799000111", identifiers: [], noIdReason: "not_carried" }));
+    const passport = patient.identifiers.find((i: { type: string }) => i.type === "passport");
+    const correct = (patientId: string, body: unknown, as: Person = clerk) => call("PATCH", `/patients/${patientId}/identifiers/${passport.id}`, facility.id, as, body);
+
+    expect(await (await correct(patient.id, { type: "national_id", value: "12345678" })).json()).toMatchObject({ code: "already_on_file" });
+    expect((await correct(other.id, { value: "AK999999" })).status).toBe(404);
+    expect((await correct(patient.id, {})).status).toBe(422);
+    // A patient's only identity document stays one, unless there is a reason there is none.
+    const only = await registered(wanjiru({ givenName: "Amani", familyName: "Mwangi", phone: "0711000222", identifiers: [{ type: "national_id", value: "55554444" }] }));
+    const toSha = await call("PATCH", `/patients/${only.id}/identifiers/${only.identifiers[0].id}`, facility.id, clerk, { type: "sha_number" });
+    expect([toSha.status, JSON.stringify(await toSha.json())]).toEqual([422, expect.stringContaining("identity document")]);
+    const cashier = await signedInUserAt(facility.id, ["cashier"] as MembershipRole[]);
+    expect((await correct(patient.id, { value: "AK999999" }, cashier)).status).toBe(403);
+  });
+
+  it("clears the reason there was no ID once a number is corrected into an identity document, and audits that too", async () => {
+    const patient = await registered(wanjiru({ identifiers: [{ type: "sha_number", value: "SHA12" }], noIdReason: "not_carried" }));
+    const sha = patient.identifiers[0];
+
+    const res = await call("PATCH", `/patients/${patient.id}/identifiers/${sha.id}`, facility.id, clerk, { type: "national_id", value: "23456789" });
+    expect(res.status).toBe(200);
+    expect((await res.json()).noIdReason).toBeNull();
+    const [entry] = await auditOf("patient.identifier_corrected");
+    expect(entry.detail).toEqual({
+      identifierId: sha.id,
+      type: { from: "sha_number", to: "national_id" },
+      value: { from: "SHA12", to: "23456789" },
+      noIdReason: { from: "not_carried", to: null },
+    });
   });
 
   it("is not for the cashier", async () => {
@@ -616,8 +706,11 @@ describe("a patient's contacts", () => {
     const cleared = await patchContact({ phone: null, idDocument: null });
     expect((await cleared.json()).contacts[0]).toMatchObject({ phone: null, idDocument: null });
 
+    expect(await auditOf("patient.viewed")).toHaveLength(0);
     expect((await patchContact({ name: "Grace Atieno" })).status).toBe(200);
     expect(await auditOf("patient.contact_updated")).toHaveLength(1);
+    // The answer is still the record: audited as a read.
+    expect(await auditOf("patient.viewed")).toMatchObject([{ actorId: clerk.id, entityId: patient.id }]);
   });
 
   it.each([

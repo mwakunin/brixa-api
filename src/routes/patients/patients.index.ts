@@ -19,6 +19,7 @@ router.openapi(routes.listSamePerson, handlers.listSamePerson);
 router.openapi(routes.getPatient, handlers.getPatient);
 router.openapi(routes.updatePatient, handlers.updatePatient);
 router.openapi(routes.addIdentifier, handlers.addIdentifier);
+router.openapi(routes.correctIdentifier, handlers.correctIdentifier);
 router.openapi(routes.addContact, handlers.addContact);
 router.openapi(routes.updateContact, handlers.updateContact);
 router.openapi(routes.markSamePerson, handlers.markSamePerson);

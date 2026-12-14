@@ -1,19 +1,20 @@
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, notInArray, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import type { AppDb } from "@/db";
 
-import { accounts, adjustmentReversals, documents, encounters, invoiceAdjustments, invoices, memberships, patientNumbers, patients, user } from "@/db/schema";
+import { accounts, adjustmentReversals, allocations, documents, encounters, invoiceAdjustments, invoices, memberships, patientNumbers, patients, payments, user } from "@/db/schema";
 
 import type { PrintedContent } from "./document-content";
 import type { PatientActor } from "./patients";
 import type { Rejection, RejectionReason } from "./rejections";
 
+import { lockPaymentsOn, takeBack } from "./allocations";
 import { recordAudit } from "./audit";
 import { billedFields } from "./billing";
-import { isUniqueViolation } from "./db-errors";
+import { isUniqueViolation, MetAnother } from "./db-errors";
 import { issueDocument, voidDocument } from "./documents";
-import { balanceCents } from "./invoice-balance";
+import { adjustedCents, balanceCents } from "./invoice-balance";
 import { formatKes } from "./money";
 import { rejectionColumns, rejectionWords } from "./rejections";
 
@@ -26,6 +27,11 @@ import { rejectionColumns, rejectionWords } from "./rejections";
  * approvals on one invoice queue and M3 holds: approved adjustments and
  * allocations never exceed the total. An approved credit note
  * is a numbered fiscal document, issued in the approving transaction.
+ *
+ * A waiver or write-off comes off what is still owed. A credit note may
+ * credit what was paid as well: approved, it takes that back from the
+ * payments on the bill, newest first, and the money returns to their
+ * credit, to be refunded. Their locks come before the invoice's (M8).
  */
 
 type AdjustmentRow = typeof invoiceAdjustments.$inferSelect;
@@ -68,9 +74,14 @@ const LABELS: Record<AdjustmentKind, string> = {
   write_off: "Write-off",
 };
 
-/** What is left on an invoice for an adjustment: its total less approved adjustments and live allocations (M3). */
-async function roomOn(tx: AppDb, invoice: typeof invoices.$inferSelect): Promise<number> {
-  return balanceCents(tx, invoice);
+/**
+ * What is left on an invoice for an adjustment (M3): for a waiver or a
+ * write-off, its total less approved adjustments and live allocations; for
+ * a credit note, which takes back what was paid, its total less approved
+ * adjustments.
+ */
+async function roomOn(tx: AppDb, invoice: typeof invoices.$inferSelect, kind: AdjustmentKind): Promise<number> {
+  return kind === "credit_note" ? (invoice.totalCents ?? 0) - await adjustedCents(tx, invoice.id) : balanceCents(tx, invoice);
 }
 
 /** Asks for an amount to come off a finalised invoice. */
@@ -86,7 +97,7 @@ export async function requestAdjustment(
   if (invoice.status !== "finalised")
     throw new AdjustmentError("not_finalised");
   // A first look; approval checks again under the invoice's lock.
-  if (input.amountCents > await roomOn(tx, invoice))
+  if (input.amountCents > await roomOn(tx, invoice, input.kind))
     throw new AdjustmentError("exceeds_balance");
 
   const [adjustment] = await tx.insert(invoiceAdjustments).values({
@@ -139,20 +150,46 @@ async function printedCreditNote(tx: AppDb, invoice: typeof invoices.$inferSelec
   };
 }
 
-/** Approves an adjustment, by someone other than the requester. A credit note takes its number now. */
+/** Whether a payment other than those locked has a live allocation to the invoice. */
+async function paidByOthers(tx: AppDb, invoiceId: string, locked: string[]): Promise<boolean> {
+  const [other] = await tx
+    .select({ id: allocations.id })
+    .from(allocations)
+    // A payment reversed leaves its allocations as they were, and pays nothing: the balance counts neither.
+    .innerJoin(payments, eq(payments.id, allocations.paymentId))
+    .where(and(eq(allocations.invoiceId, invoiceId), isNull(allocations.reversedAt), isNull(payments.reversedAt), locked.length > 0 ? notInArray(allocations.paymentId, locked) : undefined))
+    .limit(1);
+  return other !== undefined;
+}
+
+/**
+ * Approves an adjustment, by someone other than the requester. A credit note
+ * takes its number now, and takes back what it credits of the bill's payments.
+ */
 export async function approveAdjustment(tx: AppDb, facilityId: string, id: string, actor: PatientActor, at = new Date()): Promise<{ number: string | null }> {
-  const [found] = await tx.select({ invoiceId: invoiceAdjustments.invoiceId }).from(invoiceAdjustments).where(eq(invoiceAdjustments.id, id)).limit(1);
+  const [found] = await tx.select({ invoiceId: invoiceAdjustments.invoiceId, kind: invoiceAdjustments.kind }).from(invoiceAdjustments).where(eq(invoiceAdjustments.id, id)).limit(1);
   if (!found)
     throw new AdjustmentError("not_found");
-  // The invoice's lock first, then the adjustment's.
+  // A credit note's payments first (M8), then the invoice's lock, then the adjustment's.
+  const paying = found.kind === "credit_note" ? await lockPaymentsOn(tx, found.invoiceId) : [];
   const [invoice] = await tx.select().from(invoices).where(eq(invoices.id, found.invoiceId)).for("update").limit(1);
   const adjustment = await lockPending(tx, id);
   if (adjustment.requestedBy === actor.membershipId)
     throw new AdjustmentError("same_person");
   if (invoice.status !== "finalised")
     throw new AdjustmentError("not_finalised");
-  if (adjustment.amountCents > await roomOn(tx, invoice))
+  if (adjustment.amountCents > await roomOn(tx, invoice, adjustment.kind))
     throw new AdjustmentError("exceeds_balance");
+  // A payment applied to the bill after its payments were locked, and before
+  // the bill was, is not among them: what is taken back could come off the
+  // wrong one, or come up short. Nothing is kept, and it is sent again.
+  if (adjustment.kind === "credit_note" && await paidByOthers(tx, invoice.id, paying))
+    throw new MetAnother("A payment was applied to the bill while its credit note was approved");
+  const paid = adjustment.amountCents - await balanceCents(tx, invoice);
+  if (adjustment.kind === "credit_note" && paid > 0
+    && await takeBack(tx, facilityId, invoice.id, paid, paying, `Credit note: ${adjustment.reason}`, actor, at) > 0) {
+    throw new MetAnother("A payment was applied to the bill while its credit note was approved");
+  }
 
   const document = adjustment.kind === "credit_note"
     ? await issueDocument(tx, { facilityId, kind: "credit_note", content: await printedCreditNote(tx, invoice, adjustment), issuedBy: actor, at })

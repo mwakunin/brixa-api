@@ -41,7 +41,7 @@ export type ReturnErrorCode
     | "same_person"
     | "on_draft_bill"
     | "split_billed"
-    | "bill_paid";
+    | "bill_credited";
 
 export class ReturnError extends Error {
   constructor(readonly code: ReturnErrorCode) {
@@ -56,7 +56,7 @@ export class ReturnError extends Error {
       same_person: "Someone other than whoever took it back decides this",
       on_draft_bill: "Its charge is on a draft bill: finalise or discard the draft first",
       split_billed: "Its charge is billed in part, or across bills: billing credits it by hand",
-      bill_paid: "Its bill is paid: the cashier frees the payment first, then the credit can be asked for and the money refunded",
+      bill_credited: "Its bill has had too much taken off already to credit this: billing reverses an adjustment on it first",
     }[code]);
     this.name = "ReturnError";
   }
@@ -70,6 +70,8 @@ interface LineContext {
   encounterId: string;
   controlled: boolean;
   code: string;
+  /** What bills call it, for a medicine the facility marked sensitive (slice 3c); null for any other. */
+  sensitiveName: string | null;
 }
 
 /** The line, its encounter and dispense locked (M8), refusing one not handed over. */
@@ -77,11 +79,12 @@ async function lockLine(tx: AppDb, lineId: string): Promise<LineContext> {
   // Held before the check, so a drug being added to the controlled list meanwhile is seen as controlled (brixa-api #56 review).
   await holdControlledList(tx);
   const [found] = await tx
-    .select({ id: dispenseLines.id, quantity: dispenseLines.quantity, dispenseId: dispenseLines.dispenseId, encounterId: dispenses.encounterId, storeId: dispenses.storeId, controlled: isControlled(stockItems.drugCode), code: billableItems.code })
+    .select({ id: dispenseLines.id, quantity: dispenseLines.quantity, dispenseId: dispenseLines.dispenseId, encounterId: dispenses.encounterId, storeId: dispenses.storeId, controlled: isControlled(stockItems.drugCode), code: billableItems.code, printedName: billableItems.printedName, sensitive: sensitiveDrugs.category })
     .from(dispenseLines)
     .innerJoin(dispenses, eq(dispenses.id, dispenseLines.dispenseId))
     .innerJoin(stockItems, eq(stockItems.id, dispenseLines.stockItemId))
     .innerJoin(billableItems, eq(billableItems.id, stockItems.billableItemId))
+    .leftJoin(sensitiveDrugs, eq(sensitiveDrugs.drugCode, stockItems.drugCode))
     .where(eq(dispenseLines.id, lineId))
     .limit(1);
   if (!found)
@@ -90,7 +93,8 @@ async function lockLine(tx: AppDb, lineId: string): Promise<LineContext> {
   const [dispense] = await tx.select({ status: dispenses.status }).from(dispenses).where(eq(dispenses.id, found.dispenseId)).for("update");
   if (dispense.status !== "handed_over")
     throw new ReturnError("not_handed_over");
-  return found;
+  const { printedName, sensitive, ...line } = found;
+  return { ...line, sensitiveName: sensitive === null ? null : printedName ?? "Medicine" };
 }
 
 /** What has come back of a line: credited (`done`), or waiting to be (`pending`); `except` one return. */
@@ -163,7 +167,9 @@ async function credit(tx: AppDb, facilityId: string, line: LineContext, ret: { q
     return null;
   const keptBefore = line.quantity - await returnedOf(tx, line.id, ["done"], ret.id);
   const keptAfter = keptBefore - ret.quantity;
-  const reason = `Returned ${ret.quantity} of ${line.code}: ${ret.reason}`;
+  // Billing reads it, and a credit note prints it: a sensitive medicine is named as bills name it, and why it came back
+  // stays with the pharmacy (rule 27).
+  const reason = line.sensitiveName === null ? `Returned ${ret.quantity} of ${line.code}: ${ret.reason}` : `Returned ${ret.quantity} of ${line.sensitiveName}`;
 
   const assigned = (await assignedByCharge(tx, [charge.id])).get(charge.id) ?? 0;
   if (assigned === 0) {
@@ -181,7 +187,7 @@ async function credit(tx: AppDb, facilityId: string, line: LineContext, ret: { q
   }
   catch (err) {
     if (err instanceof AdjustmentError && err.code === "exceeds_balance")
-      throw new ReturnError("bill_paid");
+      throw new ReturnError("bill_credited");
     throw err;
   }
 }

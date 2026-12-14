@@ -135,7 +135,9 @@ export const bookAppointment = createRoute({
     "At a clinic, for a day from today to a year ahead, with a time and a "
     + "clinician if wanted. A patient booked during a visit or admission has "
     + "it recorded. The SMS reminder goes at 17:00 the day before, to a "
-    + "patient who said yes (`sms_answer_needed` until they have been asked).",
+    + "patient who said yes (`sms_answer_needed` until they have been asked). "
+    + "A doctor, clinical officer or nurse books without the answer, as a review "
+    + "from the consultation: the front desk asks later.",
   middleware: [bookingStaff] as const,
   request: { headers: facilityHeaders, body: jsonContentRequired(BookBodySchema, "The booking") },
   responses: {

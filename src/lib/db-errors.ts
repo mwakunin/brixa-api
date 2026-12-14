@@ -18,6 +18,21 @@ export const PG_ERRORS = {
   SERIALIZATION_FAILURE: "40001",
 } as const;
 
+/**
+ * A write that found, between two of its statements, that another had
+ * changed what it had read: a serialization failure of our own finding. As
+ * with Postgres's own, nothing it did is kept, and it is answered 503
+ * `try_again`, to be sent again (on-error.ts).
+ */
+export class MetAnother extends Error {
+  readonly code = PG_ERRORS.SERIALIZATION_FAILURE;
+
+  constructor(message: string) {
+    super(message);
+    this.name = "MetAnother";
+  }
+}
+
 interface PgErrorLike {
   code?: unknown;
   constraint?: unknown;

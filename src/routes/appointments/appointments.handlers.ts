@@ -100,7 +100,8 @@ async function answer<T>(c: Context<TenantBindings>, act: () => Promise<T>, json
 
 export const bookAppointment: TenantRouteHandler<BookAppointmentRoute> = async (c) => {
   const body = c.req.valid("json");
-  return answer(c, () => booking.bookAppointment(c.var.db, c.var.facility.id, body, actorOf(c)), appointmentJson, HttpStatusCodes.CREATED) as never;
+  const byClinician = booking.APPOINTMENT_CLINICIANS.some(role => c.var.membership.roles.includes(role));
+  return answer(c, () => booking.bookAppointment(c.var.db, c.var.facility.id, { ...body, byClinician }, actorOf(c)), appointmentJson, HttpStatusCodes.CREATED) as never;
 };
 
 export const listDay: TenantRouteHandler<ListDayRoute> = async (c) => {

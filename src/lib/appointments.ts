@@ -194,8 +194,13 @@ export interface Booking {
   date: string;
   /** `HH:MM`, Kenyan time. */
   time?: string;
-  /** The patient's answer to SMS reminders: needed the first time, for a patient with a phone. */
+  /**
+   * The patient's answer to SMS reminders: needed the first time, for a
+   * patient with a phone, unless a clinician books.
+   */
   smsReminders?: boolean;
+  /** Booked by a clinician, as a review from the consultation: the front desk asks about texts later. */
+  byClinician?: boolean;
 }
 
 export async function bookAppointment(tx: AppDb, facilityId: string, input: Booking, actor: PatientActor, at = new Date()): Promise<AppointmentRow> {
@@ -212,7 +217,7 @@ export async function bookAppointment(tx: AppDb, facilityId: string, input: Book
   if (input.clinicianId)
     await mustBeClinician(tx, input.clinicianId);
   checkWhen(input.date, input.time ?? null, at);
-  if (input.smsReminders === undefined && patient.phone && patient.smsReminders === null)
+  if (input.smsReminders === undefined && patient.phone && patient.smsReminders === null && !input.byClinician)
     throw new AppointmentError("sms_answer_needed");
   if (input.smsReminders !== undefined)
     await setSmsReminders(tx, facilityId, input.patientId, input.smsReminders, actor, at);
