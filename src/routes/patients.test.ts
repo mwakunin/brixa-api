@@ -412,6 +412,11 @@ describe("correcting a patient's details", () => {
       { residence: { from: "Soko estate", to: "Mlimani village" } },
       { residence: { from: "Mlimani village", to: null } },
     ]));
+    // The same again changes nothing, and still answers with the record: audited as a read.
+    expect(await auditOf("patient.viewed")).toHaveLength(0);
+    expect((await patch(patient.id, { residence: null })).status).toBe(200);
+    expect(await auditOf("patient.updated")).toHaveLength(2);
+    expect(await auditOf("patient.viewed")).toMatchObject([{ actorId: clerk.id, entityId: patient.id }]);
   });
 
   it("removes the old phone when told there is none any more", async () => {
@@ -467,9 +472,12 @@ describe("correcting a patient's details", () => {
     const add = () => call("POST", `/patients/${patient.id}/identifiers`, facility.id, clerk, { type: "national_id", value: "87654321" });
 
     await add();
+    expect(await auditOf("patient.viewed")).toHaveLength(0);
     expect((await add()).status).toBe(200);
 
     expect(await auditOf("patient.identifier_added")).toHaveLength(1);
+    // The answer is still the record: audited as a read.
+    expect(await auditOf("patient.viewed")).toMatchObject([{ actorId: clerk.id, entityId: patient.id }]);
   });
 
   it("keeps the reason there is no ID until an ID is on file", async () => {
@@ -532,9 +540,11 @@ describe("correcting a patient's details", () => {
     const found = async (q: string) => (await (await call("GET", `/patients?q=${q}`, facility.id, clerk)).json()).patients.map((p: { id: string }) => p.id);
     expect([await found("AK765432"), await found("1234567")]).toEqual([[patient.id], []]);
 
-    // The same again changes nothing, and audits nothing.
+    // The same again changes nothing, and is audited only as a read: the answer is still the record.
+    expect(await auditOf("patient.viewed")).toHaveLength(0);
     expect((await correct({ value: "AK765432" })).status).toBe(200);
     expect(await auditOf("patient.identifier_corrected")).toHaveLength(1);
+    expect(await auditOf("patient.viewed")).toMatchObject([{ actorId: clerk.id, entityId: patient.id }]);
     // Given anyway once the clerk has seen the other patient.
     expect((await correct({ value: "12345678", type: "national_id", confirmNotDuplicate: true })).status).toBe(200);
     expect(await auditOf("patient.duplicates_shown")).toHaveLength(1);
@@ -696,8 +706,11 @@ describe("a patient's contacts", () => {
     const cleared = await patchContact({ phone: null, idDocument: null });
     expect((await cleared.json()).contacts[0]).toMatchObject({ phone: null, idDocument: null });
 
+    expect(await auditOf("patient.viewed")).toHaveLength(0);
     expect((await patchContact({ name: "Grace Atieno" })).status).toBe(200);
     expect(await auditOf("patient.contact_updated")).toHaveLength(1);
+    // The answer is still the record: audited as a read.
+    expect(await auditOf("patient.viewed")).toMatchObject([{ actorId: clerk.id, entityId: patient.id }]);
   });
 
   it.each([

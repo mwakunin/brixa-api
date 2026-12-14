@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import type { Hospital, Person } from "@/test/hospital";
@@ -355,12 +355,41 @@ describe("payments", () => {
       [h.finance.id, "Credit note: Returned unused"],
       [h.finance.id, "Credit note: Returned unused"],
     ]);
-    // What the older keeps is allocated at its first time, so it keeps its place for the next credit note.
-    const olders = await db.select({ allocatedAt: allocations.allocatedAt, reversedAt: allocations.reversedAt }).from(allocations).where(eq(allocations.paymentId, older.id));
+    // What the older keeps is allocated at its first time, to the microsecond, so it keeps its place for the next credit note.
+    const olders = await db.select({ allocatedAt: sql<string>`${allocations.allocatedAt}::text`, reversedAt: allocations.reversedAt }).from(allocations).where(eq(allocations.paymentId, older.id));
     expect(olders).toHaveLength(2);
-    expect(olders.find(row => row.reversedAt === null)?.allocatedAt).toEqual(olders.find(row => row.reversedAt !== null)?.allocatedAt);
+    expect(olders.find(row => row.reversedAt === null)?.allocatedAt).toBe(olders.find(row => row.reversedAt !== null)?.allocatedAt);
     // The credit is refunded as any other.
     expect((await call("POST", `/payments/${newer.id}/refunds`, h.facility.id, h.cashier, { reason: "Returned unused" })).status).toBe(201);
+  });
+
+  it("take back from the deposit applied last when finalising applied two at once, though they share a time", async () => {
+    // Drawn until the older deposit's allocation has the higher id, which an order by id alone would take back first.
+    let drawn: { invoiceId: string; older: string; newer: string } | undefined;
+    for (let draw = 0; draw < 10 && !drawn; draw++) {
+      const patientId = await h.patient();
+      const encounterId = (await (await call("POST", "/encounters", h.facility.id, h.nurse, { patientId, kind: "opd" })).json()).id;
+      for (const [item, quantity] of [[h.items.consultation, "1"], [h.items.tablet, "3"]])
+        await call("POST", `/encounters/${encounterId}/charges`, h.facility.id, h.clerk, { billableItemId: item, quantity, reason: "Before P3" });
+      const older = (await (await pay({ patientId, method: "cash", amountCents: 30_000, encounterId })).json()).id as string;
+      const newer = (await (await pay({ patientId, method: "cash", amountCents: 30_000, encounterId })).json()).id as string;
+      const invoiceId = (await (await call("POST", `/encounters/${encounterId}/invoices`, h.facility.id, h.clerk, { kind: "final" })).json()).id as string;
+      expect((await call("POST", `/invoices/${invoiceId}/finalise`, h.facility.id, h.clerk)).status).toBe(200);
+      const applied = await db.select({ id: allocations.id, paymentId: allocations.paymentId, at: sql<string>`${allocations.allocatedAt}::text` }).from(allocations).where(eq(allocations.invoiceId, invoiceId));
+      const of = (paymentId: string) => applied.find(row => row.paymentId === paymentId)!;
+      expect(of(older).at).toBe(of(newer).at);
+      if (of(older).id > of(newer).id)
+        drawn = { invoiceId, older, newer };
+    }
+    const { invoiceId, older, newer } = drawn!;
+    const payment = async (id: string) => (await call("GET", `/payments/${id}`, h.facility.id, h.finance)).json();
+    // 30,000 and then 20,800 of the second were applied to the KES 508 bill.
+    expect([(await payment(older)).unallocatedCents, (await payment(newer)).unallocatedCents]).toEqual([0, 9_200]);
+
+    const asked = await call("POST", `/invoices/${invoiceId}/adjustments`, h.facility.id, h.cashier, { kind: "credit_note", amountCents: 10_000, reason: "Returned unused" });
+    expect((await call("POST", `/adjustments/${(await asked.json()).id}/approve`, h.facility.id, h.finance)).status).toBe(200);
+
+    expect([(await payment(older)).unallocatedCents, (await payment(newer)).unallocatedCents]).toEqual([0, 19_200]);
   });
 
   it("leave a credit note free to be approved once the bill's only payment is reversed: a payment reversed pays nothing", async () => {

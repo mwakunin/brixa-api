@@ -555,7 +555,8 @@ export async function updatePatient(
     });
   }
 
-  return (await load(tx, id))!;
+  // Changing nothing still answers with the record, so it is audited as a read.
+  return Object.keys(changed).length > 0 ? (await load(tx, id))! : viewPatient(tx, facilityId, id, actor);
 }
 
 async function holdsIdentityDocument(tx: AppDb, patientId: string): Promise<boolean> {
@@ -601,9 +602,9 @@ export async function addIdentifier(
     .values({ facilityId, patientId: id, type: input.type, value, addedBy: actor.membershipId, addedAt: sql`clock_timestamp()` })
     .onConflictDoNothing()
     .returning({ id: patientIdentifiers.id });
-  // Already on file: nothing changed, so nothing to audit.
+  // Already on file: nothing changed, but the answer is the record, audited as a read.
   if (added.length === 0)
-    return (await load(tx, id))!;
+    return viewPatient(tx, facilityId, id, actor);
 
   if (current.noIdReason && (IDENTITY_DOCUMENTS as readonly string[]).includes(input.type))
     await tx.update(patients).set({ noIdReason: null }).where(eq(patients.id, id));
@@ -649,8 +650,9 @@ export async function correctIdentifier(
 
   const type = input.type ?? current.type;
   const value = input.value === undefined ? current.value : normalizeIdentifier(input.value);
+  // Changing nothing still answers with the record, so it is audited as a read.
   if (type === current.type && value === current.value)
-    return (await load(tx, patientId))!;
+    return viewPatient(tx, facilityId, patientId, actor);
 
   const [held] = await tx
     .select({ id: patientIdentifiers.id })
@@ -807,7 +809,8 @@ export async function updateContact(
     });
   }
 
-  return (await load(tx, patientId))!;
+  // Changing nothing still answers with the record, so it is audited as a read.
+  return Object.keys(changed).length > 0 ? (await load(tx, patientId))! : viewPatient(tx, facilityId, patientId, actor);
 }
 
 // ---------------------------------------------------------------------------

@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, getTableColumns, inArray, isNull, sql } from "drizzle-orm";
 
 import type { AppDb } from "@/db";
 
@@ -285,10 +285,13 @@ export async function takeBack(
   const live = locked.length === 0
     ? []
     : await tx
-        .select()
+        .select(getTableColumns(allocations))
         .from(allocations)
+        .innerJoin(payments, eq(payments.id, allocations.paymentId))
         .where(and(eq(allocations.invoiceId, invoiceId), isNull(allocations.reversedAt), inArray(allocations.paymentId, locked)))
-        .orderBy(desc(allocations.allocatedAt), desc(allocations.id));
+        // Finalising applies a visit's deposits in one transaction, oldest payment first, so they share a
+        // time: of those, the payment applied last, the newest, is taken back first.
+        .orderBy(desc(allocations.allocatedAt), desc(payments.receivedAt), desc(payments.id), desc(allocations.id));
 
   let left = amountCents;
   for (const allocation of live) {
@@ -306,7 +309,8 @@ export async function takeBack(
           accountId: allocation.accountId,
           amountCents: allocation.amountCents - taken,
           allocatedBy: actor.membershipId,
-          allocatedAt: allocation.allocatedAt,
+          // Copied in the database: a Date would drop its microseconds, and with them its place.
+          allocatedAt: sql`(SELECT allocated_at FROM allocations WHERE id = ${allocation.id})`,
         }).returning({ id: allocations.id })
       : [];
 
