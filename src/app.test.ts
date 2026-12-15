@@ -215,4 +215,16 @@ describe("the API description", () => {
     for (const [path, method] of [["/patients/{id}/contacts/{contactId}", "patch"], ["/encounters", "post"], ["/encounters", "get"]] as const)
       expect(doc.paths[path][method].responses["404"].description, `${method.toUpperCase()} ${path}`).toMatch(/what the request names, in its path, query or body/);
   });
+
+  // `onError` answers a write that met another 503 `try_again`, from inside the route.
+  it("declares, on every tenant route, the 503 that asks for the request again", async () => {
+    const doc = await (await app.request("/doc")).json() as { paths: Record<string, Record<string, Operation & { responses: Record<string, { description: string }> }>> };
+
+    const undeclared = Object.entries(doc.paths).flatMap(([path, operations]) =>
+      Object.entries(operations)
+        .filter(([, op]) => op.parameters?.some(p => p.in === "header" && p.name === "x-facility-id") && !op.responses["503"]?.description.includes("`try_again`"))
+        .map(([method]) => `${method.toUpperCase()} ${path}`));
+
+    expect(undeclared).toEqual([]);
+  });
 });

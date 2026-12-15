@@ -672,13 +672,27 @@ describe("a patient's contacts", () => {
     expect(herself.status).toBe(201);
   });
 
+  it("says which contact it added, though another has the same name", async () => {
+    const patient = await registered(child());
+    const add = async () => (await call("POST", `/patients/${patient.id}/contacts`, facility.id, clerk, { name: "John Otieno" })).json();
+
+    const first = await add();
+    const second = await add();
+
+    expect(second.addedContactId).not.toBe(first.addedContactId);
+    expect(second.contacts.filter((contact: { id: string; name: string }) => contact.name === "John Otieno").map((contact: { id: string }) => contact.id).sort())
+      .toEqual([first.addedContactId, second.addedContactId].sort());
+  });
+
   it("adds a contact later, and corrects it with each change audited", async () => {
     const patient = await registered(child());
 
     const added = await call("POST", `/patients/${patient.id}/contacts`, facility.id, clerk, { name: "John Otieno", relationship: "father" });
     expect(added.status).toBe(200);
-    const [contact] = (await added.json()).contacts;
+    const answer = await added.json();
+    const [contact] = answer.contacts;
     expect(contact).toMatchObject({ name: "John Otieno", relationship: "father", phone: null, idDocument: null });
+    expect(answer.addedContactId).toBe(contact.id);
     const [addedEntry] = await auditOf("patient.contact_added");
     expect(addedEntry).toMatchObject({ actorId: clerk.id, entityId: patient.id, detail: { contactId: contact.id } });
 

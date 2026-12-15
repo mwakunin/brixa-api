@@ -390,7 +390,10 @@ export const addContact = createRoute({
     body: jsonContentRequired(ContactSchema, "The contact"),
   },
   responses: {
-    [HttpStatusCodes.OK]: jsonContent(PatientRecordSchema, "Added"),
+    [HttpStatusCodes.OK]: jsonContent(
+      PatientRecordSchema.extend({ addedContactId: z.uuid().openapi({ description: "Which of the record's contacts this request added: another may have the same name" }) }),
+      "Added",
+    ),
     [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(ContactSchema), "Invalid contact"),
     ...keyReused,
     ...tenantResponses,

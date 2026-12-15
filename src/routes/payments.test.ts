@@ -33,6 +33,28 @@ async function refusal(res: Response) {
   return [res.status, (await res.json()).code];
 }
 
+/**
+ * Runs `statements` with the triggers off, as only a superuser can: to give
+ * rows the order a test needs, which the database refuses to edit otherwise.
+ */
+async function triggersOff(statements: [string, unknown[]][]): Promise<void> {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SET LOCAL session_replication_role = replica");
+    for (const [text, values] of statements)
+      await client.query(text, values);
+    await client.query("COMMIT");
+  }
+  catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  }
+  finally {
+    client.release();
+  }
+}
+
 function openShift(as: Person = h.cashier, openingFloatCents = 500_000) {
   return call("POST", "/cashier-shifts", h.facility.id, as, { openingFloatCents });
 }
@@ -364,24 +386,22 @@ describe("payments", () => {
   });
 
   it("take back from the deposit applied last when finalising applied two at once, though they share a time", async () => {
-    // Drawn until the older deposit's allocation has the higher id, which an order by id alone would take back first.
-    let drawn: { invoiceId: string; older: string; newer: string } | undefined;
-    for (let draw = 0; draw < 10 && !drawn; draw++) {
-      const patientId = await h.patient();
-      const encounterId = (await (await call("POST", "/encounters", h.facility.id, h.nurse, { patientId, kind: "opd" })).json()).id;
-      for (const [item, quantity] of [[h.items.consultation, "1"], [h.items.tablet, "3"]])
-        await call("POST", `/encounters/${encounterId}/charges`, h.facility.id, h.clerk, { billableItemId: item, quantity, reason: "Before P3" });
-      const older = (await (await pay({ patientId, method: "cash", amountCents: 30_000, encounterId })).json()).id as string;
-      const newer = (await (await pay({ patientId, method: "cash", amountCents: 30_000, encounterId })).json()).id as string;
-      const invoiceId = (await (await call("POST", `/encounters/${encounterId}/invoices`, h.facility.id, h.clerk, { kind: "final" })).json()).id as string;
-      expect((await call("POST", `/invoices/${invoiceId}/finalise`, h.facility.id, h.clerk)).status).toBe(200);
-      const applied = await db.select({ id: allocations.id, paymentId: allocations.paymentId, at: sql<string>`${allocations.allocatedAt}::text` }).from(allocations).where(eq(allocations.invoiceId, invoiceId));
-      const of = (paymentId: string) => applied.find(row => row.paymentId === paymentId)!;
-      expect(of(older).at).toBe(of(newer).at);
-      if (of(older).id > of(newer).id)
-        drawn = { invoiceId, older, newer };
-    }
-    const { invoiceId, older, newer } = drawn!;
+    const patientId = await h.patient();
+    const encounterId = (await (await call("POST", "/encounters", h.facility.id, h.nurse, { patientId, kind: "opd" })).json()).id;
+    for (const [item, quantity] of [[h.items.consultation, "1"], [h.items.tablet, "3"]])
+      await call("POST", `/encounters/${encounterId}/charges`, h.facility.id, h.clerk, { billableItemId: item, quantity, reason: "Before P3" });
+    const older = (await (await pay({ patientId, method: "cash", amountCents: 30_000, encounterId })).json()).id as string;
+    const newer = (await (await pay({ patientId, method: "cash", amountCents: 30_000, encounterId })).json()).id as string;
+    const invoiceId = (await (await call("POST", `/encounters/${encounterId}/invoices`, h.facility.id, h.clerk, { kind: "final" })).json()).id as string;
+    expect((await call("POST", `/invoices/${invoiceId}/finalise`, h.facility.id, h.clerk)).status).toBe(200);
+    const applied = await db.select({ id: allocations.id, paymentId: allocations.paymentId, at: sql<string>`${allocations.allocatedAt}::text` }).from(allocations).where(eq(allocations.invoiceId, invoiceId));
+    const of = (paymentId: string) => applied.find(row => row.paymentId === paymentId)!;
+    expect(of(older).at).toBe(of(newer).at);
+    // The older deposit's allocation is given the higher id, which an order by id alone would take back first.
+    await triggersOff([
+      ["UPDATE allocations SET id = $2 WHERE id = $1", [of(older).id, `ffffffff${of(older).id.slice(8)}`]],
+      ["UPDATE allocations SET id = $2 WHERE id = $1", [of(newer).id, `00000000${of(newer).id.slice(8)}`]],
+    ]);
     const payment = async (id: string) => (await call("GET", `/payments/${id}`, h.facility.id, h.finance)).json();
     // 30,000 and then 20,800 of the second were applied to the KES 508 bill.
     expect([(await payment(older)).unallocatedCents, (await payment(newer)).unallocatedCents]).toEqual([0, 9_200]);
@@ -762,26 +782,13 @@ describe("races", () => {
 
   it("a credit note locks the bill's payments oldest first, then by id, as finalising locks a visit's, so the two never wait on each other (M8)", async () => {
     const { patientId, invoiceId } = await billed();
-    // Two payments, the one received an hour before with the id that sorts after: by id alone, the credit note would
-    // lock the newer first. Both are drawn again until so, an even chance each time.
-    class SortsBefore extends Error {}
-    let pair: { older: string; newer: string } | null = null;
-    for (let tries = 0; !pair && tries < 30; tries += 1) {
-      pair = await tx(async (t) => {
-        const newer = await recordPayment(t, h.facility.id, { patientId, method: "cash", amountCents: 20_000, invoiceId }, h.cashier.actor);
-        const older = await recordPayment(t, h.facility.id, { patientId, method: "cash", amountCents: 20_000, invoiceId }, h.cashier.actor, new Date(Date.now() - 3_600_000));
-        if (older < newer)
-          throw new SortsBefore();
-        return { older, newer };
-      }).catch((err: unknown) => {
-        if (err instanceof SortsBefore)
-          return null;
-        throw err;
-      });
-    }
-    if (!pair)
-      throw new Error("No two payments in opposite orders in 30 tries");
-    const { older, newer } = pair;
+    // Two payments, and the one with the id that sorts after received an hour before: by id alone, the credit note
+    // would lock the newer first.
+    const [newer, older] = (await tx(async t => [
+      await recordPayment(t, h.facility.id, { patientId, method: "cash", amountCents: 20_000, invoiceId }, h.cashier.actor),
+      await recordPayment(t, h.facility.id, { patientId, method: "cash", amountCents: 20_000, invoiceId }, h.cashier.actor),
+    ])).sort();
+    await triggersOff([["UPDATE payments SET received_at = received_at - interval '1 hour' WHERE id = $1", [older]]]);
     const adjustmentId = await tx(t => requestAdjustment(t, h.facility.id, { invoiceId, kind: "credit_note", amountCents: 5_000, reason: "Returned unused" }, h.cashier.actor));
     let release!: () => void;
     let ready!: () => void;
