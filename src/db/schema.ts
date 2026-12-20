@@ -428,6 +428,8 @@ export const auditLog = pgTable("audit_log", {
     | "refund.paid"
     | "refund.reversed"
     | "refund.listed"
+    | "refund.payout_started"
+    | "refund.payout_released"
     | "mpesa.settings_changed"
     | "mpesa.received"
     | "mpesa.assigned"
@@ -4127,6 +4129,13 @@ export const refunds = pgTable("refunds", {
   /** Why it was rejected (gap 32): `lib/rejections.ts`. */
   rejectionReason: text().$type<"not_justified" | "wrong_amount_or_item" | "talk_first" | "other">(),
   rejectionNote: text(),
+  /**
+   * Set together when a cashier starts paying it out by M-Pesa or bank, before
+   * the money moves outside the app: only they record it, and it is not
+   * reversed meanwhile. Cleared when released; kept once paid out.
+   */
+  payoutStartedBy: uuid(),
+  payoutStartedAt: timestamp({ withTimezone: true }),
   /** Set together when the money is paid out. */
   paidAt: timestamp({ withTimezone: true }),
   paidBy: uuid(),
@@ -4158,7 +4167,10 @@ export const refunds = pgTable("refunds", {
   foreignKey({ name: "refunds_decided_by_fk", columns: [t.facilityId, t.decidedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
   foreignKey({ name: "refunds_paid_by_fk", columns: [t.facilityId, t.paidBy], foreignColumns: [memberships.facilityId, memberships.id] }),
   foreignKey({ name: "refunds_reversed_by_fk", columns: [t.facilityId, t.reversedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
+  foreignKey({ name: "refunds_payout_started_by_fk", columns: [t.facilityId, t.payoutStartedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
   index("refunds_payment_index").on(t.paymentId),
+  // A shift does not close while its cashier holds a payout (lib/payments.ts).
+  index("refunds_payout_held_index").on(t.payoutStartedBy).where(sql`${t.payoutStartedBy} IS NOT NULL AND ${t.paidAt} IS NULL AND ${t.reversedAt} IS NULL`),
   index("refunds_shift_index").on(t.cashierShiftId),
   // The takings: what was paid out on a day (lib/takings.ts).
   index("refunds_paid_index").on(t.facilityId, t.paidAt).where(sql`${t.paidAt} IS NOT NULL`),
@@ -4193,6 +4205,15 @@ export const refunds = pgTable("refunds", {
       OR (${t.status} = 'approved' AND ${t.reversedAt} IS NOT NULL AND ${t.reversedBy} IS NOT NULL
         AND ${t.reversalReason} IS NOT NULL AND length(btrim(${t.reversalReason})) > 0
         AND (${t.paidBy} IS NULL OR ${t.reversedBy} <> ${t.paidBy}))`,
+  ),
+  // Started only once approved, by whoever then pays it out, and never
+  // reversed while held: it is released first.
+  check(
+    "refunds_payout_started",
+    sql`(${t.payoutStartedBy} IS NULL AND ${t.payoutStartedAt} IS NULL)
+      OR (${t.status} = 'approved' AND ${t.payoutStartedBy} IS NOT NULL AND ${t.payoutStartedAt} IS NOT NULL
+        AND (${t.paidBy} IS NULL OR ${t.paidBy} = ${t.payoutStartedBy})
+        AND (${t.reversedAt} IS NULL OR ${t.paidAt} IS NOT NULL))`,
   ),
   oneOf("refunds_rejection_reason_known", t.rejectionReason, ["not_justified", "wrong_amount_or_item", "talk_first", "other"]),
   rejectionCheck("refunds", t),

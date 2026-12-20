@@ -28,6 +28,13 @@ import { rejectionColumns, rejectionWords } from "./rejections";
  * back through the cashier's open shift, and cash lowers what the drawer
  * should hold. Reversing cancels an approval not yet paid out, or corrects a
  * payout recorded in error; it is finance's, never whoever paid it out.
+ *
+ * M-Pesa and bank money moves outside the app, so a cashier starts that
+ * payout first (decided 2026-12-20): from then only they record it, nobody
+ * else starts or pays it, and finance does not reverse it. They release it
+ * if it does not go ahead, or finance or the in-charge does, with a reason;
+ * their shift does not close while they hold one. Cash and card are paid at
+ * the desk in one step.
  */
 
 type RefundRow = typeof refunds.$inferSelect;
@@ -49,7 +56,13 @@ export class RefundError extends Error {
     | "already_paid"
     | "already_reversed"
     | "shift_required"
-    | "paid_by_you") {
+    | "paid_by_you"
+    | "payout_held"
+    | "start_first"
+    | "not_started"
+    | "not_starter"
+    | "reason_required"
+    | "release_first") {
     super({
       payment_not_found: "No such payment",
       payment_reversed: "This payment has been reversed",
@@ -64,6 +77,12 @@ export class RefundError extends Error {
       already_reversed: "This refund is already reversed",
       shift_required: "Open a shift before paying out cash or card",
       paid_by_you: "Someone other than the person who paid it out must reverse it",
+      payout_held: "Another cashier has started paying this refund out",
+      start_first: "Start the payout before paying out by M-Pesa or bank",
+      not_started: "Nobody has started paying this refund out",
+      not_starter: "Only the cashier who started this payout, finance or the in-charge can release it",
+      reason_required: "Say why you are releasing another cashier's payout",
+      release_first: "This refund is being paid out: release the payout first",
     }[code]);
     this.name = "RefundError";
   }
@@ -92,6 +111,18 @@ async function lockPending(tx: AppDb, id: string): Promise<RefundRow> {
   const refund = await lockRefund(tx, id);
   if (refund.status !== "pending")
     throw new RefundError("not_pending");
+  return refund;
+}
+
+/** The refund, locked, approved and neither paid out nor reversed. */
+async function lockToPay(tx: AppDb, id: string): Promise<RefundRow> {
+  const refund = await lockRefund(tx, id);
+  if (refund.status !== "approved")
+    throw new RefundError("not_approved");
+  if (refund.reversedAt)
+    throw new RefundError("already_reversed");
+  if (refund.paidAt)
+    throw new RefundError("already_paid");
   return refund;
 }
 
@@ -222,7 +253,8 @@ async function printedRefund(tx: AppDb, refund: RefundRow, payout: { method: Ref
 /**
  * Pays out an approved refund: numbered and printed now. Cash and card come
  * from the cashier's own open shift, held with a share lock so it cannot
- * close underneath.
+ * close underneath. M-Pesa and bank were started first, by this cashier; a
+ * payout someone else started is theirs to record.
  */
 export async function payRefund(
   tx: AppDb,
@@ -245,13 +277,11 @@ export async function payRefund(
     shiftId = shift.id;
   }
 
-  const refund = await lockRefund(tx, id);
-  if (refund.status !== "approved")
-    throw new RefundError("not_approved");
-  if (refund.reversedAt)
-    throw new RefundError("already_reversed");
-  if (refund.paidAt)
-    throw new RefundError("already_paid");
+  const refund = await lockToPay(tx, id);
+  if (refund.payoutStartedBy && refund.payoutStartedBy !== actor.membershipId)
+    throw new RefundError("payout_held");
+  if ((input.method === "mpesa" || input.method === "bank") && !refund.payoutStartedBy)
+    throw new RefundError("start_first");
 
   const reference = input.method === "cash" ? null : input.reference ?? null;
   const document = await issueDocument(tx, {
@@ -283,6 +313,73 @@ export async function payRefund(
 }
 
 /**
+ * Starts paying out an approved refund by M-Pesa or bank, before the money
+ * moves: the cashier holds it until they record it or it is released, and
+ * their shift does not close meanwhile. No shift is needed, as none is to
+ * pay by M-Pesa or bank. Starting one already theirs changes nothing.
+ */
+export async function startPayout(tx: AppDb, facilityId: string, id: string, actor: PatientActor, at = new Date()): Promise<void> {
+  // My open shift, if any, held with a share lock as payRefund holds it: a
+  // close running now either sees this payout or finishes first.
+  await tx
+    .select({ id: cashierShifts.id })
+    .from(cashierShifts)
+    .where(and(eq(cashierShifts.cashierId, actor.membershipId), isNull(cashierShifts.closedAt)))
+    .for("share");
+  const refund = await lockToPay(tx, id);
+  if (refund.payoutStartedBy === actor.membershipId)
+    return;
+  if (refund.payoutStartedBy)
+    throw new RefundError("payout_held");
+
+  await tx.update(refunds).set({ payoutStartedBy: actor.membershipId, payoutStartedAt: at }).where(eq(refunds.id, id));
+  await recordAudit(tx, {
+    facilityId,
+    actorId: actor.userId,
+    action: "refund.payout_started",
+    entityType: "refund",
+    entityId: id,
+    summary: `Started paying out a refund of ${formatKes(refund.amountCents)}`,
+    detail: { paymentId: refund.paymentId, amountCents: refund.amountCents },
+  });
+}
+
+/**
+ * Releases a payout started and not recorded, so that anyone may pay it out
+ * or finance reverse it: by the cashier who started it, or, with a reason,
+ * by finance or the in-charge (`mayOverride`).
+ */
+export async function releasePayout(
+  tx: AppDb,
+  facilityId: string,
+  id: string,
+  input: { reason?: string; mayOverride: boolean },
+  actor: PatientActor,
+): Promise<void> {
+  const refund = await lockToPay(tx, id);
+  if (!refund.payoutStartedBy)
+    throw new RefundError("not_started");
+  const own = refund.payoutStartedBy === actor.membershipId;
+  if (!own && !input.mayOverride)
+    throw new RefundError("not_starter");
+  if (!own && !input.reason)
+    throw new RefundError("reason_required");
+
+  await tx.update(refunds).set({ payoutStartedBy: null, payoutStartedAt: null }).where(eq(refunds.id, id));
+  await recordAudit(tx, {
+    facilityId,
+    actorId: actor.userId,
+    action: "refund.payout_released",
+    entityType: "refund",
+    entityId: id,
+    summary: own
+      ? `Released a refund payout of ${formatKes(refund.amountCents)}`
+      : `Released another cashier's refund payout of ${formatKes(refund.amountCents)}: ${input.reason}`,
+    detail: { paymentId: refund.paymentId, startedBy: refund.payoutStartedBy, startedAt: refund.payoutStartedAt!.toISOString(), reason: input.reason ?? null },
+  });
+}
+
+/**
  * Reverses an approved refund: cancels it if not yet paid out, or corrects a
  * payout recorded in error, voiding its document. Either way its amount
  * returns to the payment's credit.
@@ -295,6 +392,8 @@ export async function reverseRefund(tx: AppDb, facilityId: string, id: string, r
     throw new RefundError("already_reversed");
   if (refund.paidBy === actor.membershipId)
     throw new RefundError("paid_by_you");
+  if (refund.payoutStartedBy && !refund.paidAt)
+    throw new RefundError("release_first");
 
   if (refund.documentId)
     await voidDocument(tx, { facilityId, documentId: refund.documentId, reason, voidedBy: actor, at });
@@ -333,6 +432,10 @@ export interface ListedRefund {
   decidedBy: string | null;
   decidedByName: string | null;
   decidedAt: Date | null;
+  /** The cashier paying it out by M-Pesa or bank, and since when; kept once paid out. */
+  payoutStartedBy: string | null;
+  payoutStartedByName: string | null;
+  payoutStartedAt: Date | null;
   /** Why a second person rejected it; null unless rejected. */
   rejectionReason: RejectionReason | null;
   rejectionNote: string | null;
@@ -369,6 +472,8 @@ export async function listRefunds(tx: AppDb, filter: { status?: RefundStatus; to
       requestedAt: refunds.requestedAt,
       decidedBy: refunds.decidedBy,
       decidedAt: refunds.decidedAt,
+      payoutStartedBy: refunds.payoutStartedBy,
+      payoutStartedAt: refunds.payoutStartedAt,
       rejectionReason: refunds.rejectionReason,
       rejectionNote: refunds.rejectionNote,
       paidBy: refunds.paidBy,
@@ -392,12 +497,13 @@ export async function listRefunds(tx: AppDb, filter: { status?: RefundStatus; to
     ))
     .orderBy(desc(refunds.requestedAt), desc(refunds.id))
     .limit(100);
-  const names = await memberNames(tx, rows.flatMap(r => [r.requestedBy, r.decidedBy, r.paidBy]));
+  const names = await memberNames(tx, rows.flatMap(r => [r.requestedBy, r.decidedBy, r.payoutStartedBy, r.paidBy]));
   return rows.map(({ patientId, patientName, opNumber, ...row }) => ({
     ...row,
     patient: patientId ? { id: patientId, name: patientName, opNumber } : null,
     requestedByName: nameIn(names, row.requestedBy),
     decidedByName: nameIn(names, row.decidedBy),
+    payoutStartedByName: nameIn(names, row.payoutStartedBy),
     paidByName: nameIn(names, row.paidBy),
   }));
 }

@@ -122,6 +122,22 @@ describe("invoices", () => {
     expect(await refusal(await draft("interim"))).toEqual([409, "nothing_to_bill"]);
   });
 
+  it("name the live bill each charge is on, so it is credited, or else cancelled", async () => {
+    const billed = await charge("consultation");
+    const { id } = await (await draft("final")).json();
+    const bill = async () => (await (await call("GET", `/encounters/${encounterId}/charges`, h.facility.id, h.nurse)).json())
+      .charges
+      .map((c: { id: string; invoiceId: string | null; invoiceNumber: string | null }) => [c.id, c.invoiceId, c.invoiceNumber]);
+
+    // A draft has no number yet.
+    expect(await bill()).toEqual([[billed, id, null]]);
+    await finalise(id);
+    const later = await charge("tablet");
+    expect(await bill()).toEqual([[billed, id, `INV-${year()}-000001`], [later, null, null]]);
+    expect((await voidIt(id, h.finance)).status).toBe(200);
+    expect(await bill()).toEqual([[billed, null, null], [later, null, null]]);
+  });
+
   it("keep a billed charge until its invoice is voided", async () => {
     const chargeId = await charge("consultation");
     const { id } = await (await draft("final")).json();

@@ -45,6 +45,7 @@ export class PaymentError extends Error {
     | "shift_not_found"
     | "shift_closed"
     | "not_your_shift"
+    | "payout_held"
     | "patient_not_found"
     | "encounter_not_found"
     | "encounter_cancelled"
@@ -66,6 +67,7 @@ export class PaymentError extends Error {
       shift_required: "Open a shift before taking cash or card",
       shift_not_found: "No such shift",
       shift_closed: "This shift is already closed",
+      payout_held: "Finish or release the refund payouts you started before closing your shift",
       not_your_shift: "Only the cashier whose shift it is can close it",
       patient_not_found: "No such patient",
       encounter_not_found: "No such visit or admission",
@@ -202,6 +204,15 @@ export async function closeShift(tx: AppDb, facilityId: string, shiftId: string,
     throw new PaymentError("not_your_shift");
   if (shift.closedAt)
     throw new PaymentError("shift_closed");
+  // A payout started by M-Pesa or bank is finished or released first, so it
+  // is not left with someone gone home (decided 2026-12-20).
+  const [held] = await tx.select({ id: refunds.id }).from(refunds).where(and(
+    eq(refunds.payoutStartedBy, actor.membershipId),
+    isNull(refunds.paidAt),
+    isNull(refunds.reversedAt),
+  )).limit(1);
+  if (held)
+    throw new PaymentError("payout_held");
 
   await tx.update(cashierShifts).set({ closedAt: new Date(), declaredCashCents }).where(eq(cashierShifts.id, shiftId));
   const summary = await shiftSummary(tx, shiftId);

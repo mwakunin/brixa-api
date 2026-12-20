@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import type { Hospital, Person } from "@/test/hospital";
+import type { Hospital, Person, StaffMember } from "@/test/hospital";
 
 import db, { pool } from "@/db";
 import { auditLog, documents, refunds, user } from "@/db/schema";
@@ -9,7 +9,7 @@ import { runAsFacility } from "@/db/tenant-transaction";
 import { allocate } from "@/lib/allocations";
 import { recordPayment } from "@/lib/payments";
 import { approveRefund, requestRefund } from "@/lib/refunds";
-import { resetDb } from "@/test/helpers";
+import { addMembership, resetDb, signedInUser } from "@/test/helpers";
 import { call, hospital, TODAY } from "@/test/hospital";
 
 /** The Kenyan year now: read when used, since TODAY is re-read for each test. */
@@ -45,6 +45,12 @@ function payOut(id: string, body: Record<string, unknown> = { method: "cash" }, 
 }
 function reverse(id: string, as: Person = h.finance) {
   return call("POST", `/refunds/${id}/reverse`, h.facility.id, as, { reason: "Recorded in error" });
+}
+function start(id: string, as: Person = h.cashier) {
+  return call("POST", `/refunds/${id}/start-payout`, h.facility.id, as);
+}
+function release(id: string, as: Person = h.cashier, body: Record<string, unknown> = {}) {
+  return call("POST", `/refunds/${id}/release-payout`, h.facility.id, as, body);
 }
 
 /** A KES 600 cash deposit on a new patient's account, nothing yet owed. */
@@ -168,6 +174,7 @@ describe("refunds", () => {
     expect((await payOut(mpesa.id, { method: "mpesa" }, h.finance)).status).toBe(422);
     expect((await payOut(cash.id, { method: "cash", reference: "X123" })).status).toBe(422);
 
+    expect((await start(mpesa.id, h.finance)).status).toBe(200);
     const sent = await (await payOut(mpesa.id, { method: "mpesa", reference: "SKL4H7XQ2P" }, h.finance)).json();
     expect(sent).toMatchObject({ method: "mpesa", reference: "SKL4H7XQ2P", number: `RFD-${year()}-000001` });
 
@@ -183,6 +190,7 @@ describe("refunds", () => {
   it("are reversed by finance, never by whoever paid them out, returning the credit and the cash", async () => {
     const credit = await deposit();
     const refundId = await approved(credit.id);
+    await start(refundId, h.finance);
     await payOut(refundId, { method: "bank", reference: "FT26110612345" }, h.finance);
 
     expect(await refusal(await reverse(refundId))).toEqual([409, "paid_by_you"]);
@@ -259,6 +267,100 @@ describe("refunds", () => {
   });
 });
 
+describe("a payout by M-Pesa or bank", () => {
+  /** A second cashier, at the next desk. */
+  let other: StaffMember;
+  beforeEach(async () => {
+    const person = await signedInUser();
+    const membership = await addMembership(person.id, h.facility.id, ["cashier"]);
+    other = { ...person, actor: { userId: person.id, membershipId: membership.id } };
+    await call("POST", "/cashier-shifts", h.facility.id, other, { openingFloatCents: 0 });
+  });
+
+  it("is started before the money moves, and then only its starter records it", async () => {
+    const credit = await deposit();
+    const refundId = await approved(credit.id);
+    await db.update(user).set({ name: "Akinyi Otieno" }).where(eq(user.id, h.cashier.id));
+
+    expect(await refusal(await payOut(refundId, { method: "mpesa", reference: "SKL4H7XQ2P" }))).toEqual([409, "start_first"]);
+    expect(await refusal(await payOut(refundId, { method: "bank", reference: "FT26110612345" }))).toEqual([409, "start_first"]);
+    expect((await start(refundId, h.clerk)).status).toBe(403);
+
+    const started = await (await start(refundId)).json();
+    expect(started).toMatchObject({ payoutStartedBy: h.cashier.actor.membershipId, payoutStartedByName: "Akinyi Otieno", paidAt: null });
+    // Pressed again, it is still theirs from when they began.
+    expect((await (await start(refundId)).json()).payoutStartedAt).toBe(started.payoutStartedAt);
+    const toPay = await (await call("GET", "/refunds?toPay=true", h.facility.id, other)).json();
+    expect(toPay.refunds).toMatchObject([{ id: refundId, payoutStartedByName: "Akinyi Otieno", payoutStartedAt: started.payoutStartedAt }]);
+
+    // Nobody else starts it, pays it out by any means, or reverses it meanwhile.
+    expect(await refusal(await start(refundId, other))).toEqual([409, "payout_held"]);
+    expect(await refusal(await payOut(refundId, { method: "mpesa", reference: "SKL4H7XQ2P" }, other))).toEqual([409, "payout_held"]);
+    expect(await refusal(await payOut(refundId, { method: "cash" }, other))).toEqual([409, "payout_held"]);
+    expect(await refusal(await reverse(refundId))).toEqual([409, "release_first"]);
+
+    const paid = await (await payOut(refundId, { method: "mpesa", reference: "SKL4H7XQ2P" })).json();
+    expect(paid).toMatchObject({ method: "mpesa", paidBy: h.cashier.actor.membershipId, payoutStartedBy: h.cashier.actor.membershipId });
+    expect(await refusal(await release(refundId))).toEqual([409, "already_paid"]);
+    expect(await db.select().from(auditLog).where(eq(auditLog.action, "refund.payout_started"))).toHaveLength(1);
+  });
+
+  it("is paid in cash or card by its starter if it does not go through", async () => {
+    const credit = await deposit();
+    const refundId = await approved(credit.id);
+    await start(refundId);
+
+    expect(await (await payOut(refundId, { method: "cash" })).json()).toMatchObject({ method: "cash", paidBy: h.cashier.actor.membershipId });
+  });
+
+  it("is released by its starter, or by finance or the in-charge with a reason, and then is anyone's", async () => {
+    const credit = await deposit();
+    const refundId = await approved(credit.id);
+
+    expect(await refusal(await release(refundId))).toEqual([409, "not_started"]);
+    await start(refundId);
+    expect((await release(refundId, h.clerk, { reason: "Gone home" })).status).toBe(403);
+    expect(await refusal(await release(refundId, other, { reason: "Gone home" }))).toEqual([409, "not_starter"]);
+    expect(await (await release(refundId)).json()).toMatchObject({ payoutStartedBy: null, payoutStartedAt: null });
+
+    // Another cashier takes it on, and goes home: finance releases it, saying why.
+    await start(refundId, other);
+    expect(await refusal(await release(refundId, h.finance))).toEqual([409, "reason_required"]);
+    expect((await release(refundId, h.finance, { reason: "x" })).status).toBe(422);
+    expect((await release(refundId, h.finance, { reason: "Left without recording it" })).status).toBe(200);
+    const entries = await db.select().from(auditLog).where(eq(auditLog.action, "refund.payout_released"));
+    expect(entries.map(e => e.summary)).toEqual(["Released a refund payout of KES 600.00", "Released another cashier's refund payout of KES 600.00: Left without recording it"]);
+
+    // The in-charge, as admin; and whoever stands in for finance.
+    await start(refundId);
+    expect((await release(refundId, h.admin, { reason: "Patient will come back" })).status).toBe(200);
+    const deputyUser = await signedInUser();
+    const deputy = { ...deputyUser, actor: { userId: deputyUser.id, membershipId: (await addMembership(deputyUser.id, h.facility.id, ["nurse"])).id } };
+    await start(refundId);
+    expect((await release(refundId, deputy, { reason: "Cashier went home" })).status).toBe(403);
+    await call("POST", "/stand-ins", h.facility.id, h.admin, { membershipId: deputy.actor.membershipId, forRole: "finance_manager", startsOn: TODAY, endsOn: TODAY });
+    expect(await refusal(await release(refundId, deputy))).toEqual([409, "reason_required"]);
+    expect((await release(refundId, deputy, { reason: "Cashier went home" })).status).toBe(200);
+
+    // Released, finance may cancel it.
+    expect((await reverse(refundId)).status).toBe(200);
+  });
+
+  it("keeps its starter's shift open until it is recorded or released", async () => {
+    const credit = await deposit();
+    const refundId = await approved(credit.id);
+    const open = await shift();
+    const close = () => call("POST", `/cashier-shifts/${open.id}/close`, h.facility.id, h.cashier, { declaredCashCents: 560_000 });
+
+    await start(refundId);
+    expect(await refusal(await close())).toEqual([409, "payout_held"]);
+    await release(refundId);
+    await start(refundId);
+    await payOut(refundId, { method: "bank", reference: "FT26110612345" });
+    expect((await close()).status).toBe(200);
+  });
+});
+
 describe("in the database", () => {
   it("refunds change only along their lifecycle, whoever writes", async () => {
     const credit = await deposit();
@@ -285,7 +387,19 @@ describe("in the database", () => {
       "UPDATE refunds SET paid_at = now(), paid_by = $2, document_id = (SELECT document_id FROM payments WHERE id = refunds.payment_id) WHERE id = $1",
       [refund.id, h.finance.actor.membershipId],
     )).rejects.toMatchObject({ code: "23514" });
+    // A payout started is never reversed, nor paid out by another.
+    await start(refund.id);
+    await expect(pool.query("UPDATE refunds SET reversed_at = now(), reversed_by = $2, reversal_reason = 'x' WHERE id = $1", [refund.id, h.finance.actor.membershipId]))
+      .rejects
+      .toMatchObject({ code: "23514" });
+    await expect(pool.query("UPDATE refunds SET payout_started_at = NULL WHERE id = $1", [refund.id])).rejects.toMatchObject({ code: "23514" });
+    await expect(pool.query(
+      `UPDATE refunds SET paid_at = now(), paid_by = $2, method = 'bank', reference = 'FT1',
+         document_id = (SELECT document_id FROM payments WHERE id = refunds.payment_id) WHERE id = $1`,
+      [refund.id, h.finance.actor.membershipId],
+    )).rejects.toMatchObject({ code: "23514" });
     await payOut(refund.id);
+    await expect(pool.query("UPDATE refunds SET payout_started_by = NULL, payout_started_at = NULL WHERE id = $1", [refund.id])).rejects.toMatchObject({ code: "23001" });
     await expect(pool.query("UPDATE refunds SET status = 'rejected' WHERE id = $1", [refund.id])).rejects.toMatchObject({ code: "23001" });
     await expect(pool.query("UPDATE refunds SET paid_at = now() WHERE id = $1", [refund.id])).rejects.toMatchObject({ code: "23001" });
     // Never reversed by whoever paid it out, nor without a reason.

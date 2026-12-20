@@ -1,8 +1,8 @@
-import { and, asc, count, eq, inArray, isNotNull, isNull, notInArray, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, isNotNull, isNull, ne, notInArray, sql } from "drizzle-orm";
 
 import type { AppDb } from "@/db";
 
-import { admissions, beds, bedStays, billableItems, charges, encounters, jobFailures, queueEntries, wards } from "@/db/schema";
+import { admissions, beds, bedStays, billableItems, chargeAssignments, charges, documents, encounters, invoiceLines, invoices, jobFailures, queueEntries, wards } from "@/db/schema";
 
 import type { PatientActor } from "./patients";
 import type { ItemCategory } from "./prices";
@@ -452,11 +452,18 @@ export interface ListedCharge {
   capturedAt: Date;
   cancelledAt: Date | null;
   cancellationReason: string | null;
+  /**
+   * The bill it is on, if any: a live (draft or finalised) invoice, the
+   * newest of them should it be split across several. A draft has no number
+   * yet. One on a bill is taken off by a credit note; one not, cancelled.
+   */
+  invoiceId: string | null;
+  invoiceNumber: string | null;
 }
 
-/** An encounter's charges, oldest first, with each item's code and name. */
+/** An encounter's charges, oldest first, with each item's code and name, and the bill each is on. */
 export async function listCharges(tx: AppDb, encounterId: string): Promise<ListedCharge[]> {
-  return tx
+  const rows = await tx
     .select({
       id: charges.id,
       code: billableItems.code,
@@ -476,6 +483,27 @@ export async function listCharges(tx: AppDb, encounterId: string): Promise<Liste
     .innerJoin(billableItems, eq(billableItems.id, charges.billableItemId))
     .where(eq(charges.encounterId, encounterId))
     .orderBy(asc(charges.serviceDate), asc(charges.capturedAt));
+
+  const billed = rows.length === 0
+    ? []
+    : await tx
+        .selectDistinctOn([chargeAssignments.chargeId], {
+          chargeId: chargeAssignments.chargeId,
+          invoiceId: invoices.id,
+          invoiceNumber: documents.number,
+        })
+        .from(chargeAssignments)
+        .innerJoin(invoiceLines, eq(invoiceLines.id, chargeAssignments.invoiceLineId))
+        .innerJoin(invoices, eq(invoices.id, invoiceLines.invoiceId))
+        .leftJoin(documents, eq(documents.id, invoices.documentId))
+        .where(and(inArray(chargeAssignments.chargeId, rows.map(r => r.id)), ne(invoices.status, "void")))
+        .orderBy(chargeAssignments.chargeId, desc(invoices.createdAt), desc(invoices.id));
+  const onBill = new Map(billed.map(b => [b.chargeId, b]));
+  return rows.map(row => ({
+    ...row,
+    invoiceId: onBill.get(row.id)?.invoiceId ?? null,
+    invoiceNumber: onBill.get(row.id)?.invoiceNumber ?? null,
+  }));
 }
 
 /** How many charges on the encounter still stand. */
