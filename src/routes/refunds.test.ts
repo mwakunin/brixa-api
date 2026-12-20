@@ -96,6 +96,8 @@ describe("refunds", () => {
     const done = await paid.json();
     expect(done).toMatchObject({ number: `RFD-${year()}-000001`, method: "cash", reference: null, paidBy: h.cashier.actor.membershipId });
     expect(done.documentId).toEqual(expect.any(String));
+    // Its slip is printed again from the payment's details.
+    expect(await payment(credit.id)).toMatchObject({ refunds: [{ id: refund.id, documentId: done.documentId, number: done.number }] });
     expect(await refusal(await payOut(refund.id))).toEqual([409, "already_paid"]);
 
     expect(await shift()).toMatchObject({ cashCents: 60_000, cashRefundsCents: 60_000, refundCount: 1, expectedCashCents: 500_000 });
@@ -292,6 +294,7 @@ describe("a payout by M-Pesa or bank", () => {
     expect((await (await start(refundId)).json()).payoutStartedAt).toBe(started.payoutStartedAt);
     const toPay = await (await call("GET", "/refunds?toPay=true", h.facility.id, other)).json();
     expect(toPay.refunds).toMatchObject([{ id: refundId, payoutStartedByName: "Akinyi Otieno", payoutStartedAt: started.payoutStartedAt }]);
+    expect(await payment(credit.id)).toMatchObject({ refunds: [{ id: refundId, payoutStartedByName: "Akinyi Otieno", payoutStartedAt: started.payoutStartedAt }] });
 
     // Nobody else starts it, pays it out by any means, or reverses it meanwhile.
     expect(await refusal(await start(refundId, other))).toEqual([409, "payout_held"]);

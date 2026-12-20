@@ -555,7 +555,12 @@ export interface PaymentRefund {
   id: string;
   amountCents: number;
   status: RefundStatus;
+  /** Its slip, to print again, once paid out. */
+  documentId: string | null;
   number: string | null;
+  /** Who is paying it out by M-Pesa or bank, and since when; kept once paid out. */
+  payoutStartedByName: string | null;
+  payoutStartedAt: Date | null;
   paidAt: Date | null;
   reversedAt: Date | null;
 }
@@ -606,7 +611,10 @@ export async function paymentDetail(tx: AppDb, paymentId: string): Promise<Payme
       id: refunds.id,
       amountCents: refunds.amountCents,
       status: refunds.status,
+      documentId: refunds.documentId,
       number: documents.number,
+      payoutStartedBy: refunds.payoutStartedBy,
+      payoutStartedAt: refunds.payoutStartedAt,
       paidAt: refunds.paidAt,
       reversedAt: refunds.reversedAt,
     })
@@ -614,6 +622,7 @@ export async function paymentDetail(tx: AppDb, paymentId: string): Promise<Payme
     .leftJoin(documents, eq(documents.id, refunds.documentId))
     .where(eq(refunds.paymentId, paymentId))
     .orderBy(asc(refunds.requestedAt), asc(refunds.id));
+  const starters = await memberNames(tx, refunded.map(r => r.payoutStartedBy));
 
   return {
     ...row.payment,
@@ -623,7 +632,7 @@ export async function paymentDetail(tx: AppDb, paymentId: string): Promise<Payme
     reversalRequestId: row.reversalRequestId,
     unallocatedCents: row.payment.reversedAt ? 0 : await unallocatedCents(tx, row.payment),
     allocations: applied,
-    refunds: refunded,
+    refunds: refunded.map(({ payoutStartedBy, ...refund }) => ({ ...refund, payoutStartedByName: nameIn(starters, payoutStartedBy) })),
   };
 }
 

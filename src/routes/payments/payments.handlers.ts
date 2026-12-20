@@ -48,7 +48,7 @@ function paymentJson(p: PaymentDetail) {
     reversalRequestId: p.reversalRequestId,
     unallocatedCents: p.unallocatedCents,
     allocations: p.allocations.map(a => ({ ...a, allocatedAt: a.allocatedAt.toISOString(), reversedAt: iso(a.reversedAt) })),
-    refunds: p.refunds.map(r => ({ ...r, paidAt: iso(r.paidAt), reversedAt: iso(r.reversedAt) })),
+    refunds: p.refunds.map(r => ({ ...r, payoutStartedAt: iso(r.payoutStartedAt), paidAt: iso(r.paidAt), reversedAt: iso(r.reversedAt) })),
   };
 }
 
