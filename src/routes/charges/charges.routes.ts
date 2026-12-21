@@ -89,7 +89,7 @@ export const cancelCharge = createRoute({
   method: "post",
   path: "/charges/{id}/cancel",
   summary: "Cancel a charge",
-  description: "One not on a live bill, with why; one on a bill is taken off by a credit note (`on_invoice`).",
+  description: "One not on a live bill, with why; one on a finalised bill is taken off by a credit note, and one on a draft once the draft is discarded (`on_invoice`).",
   middleware: [keepersOnly] as const,
   request: { headers: facilityHeaders, params: IdParamsSchema, body: jsonContentRequired(CancelBodySchema, "Why") },
   responses: {

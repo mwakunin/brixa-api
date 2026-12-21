@@ -5,7 +5,7 @@ import { createErrorSchema } from "stoker/openapi/schemas";
 
 import { DOCUMENT_READERS } from "@/lib/documents";
 import { ONE_LINE, rejectBodySchema, rejectionSchema } from "@/lib/validation";
-import { requireApprover, requireMembershipRole } from "@/middlewares/auth";
+import { requireApprover, requireMembershipRole, requireRoleOrStandIn } from "@/middlewares/auth";
 import { facilityHeaders, tenantResponses } from "@/routes/facility/facility.routes";
 import { BILLERS, FINANCE } from "@/routes/invoices/invoices.routes";
 import { CASHIERS } from "@/routes/shifts/shifts.routes";
@@ -21,8 +21,12 @@ const billersOnly = requireMembershipRole(...BILLERS);
 const financeOnly = requireMembershipRole(...FINANCE);
 const refundDeciders = requireApprover("refund", ...FINANCE);
 const cashiersOnly = requireMembershipRole(...CASHIERS);
-/** A cashier releases their own payout; finance, or the in-charge standing in, anyone's. */
-const releasers = requireApprover("refund", ...CASHIERS);
+/**
+ * A cashier releases their own payout; finance, or the in-charge standing in,
+ * anyone's. A release is not a decision on the refund: it keeps no stand-in
+ * act, which is the refund's approval in Approvals.
+ */
+const releasers = requireRoleOrStandIn(...CASHIERS);
 const readersOnly = requireMembershipRole(...DOCUMENT_READERS.refund);
 
 const RefusalSchema = z.object({ message: z.string(), code: z.string() });

@@ -455,7 +455,8 @@ export interface ListedCharge {
   /**
    * The bill it is on, if any: a live (draft or finalised) invoice, the
    * newest of them should it be split across several. A draft has no number
-   * yet. One on a bill is taken off by a credit note; one not, cancelled.
+   * yet. One on a finalised bill is taken off by a credit note; one on a
+   * draft is cancelled once the draft is discarded; one on none, cancelled.
    */
   invoiceId: string | null;
   invoiceNumber: string | null;

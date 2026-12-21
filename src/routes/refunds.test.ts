@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { Hospital, Person, StaffMember } from "@/test/hospital";
 
 import db, { pool } from "@/db";
-import { auditLog, documents, refunds, user } from "@/db/schema";
+import { auditLog, documents, refunds, standInActs, user } from "@/db/schema";
 import { runAsFacility } from "@/db/tenant-transaction";
 import { allocate } from "@/lib/allocations";
 import { recordPayment } from "@/lib/payments";
@@ -344,6 +344,10 @@ describe("a payout by M-Pesa or bank", () => {
     await call("POST", "/stand-ins", h.facility.id, h.admin, { membershipId: deputy.actor.membershipId, forRole: "finance_manager", startsOn: TODAY, endsOn: TODAY });
     expect(await refusal(await release(refundId, deputy))).toEqual([409, "reason_required"]);
     expect((await release(refundId, deputy, { reason: "Cashier went home" })).status).toBe(200);
+    // A release is not an approval: the stand-in may release it again, and Approvals still says finance approved it.
+    await start(refundId);
+    expect((await release(refundId, deputy, { reason: "Cashier went home again" })).status).toBe(200);
+    expect(await db.select().from(standInActs).where(eq(standInActs.refundId, refundId))).toHaveLength(0);
 
     // Released, finance may cancel it.
     expect((await reverse(refundId)).status).toBe(200);
