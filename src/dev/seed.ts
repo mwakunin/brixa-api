@@ -247,14 +247,14 @@ async function otherFacilities(superadmin: Caller): Promise<void> {
 // ---------------------------------------------------------------------------
 
 /** The two medicines the pharmacy stocks, by their catalogue codes, whichever catalogue is loaded: the sample's or PPB's. */
-interface Medicines { coartem: string; paracetamol: string }
+interface Medicines { coartem: string; paracetamol: string; morphine: string }
 
 interface Setup {
   triage: string;
   generalClinic: string;
   pharmacy: string;
   tests: { mrdt: { id: string; analyte: string }; fbc: { id: string; analytes: Record<"HB" | "WBC" | "PLT", string> } };
-  stock: { coartem: string; paracetamol: string };
+  stock: { coartem: string; paracetamol: string; morphine: string };
   drugs: Medicines;
 }
 
@@ -266,12 +266,12 @@ interface Setup {
 async function medicines(): Promise<Medicines> {
   if (await drugCatalogueSize() === 0)
     await loadDrugCatalogue(await readFile(path.join(FIXTURES, "drug-catalogue-sample.csv"), "utf8"));
-  const wanted = [["coartem", "Artemether/Lumefantrine", "20 mg/120 mg"], ["paracetamol", "Paracetamol", "500 mg"]] as const;
+  const wanted = [["coartem", "Artemether/Lumefantrine", "20 mg/120 mg", "Tablet"], ["paracetamol", "Paracetamol", "500 mg", "Tablet"], ["morphine", "Morphine", "10 mg/mL", "Injection"]] as const;
   const found: Partial<Medicines> = {};
-  for (const [key, name, strength] of wanted) {
-    const code = await drugCodeOf(name, strength, "Tablet");
+  for (const [key, name, strength, form] of wanted) {
+    const code = await drugCodeOf(name, strength, form);
     if (!code)
-      throw new SeedError(`The drug catalogue has no ${name} ${strength} Tablet: load one that does (docs/drug-catalogue.md).`);
+      throw new SeedError(`The drug catalogue has no ${name} ${strength} ${form}: load one that does (docs/drug-catalogue.md).`);
     found[key] = code;
   }
   return found as Medicines;
@@ -296,6 +296,7 @@ async function pricedItems(staff: Staff): Promise<Record<string, string>> {
     ["AL-LUM", "Lumartem 20/120 mg tablets", "drug", 2_000],
     ["AL-NONE", "Artemether/lumefantrine 20/120 mg dispersible tablets", "drug", 2_200],
     ["PCM-500", "Paracetamol 500 mg tablets", "drug", 250],
+    ["MOR-10", "Morphine 10 mg/mL injection", "drug", 15_000],
   ] as const;
   const ids: Record<string, string> = {};
   for (const [code, name, category] of items)
@@ -334,9 +335,10 @@ async function labTests(staff: Staff, ids: Record<string, string>): Promise<Setu
 }
 
 /**
- * The pharmacy, with two medicines received straight into it: paracetamol as
- * one product, and artemether/lumefantrine as three, one with none left, for
- * the pharmacist to choose from.
+ * The pharmacy, with three medicines received straight into it: paracetamol as
+ * one product, artemether/lumefantrine as three, one with none left, for the
+ * pharmacist to choose from, and morphine, a scheduled drug, so the
+ * controlled-drug register has a page and its hand-overs ask for a witness.
  */
 async function pharmacy(staff: Staff, ids: Record<string, string>, drugs: Medicines): Promise<{ pharmacy: string; stock: Setup["stock"]; drugs: Medicines }> {
   const store = (await send("POST", "/stores", staff.admin, { name: "Pharmacy", kind: "pharmacy" })).id;
@@ -344,6 +346,7 @@ async function pharmacy(staff: Staff, ids: Record<string, string>, drugs: Medici
   const paracetamol = (await send("POST", "/stock-items", staff.admin, { billableItemId: ids["PCM-500"], drugCode: drugs.paracetamol, baseUnit: "tablet", packSize: 100 })).id;
   const lumartem = (await send("POST", "/stock-items", staff.admin, { billableItemId: ids["AL-LUM"], drugCode: drugs.coartem, baseUnit: "tablet", packSize: 24 })).id;
   await send("POST", "/stock-items", staff.admin, { billableItemId: ids["AL-NONE"], drugCode: drugs.coartem, baseUnit: "tablet", packSize: 24 });
+  const morphine = (await send("POST", "/stock-items", staff.admin, { billableItemId: ids["MOR-10"], drugCode: drugs.morphine, baseUnit: "mL", packSize: 10 })).id;
   // The pharmacist checks the storekeeper's delivery against its note.
   const names: { id: string; name: string }[] = (await send("GET", "/staff/names", staff.storekeeper)).staff;
   await send("POST", "/goods-received", staff.storekeeper, {
@@ -355,9 +358,10 @@ async function pharmacy(staff: Staff, ids: Record<string, string>, drugs: Medici
       { stockItemId: coartem, batchNumber: "AL-2291", expiresOn: addDays(businessDate(), 300), units: 240, totalCostCents: 120_000 },
       { stockItemId: lumartem, batchNumber: "LU-1107", expiresOn: addDays(businessDate(), 200), units: 48, totalCostCents: 76_800 },
       { stockItemId: paracetamol, batchNumber: "PCM-0815", expiresOn: addDays(businessDate(), 700), units: 1000, totalCostCents: 50_000 },
+      { stockItemId: morphine, batchNumber: "MO-12", expiresOn: addDays(businessDate(), 400), units: 20, totalCostCents: 60_000 },
     ],
   });
-  return { pharmacy: store, stock: { coartem, paracetamol }, drugs };
+  return { pharmacy: store, stock: { coartem, paracetamol, morphine }, drugs };
 }
 
 async function setUp(staff: Staff, drugs: Medicines): Promise<Setup> {
