@@ -87,6 +87,23 @@ export const listStockItems = createRoute({
   },
 });
 
+export const listItemBatches = createRoute({
+  tags,
+  method: "get",
+  path: "/stock-items/{id}/batches",
+  summary: "The batches of an item",
+  description:
+    "Every batch of it ever received here, the latest received first, 100 at most, those with none left included: "
+    + "for a count to add one found on the shelf that its sheet does not have. Says no quantities, so the count stays "
+    + "blind. A batch reversed as typed wrong is left out.",
+  request: { headers: facilityHeaders, params: IdParamsSchema },
+  responses: {
+    [HttpStatusCodes.OK]: jsonContent(z.object({ batches: z.array(z.object({ batchId: z.uuid(), batchNumber: z.string().nullable(), expiresOn: z.string().nullable() })) }), "Its batches"),
+    [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(IdParamsSchema), "Not a stock item id"),
+    ...tenantResponses,
+  },
+});
+
 export const createStockItem = createRoute({
   tags,
   method: "post",
@@ -206,6 +223,7 @@ export const importItems = createRoute({
 });
 
 export type ListStockItemsRoute = typeof listStockItems;
+export type ListItemBatchesRoute = typeof listItemBatches;
 export type PreviewImportRoute = typeof previewImport;
 export type ImportItemsRoute = typeof importItems;
 export type CreateStockItemRoute = typeof createStockItem;

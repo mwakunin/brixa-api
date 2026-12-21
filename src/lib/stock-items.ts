@@ -1,9 +1,9 @@
-import { and, asc, eq, ne } from "drizzle-orm";
+import { and, asc, desc, eq, ne, notInArray } from "drizzle-orm";
 
 import type { AppDb } from "@/db";
 import type { MembershipRole } from "@/db/schema";
 
-import { billableItems, controlledDrugRegister, drugCatalogue, stockItems } from "@/db/schema";
+import { billableItems, controlledDrugRegister, drugCatalogue, goodsReceived, stockBatches, stockItems, stockMovements } from "@/db/schema";
 
 import type { PatientActor } from "./patients";
 
@@ -219,4 +219,26 @@ export async function stockItemShown(tx: AppDb, id: string): Promise<ShownStockI
   if (!item)
     throw new StockItemError("not_found");
   return item;
+}
+
+/** As many of an item's batches as a count is offered: the latest received. */
+const BATCHES_SHOWN = 100;
+
+/**
+ * The batches of an item received here, the latest first, whatever is left
+ * of them, for a count to add one its sheet does not have. Never how many:
+ * a count is blind. One reversed as typed wrong never came.
+ */
+export async function itemBatches(tx: AppDb, stockItemId: string): Promise<{ batchId: string; batchNumber: string | null; expiresOn: string | null }[]> {
+  const [item] = await tx.select({ id: stockItems.id }).from(stockItems).where(eq(stockItems.id, stockItemId)).limit(1);
+  if (!item)
+    throw new StockItemError("not_found");
+  const reversed = tx.select({ id: stockMovements.batchId }).from(stockMovements).where(eq(stockMovements.kind, "receipt_reversed"));
+  return tx
+    .select({ batchId: stockBatches.id, batchNumber: stockBatches.batchNumber, expiresOn: stockBatches.expiresOn })
+    .from(stockBatches)
+    .innerJoin(goodsReceived, eq(goodsReceived.id, stockBatches.goodsReceivedId))
+    .where(and(eq(stockBatches.stockItemId, stockItemId), notInArray(stockBatches.id, reversed)))
+    .orderBy(desc(goodsReceived.receivedOn), desc(stockBatches.createdAt), desc(stockBatches.line))
+    .limit(BATCHES_SHOWN);
 }

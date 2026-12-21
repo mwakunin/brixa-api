@@ -9,7 +9,7 @@ import * as itemImport from "@/lib/item-import";
 import { PriceError } from "@/lib/prices";
 import * as stock from "@/lib/stock-items";
 
-import type { CreateStockItemRoute, ImportItemsRoute, ListStockItemsRoute, PreviewImportRoute, UpdateStockItemRoute } from "./stock-items.routes";
+import type { CreateStockItemRoute, ImportItemsRoute, ListItemBatchesRoute, ListStockItemsRoute, PreviewImportRoute, UpdateStockItemRoute } from "./stock-items.routes";
 
 function actorOf(c: Context<TenantBindings>) {
   return { userId: c.var.user!.id, membershipId: c.var.membership.id };
@@ -40,6 +40,19 @@ async function answer(c: Context<TenantBindings>, act: () => Promise<{ id: strin
 export const listStockItems: TenantRouteHandler<ListStockItemsRoute> = async (c) => {
   const filter = c.req.valid("query");
   return c.json({ items: await stock.listStockItems(c.var.db, filter) }, HttpStatusCodes.OK);
+};
+
+export const listItemBatches: TenantRouteHandler<ListItemBatchesRoute> = async (c) => {
+  const { id } = c.req.valid("param");
+  try {
+    return c.json({ batches: await stock.itemBatches(c.var.db, id) }, HttpStatusCodes.OK);
+  }
+  catch (err) {
+    const refused = refusal(c, err);
+    if (refused)
+      return refused as never;
+    throw err;
+  }
 };
 
 function importRefusal(c: Context, err: unknown) {
