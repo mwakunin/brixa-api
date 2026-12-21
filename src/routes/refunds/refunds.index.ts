@@ -13,6 +13,8 @@ router.openapi(routes.listRefunds, handlers.listRefunds);
 router.openapi(routes.approveRefund, handlers.approveRefund);
 router.openapi(routes.rejectRefund, handlers.rejectRefund);
 router.openapi(routes.withdrawRefund, handlers.withdrawRefund);
+router.openapi(routes.startPayout, handlers.startPayout);
+router.openapi(routes.releasePayout, handlers.releasePayout);
 router.openapi(routes.payRefund, handlers.payRefund);
 router.openapi(routes.reverseRefund, handlers.reverseRefund);
 

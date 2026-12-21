@@ -5,7 +5,7 @@ import { createErrorSchema } from "stoker/openapi/schemas";
 
 import { DOCUMENT_READERS } from "@/lib/documents";
 import { ONE_LINE, rejectBodySchema, rejectionSchema } from "@/lib/validation";
-import { requireApprover, requireMembershipRole } from "@/middlewares/auth";
+import { requireApprover, requireMembershipRole, requireRoleOrStandIn } from "@/middlewares/auth";
 import { facilityHeaders, tenantResponses } from "@/routes/facility/facility.routes";
 import { BILLERS, FINANCE } from "@/routes/invoices/invoices.routes";
 import { CASHIERS } from "@/routes/shifts/shifts.routes";
@@ -21,6 +21,12 @@ const billersOnly = requireMembershipRole(...BILLERS);
 const financeOnly = requireMembershipRole(...FINANCE);
 const refundDeciders = requireApprover("refund", ...FINANCE);
 const cashiersOnly = requireMembershipRole(...CASHIERS);
+/**
+ * A cashier releases their own payout; finance, or the in-charge standing in,
+ * anyone's. A release is not a decision on the refund: it keeps no stand-in
+ * act, which is the refund's approval in Approvals.
+ */
+const releasers = requireRoleOrStandIn(...CASHIERS);
 const readersOnly = requireMembershipRole(...DOCUMENT_READERS.refund);
 
 const RefusalSchema = z.object({ message: z.string(), code: z.string() });
@@ -49,6 +55,10 @@ const RefundSchema = z.object({
   decidedBy: z.uuid().nullable(),
   decidedByName: z.string().nullable(),
   decidedAt: z.string().nullable(),
+  /** The cashier paying it out by M-Pesa or bank, and since when: only they record it. Kept once paid out. */
+  payoutStartedBy: z.uuid().nullable(),
+  payoutStartedByName: z.string().nullable(),
+  payoutStartedAt: z.string().nullable(),
   /** Why a second person rejected it, shown to the asker; null unless rejected. */
   ...rejectionSchema,
   paidBy: z.uuid().nullable(),
@@ -154,12 +164,42 @@ export const withdrawRefund = createRoute({
   responses: actionResponses,
 });
 
+export const startPayout = createRoute({
+  tags,
+  method: "post",
+  path: "/refunds/{id}/start-payout",
+  summary: "Start paying out an approved refund by M-Pesa or bank",
+  description: "Before the money moves. From then only I record it, nobody else starts or pays it out, finance does not reverse it, and my shift does not close, until I record it or it is released. Starting one already mine changes nothing.",
+  middleware: [cashiersOnly] as const,
+  request: { headers: facilityHeaders, params: IdParamsSchema },
+  responses: actionResponses,
+});
+
+const ReleaseBodySchema = z.object({
+  /** Needed to release another cashier's payout. */
+  reason: ReasonSchema.shape.reason.optional(),
+});
+
+export const releasePayout = createRoute({
+  tags,
+  method: "post",
+  path: "/refunds/{id}/release-payout",
+  summary: "Release a refund payout started and not recorded",
+  description: "By the cashier who started it; or by finance or the in-charge, with a reason. Anyone may then pay it out, or finance reverse it.",
+  middleware: [releasers] as const,
+  request: { headers: facilityHeaders, params: IdParamsSchema, body: jsonContentRequired(ReleaseBodySchema, "Why, for another's") },
+  responses: {
+    ...actionResponses,
+    [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(ReleaseBodySchema), "Invalid request"),
+  },
+});
+
 export const payRefund = createRoute({
   tags,
   method: "post",
   path: "/refunds/{id}/pay",
   summary: "Pay out an approved refund",
-  description: "Numbered and printed now. Cash and card need my open shift; cash comes out of its drawer.",
+  description: "Numbered and printed now. Cash and card need my open shift; cash comes out of its drawer. M-Pesa and bank need the payout started by me first; a payout another cashier started is theirs.",
   middleware: [cashiersOnly] as const,
   request: { headers: facilityHeaders, params: IdParamsSchema, body: jsonContentRequired(PayBodySchema, "How it was paid") },
   responses: {
@@ -173,7 +213,7 @@ export const reverseRefund = createRoute({
   method: "post",
   path: "/refunds/{id}/reverse",
   summary: "Cancel an approved refund, or reverse one paid out in error",
-  description: "Its amount returns to the payment's credit; a paid one's document is voided. Not by whoever paid it out.",
+  description: "Its amount returns to the payment's credit; a paid one's document is voided. Not by whoever paid it out, and not while a payout is started: release it first.",
   middleware: [financeOnly] as const,
   request: { headers: facilityHeaders, params: IdParamsSchema, body: jsonContentRequired(ReasonSchema, "Why") },
   responses: {
@@ -188,4 +228,6 @@ export type ApproveRefundRoute = typeof approveRefund;
 export type RejectRefundRoute = typeof rejectRefund;
 export type WithdrawRefundRoute = typeof withdrawRefund;
 export type PayRefundRoute = typeof payRefund;
+export type StartPayoutRoute = typeof startPayout;
+export type ReleasePayoutRoute = typeof releasePayout;
 export type ReverseRefundRoute = typeof reverseRefund;

@@ -9,14 +9,18 @@ import type { TenantBindings, TenantRouteHandler } from "@/lib/types";
 
 import { recordAudit } from "@/lib/audit";
 import * as refunds from "@/lib/refunds";
+import { standInFor } from "@/lib/stand-ins";
+import { FINANCE } from "@/routes/invoices/invoices.routes";
 
 import type {
   ApproveRefundRoute,
   ListRefundsRoute,
   PayRefundRoute,
   RejectRefundRoute,
+  ReleasePayoutRoute,
   RequestRefundRoute,
   ReverseRefundRoute,
+  StartPayoutRoute,
   WithdrawRefundRoute,
 } from "./refunds.routes";
 
@@ -33,6 +37,7 @@ function refundJson(row: ListedRefund) {
     ...row,
     requestedAt: row.requestedAt.toISOString(),
     decidedAt: iso(row.decidedAt),
+    payoutStartedAt: iso(row.payoutStartedAt),
     paidAt: iso(row.paidAt),
     reversedAt: iso(row.reversedAt),
   };
@@ -101,6 +106,21 @@ export const payRefund: TenantRouteHandler<PayRefundRoute> = async (c) => {
   const { id } = c.req.valid("param");
   const body = c.req.valid("json");
   return act(() => refunds.payRefund(c.var.db, c.var.facility.id, id, body, actorOf(c)))(c, id) as never;
+};
+
+export const startPayout: TenantRouteHandler<StartPayoutRoute> = async (c) => {
+  const { id } = c.req.valid("param");
+  return act(() => refunds.startPayout(c.var.db, c.var.facility.id, id, actorOf(c)))(c, id) as never;
+};
+
+export const releasePayout: TenantRouteHandler<ReleasePayoutRoute> = async (c) => {
+  const { id } = c.req.valid("param");
+  const { reason } = c.req.valid("json");
+  const { membership } = c.var;
+  // Finance, or the in-charge standing in for it, may release another cashier's.
+  const mayOverride = membership.roles.some(role => (FINANCE as readonly string[]).includes(role))
+    || await standInFor(c.var.db, membership.id, FINANCE) !== null;
+  return act(() => refunds.releasePayout(c.var.db, c.var.facility.id, id, { reason, mayOverride }, actorOf(c)))(c, id) as never;
 };
 
 export const reverseRefund: TenantRouteHandler<ReverseRefundRoute> = async (c) => {

@@ -43,8 +43,12 @@ const PaymentRefundSchema = z.object({
   id: z.uuid(),
   amountCents: z.number().int(),
   status: z.enum(["pending", "approved", "rejected", "withdrawn"]),
-  /** Its own number, once paid out. */
+  /** Its own document (to print, `/documents/{id}/pdf`) and number, once paid out. */
+  documentId: z.uuid().nullable(),
   number: z.string().nullable(),
+  /** Who is paying it out by M-Pesa or bank, and since when: shown to all. Kept once paid out. */
+  payoutStartedByName: z.string().nullable(),
+  payoutStartedAt: z.string().nullable(),
   paidAt: z.string().nullable(),
   reversedAt: z.string().nullable(),
 });

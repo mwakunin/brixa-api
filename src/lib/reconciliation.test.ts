@@ -81,6 +81,7 @@ describe("a six-day admission (the P2 exit)", () => {
     // KES 4,000 of the KES 4,475 left goes back, sent by hand over M-Pesa.
     const refund = await (await call("POST", `/payments/${topUp.id}/refunds`, h.facility.id, h.clerk, { amountCents: 400_000, reason: "Unused deposit" })).json();
     await call("POST", `/refunds/${refund.id}/approve`, h.facility.id, h.finance);
+    expect((await call("POST", `/refunds/${refund.id}/start-payout`, h.facility.id, h.cashier)).status).toBe(200);
     expect((await call("POST", `/refunds/${refund.id}/pay`, h.facility.id, h.cashier, { method: "mpesa", reference: "SKREFUND01" })).status).toBe(200);
 
     const account = await (await call("GET", `/patients/${patientId}/account`, h.facility.id, h.cashier)).json();

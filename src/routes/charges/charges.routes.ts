@@ -37,6 +37,10 @@ const ChargeSchema = z.object({
   capturedAt: z.string(),
   cancelledAt: z.string().nullable(),
   cancellationReason: z.string().nullable(),
+  /** The live bill it is on, the newest should it be split: taken off it by a credit note. Null when not billed yet: cancelled instead. */
+  invoiceId: z.uuid().nullable(),
+  /** That bill's number; null while it is a draft. */
+  invoiceNumber: z.string().nullable(),
 });
 
 const PostBodySchema = z.object({
@@ -85,6 +89,7 @@ export const cancelCharge = createRoute({
   method: "post",
   path: "/charges/{id}/cancel",
   summary: "Cancel a charge",
+  description: "One not on a live bill, with why; one on a finalised bill is taken off by a credit note, and one on a draft once the draft is discarded (`on_invoice`).",
   middleware: [keepersOnly] as const,
   request: { headers: facilityHeaders, params: IdParamsSchema, body: jsonContentRequired(CancelBodySchema, "Why") },
   responses: {
