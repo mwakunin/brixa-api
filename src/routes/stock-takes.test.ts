@@ -300,7 +300,7 @@ describe("a stock take", () => {
   });
 
   it("is offered every batch of an item received, the latest first, with none left too, and never how many", async () => {
-    const receive = async (batchNumber: string, expiresOn: string) => (await created(await post("/goods-received", storekeeper, { storeId: pharmacy, supplier: "MEDS", checkedBy: h.admin.actor.membershipId, lines: [{ stockItemId: paracetamol, batchNumber, expiresOn, units: 10, totalCostCents: 1000 }] }))).items[0].batchId as string;
+    const receive = async (batchNumber: string, expiresOn: string, receivedOn?: string) => (await created(await post("/goods-received", storekeeper, { storeId: pharmacy, supplier: "MEDS", checkedBy: h.admin.actor.membershipId, receivedOn, lines: [{ stockItemId: paracetamol, batchNumber, expiresOn, units: 10, totalCostCents: 1000 }] }))).items[0].batchId as string;
     const p2 = await receive("P2", inDays(200));
     const wrong = await receive("P-WRONG", inDays(200));
     expect((await post(`/stock-batches/${wrong}/reverse`, storekeeper, { reason: "Typed wrong" })).status).toBe(200);
@@ -311,10 +311,12 @@ describe("a stock take", () => {
     expect((await post(`/stock-adjustments/${submitted.adjustmentId}/approve`, h.finance)).status).toBe(200);
     const again = await created(await post("/stock-takes", storekeeper, { storeId: pharmacy }));
     expect(again.lines.map((l: { batchId: string }) => l.batchId)).toEqual([p1]);
+    // Entered last, but it came first.
+    const late = await receive("P-LATE", inDays(250), inDays(-3));
 
     const res = await call("GET", `/stock-items/${paracetamol}/batches`, h.facility.id, storekeeper);
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ batches: [{ batchId: p2, batchNumber: "P2", expiresOn: inDays(200) }, { batchId: p1, batchNumber: "P1", expiresOn: inDays(300) }] });
+    expect(await res.json()).toEqual({ batches: [{ batchId: p2, batchNumber: "P2", expiresOn: inDays(200) }, { batchId: p1, batchNumber: "P1", expiresOn: inDays(300) }, { batchId: late, batchNumber: "P-LATE", expiresOn: inDays(250) }] });
     expect((await count(again.id, [{ batchId: p2, quantity: 4 }])).status).toBe(200);
   });
 

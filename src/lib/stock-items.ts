@@ -3,7 +3,7 @@ import { and, asc, desc, eq, ne, notInArray } from "drizzle-orm";
 import type { AppDb } from "@/db";
 import type { MembershipRole } from "@/db/schema";
 
-import { billableItems, controlledDrugRegister, drugCatalogue, stockBatches, stockItems, stockMovements } from "@/db/schema";
+import { billableItems, controlledDrugRegister, drugCatalogue, goodsReceived, stockBatches, stockItems, stockMovements } from "@/db/schema";
 
 import type { PatientActor } from "./patients";
 
@@ -237,7 +237,8 @@ export async function itemBatches(tx: AppDb, stockItemId: string): Promise<{ bat
   return tx
     .select({ batchId: stockBatches.id, batchNumber: stockBatches.batchNumber, expiresOn: stockBatches.expiresOn })
     .from(stockBatches)
+    .innerJoin(goodsReceived, eq(goodsReceived.id, stockBatches.goodsReceivedId))
     .where(and(eq(stockBatches.stockItemId, stockItemId), notInArray(stockBatches.id, reversed)))
-    .orderBy(desc(stockBatches.createdAt), desc(stockBatches.line))
+    .orderBy(desc(goodsReceived.receivedOn), desc(stockBatches.createdAt), desc(stockBatches.line))
     .limit(BATCHES_SHOWN);
 }
