@@ -169,23 +169,24 @@ export interface ListedBillableItem {
 /** The catalogue, each item with its cash price today (null when it has none) and the next one approved, if any. */
 export async function listBillableItems(tx: AppDb, today = businessDate()): Promise<ListedBillableItem[]> {
   const listId = await cashPriceList(tx);
-  // Prices from a later day, nearest first. One replaced before it took
-  // effect ends on its own first day, and never applies.
-  const later = await tx
-    .select({ billableItemId: priceListItems.billableItemId, unitPriceCents: priceListItems.unitPriceCents, validFrom: priceListItems.validFrom })
+  // The next price from a later day, in the same statement as today's, so
+  // an approval committing meanwhile never pairs one with the other. One
+  // replaced before it took effect ends on its own first day, and never applies.
+  const next = tx
+    .selectDistinctOn([priceListItems.billableItemId], {
+      billableItemId: priceListItems.billableItemId,
+      unitPriceCents: priceListItems.unitPriceCents,
+      validFrom: priceListItems.validFrom,
+    })
     .from(priceListItems)
     .where(and(
       eq(priceListItems.priceListId, listId),
       gt(priceListItems.validFrom, today),
       or(isNull(priceListItems.validTo), gt(priceListItems.validTo, priceListItems.validFrom)),
     ))
-    .orderBy(asc(priceListItems.validFrom));
-  const next = new Map<string, { unitPriceCents: number; validFrom: string }>();
-  for (const price of later) {
-    if (!next.has(price.billableItemId))
-      next.set(price.billableItemId, price);
-  }
-  const items = await tx
+    .orderBy(priceListItems.billableItemId, asc(priceListItems.validFrom))
+    .as("next");
+  return tx
     .select({
       id: billableItems.id,
       code: billableItems.code,
@@ -194,6 +195,8 @@ export async function listBillableItems(tx: AppDb, today = businessDate()): Prom
       isActive: billableItems.isActive,
       printedName: billableItems.printedName,
       cashPriceCents: priceListItems.unitPriceCents,
+      nextCashPriceCents: next.unitPriceCents,
+      nextCashPriceFrom: next.validFrom,
     })
     .from(billableItems)
     .leftJoin(priceListItems, and(
@@ -202,12 +205,8 @@ export async function listBillableItems(tx: AppDb, today = businessDate()): Prom
       lte(priceListItems.validFrom, today),
       or(isNull(priceListItems.validTo), gt(priceListItems.validTo, today)),
     ))
+    .leftJoin(next, eq(next.billableItemId, billableItems.id))
     .orderBy(asc(billableItems.code));
-  return items.map(item => ({
-    ...item,
-    nextCashPriceCents: next.get(item.id)?.unitPriceCents ?? null,
-    nextCashPriceFrom: next.get(item.id)?.validFrom ?? null,
-  }));
 }
 
 // ---------------------------------------------------------------------------

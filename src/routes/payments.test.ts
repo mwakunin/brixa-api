@@ -141,14 +141,16 @@ describe("cashier shifts", () => {
     const [entry] = await db.select().from(auditLog).where(and(eq(auditLog.action, "shift.closed"), eq(auditLog.entityId, shift.id)));
     expect(entry).toMatchObject({
       actorId: h.finance.id,
-      summary: "Closed the shift of Amina Otieno, whose access has ended: KES 5,200.00 counted, KES 5,300.00 expected",
+      summary: "Closed the shift of Amina Otieno, who no longer takes money here: KES 5,200.00 counted, KES 5,300.00 expected",
       detail: { cashierId: h.cashier.actor.membershipId, varianceCents: -10_000 },
     });
   });
 
-  it("left open are closed by the facility admin too", async () => {
+  it("left open by one who no longer takes money are closed by the facility admin too", async () => {
     const shift = await (await openShift()).json();
-    await call("POST", `/staff/members/${h.cashier.actor.membershipId}/end-access`, h.facility.id, h.admin);
+    // Still here, but no longer at the counter: their own close is refused by role.
+    expect((await call("PUT", `/staff/members/${h.cashier.actor.membershipId}/roles`, h.facility.id, h.admin, { roles: ["records_clerk"] })).status).toBe(200);
+    expect((await (await call("GET", "/cashier-shifts?leftOpen=true", h.facility.id, h.finance)).json()).shifts).toMatchObject([{ id: shift.id }]);
     const closed = await call("POST", `/cashier-shifts/${shift.id}/close`, h.facility.id, h.admin, { declaredCashCents: 500_000 });
     expect(await closed.json()).toMatchObject({ closedBy: h.admin.actor.membershipId, varianceCents: 0 });
   });

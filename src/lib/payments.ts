@@ -34,6 +34,15 @@ import { nameWordMatches } from "./patients";
  * finalised. Cash and card are taken inside the cashier's open shift.
  */
 
+/** Who takes money at the counter, and so closes their own shift. */
+export const CASHIER_ROLES = ["cashier", "finance_manager", "facility_admin"] as const;
+
+/**
+ * A shift's cashier who can no longer close it: their access here has ended,
+ * or they no longer hold a role that takes money (gap 56).
+ */
+const cashierHasLeft = sql<boolean>`(NOT ${memberships.isActive} OR NOT (${memberships.roles} && ARRAY[${sql.join(CASHIER_ROLES.map(r => sql`${r}`), sql`, `)}]::text[]))`;
+
 type PaymentRow = typeof payments.$inferSelect;
 type ShiftRow = typeof cashierShifts.$inferSelect;
 export type PaymentMethod = PaymentRow["method"];
@@ -71,7 +80,7 @@ export class PaymentError extends Error {
       shift_closed: "This shift is already closed",
       payout_held: "Finish or release the refund payouts you started before closing your shift",
       not_your_shift: "Only the cashier whose shift it is can close it",
-      cashier_still_here: "Only the cashier closes their own shift while they still work here",
+      cashier_still_here: "Only the cashier closes their own shift while they still take money here",
       cashier_payout_held: "Release the refund payouts this cashier started before closing their shift",
       patient_not_found: "No such patient",
       encounter_not_found: "No such visit or admission",
@@ -204,8 +213,9 @@ export async function currentShift(tx: AppDb, membershipId: string): Promise<Shi
 
 /**
  * Closes a shift with the cash counted. Its cashier closes their own; once
- * their access has ended, finance or the facility admin counts the drawer and
- * closes it for them (`mayCloseLeft`, gap 56), and is recorded as closing it.
+ * their access has ended, or they no longer take money, finance or the
+ * facility admin counts the drawer and closes it for them (`mayCloseLeft`,
+ * gap 56), and is recorded as closing it.
  */
 export async function closeShift(
   tx: AppDb,
@@ -224,12 +234,12 @@ export async function closeShift(
       throw new PaymentError("not_your_shift");
     // Held, so a cashier invited back at this moment finds their shift closed or theirs to close.
     const [cashier] = await tx
-      .select({ isActive: memberships.isActive })
+      .select({ left: cashierHasLeft })
       .from(memberships)
       .where(eq(memberships.id, shift.cashierId))
       .for("share")
       .limit(1);
-    if (cashier.isActive)
+    if (!cashier.left)
       throw new PaymentError("cashier_still_here");
   }
   if (shift.closedAt)
@@ -255,7 +265,7 @@ export async function closeShift(
     action: "shift.closed",
     entityType: "cashier_shift",
     entityId: shiftId,
-    summary: own ? `Closed a shift: ${counted}` : `Closed the shift of ${summary.cashierName ?? "a cashier"}, whose access has ended: ${counted}`,
+    summary: own ? `Closed a shift: ${counted}` : `Closed the shift of ${summary.cashierName ?? "a cashier"}, who no longer takes money here: ${counted}`,
     detail: { declaredCashCents, expectedCashCents: summary.expectedCashCents, varianceCents: summary.varianceCents, ...(own ? {} : { cashierId: shift.cashierId }) },
   });
   return summary;
@@ -263,8 +273,8 @@ export async function closeShift(
 
 /**
  * Recent shifts, newest first, for finance to review. With `leftOpen`, every
- * shift still open whose cashier's access has ended, oldest first: drawers
- * for finance to count and close (gap 56).
+ * shift still open whose cashier's access has ended or who no longer takes
+ * money, oldest first: drawers for finance to count and close (gap 56).
  */
 export async function listShifts(tx: AppDb, leftOpen = false): Promise<ShiftRow[]> {
   if (leftOpen) {
@@ -272,7 +282,7 @@ export async function listShifts(tx: AppDb, leftOpen = false): Promise<ShiftRow[
       .select(getTableColumns(cashierShifts))
       .from(cashierShifts)
       .innerJoin(memberships, eq(memberships.id, cashierShifts.cashierId))
-      .where(and(isNull(cashierShifts.closedAt), eq(memberships.isActive, false)))
+      .where(and(isNull(cashierShifts.closedAt), cashierHasLeft))
       .orderBy(asc(cashierShifts.openedAt), asc(cashierShifts.id));
   }
   return tx.select().from(cashierShifts).orderBy(desc(cashierShifts.openedAt), desc(cashierShifts.id)).limit(50);
