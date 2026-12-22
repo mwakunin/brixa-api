@@ -99,6 +99,7 @@ export const listShifts = createRoute({
   request: { headers: facilityHeaders, query: ListQuerySchema },
   responses: {
     [HttpStatusCodes.OK]: jsonContent(z.object({ shifts: z.array(ShiftSchema) }), "Shifts"),
+    [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(ListQuerySchema), "Unknown filter"),
     ...tenantResponses,
   },
 });
