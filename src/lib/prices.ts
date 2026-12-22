@@ -161,12 +161,31 @@ export interface ListedBillableItem {
   /** What bills print instead of the name; null prints the name. */
   printedName: string | null;
   cashPriceCents: number | null;
+  /** The next cash price approved from a later day, and that day; null when none waits (gap 58). */
+  nextCashPriceCents: number | null;
+  nextCashPriceFrom: string | null;
 }
 
-/** The catalogue, each item with its cash price today (null when it has none). */
+/** The catalogue, each item with its cash price today (null when it has none) and the next one approved, if any. */
 export async function listBillableItems(tx: AppDb, today = businessDate()): Promise<ListedBillableItem[]> {
   const listId = await cashPriceList(tx);
-  return tx
+  // Prices from a later day, nearest first. One replaced before it took
+  // effect ends on its own first day, and never applies.
+  const later = await tx
+    .select({ billableItemId: priceListItems.billableItemId, unitPriceCents: priceListItems.unitPriceCents, validFrom: priceListItems.validFrom })
+    .from(priceListItems)
+    .where(and(
+      eq(priceListItems.priceListId, listId),
+      gt(priceListItems.validFrom, today),
+      or(isNull(priceListItems.validTo), gt(priceListItems.validTo, priceListItems.validFrom)),
+    ))
+    .orderBy(asc(priceListItems.validFrom));
+  const next = new Map<string, { unitPriceCents: number; validFrom: string }>();
+  for (const price of later) {
+    if (!next.has(price.billableItemId))
+      next.set(price.billableItemId, price);
+  }
+  const items = await tx
     .select({
       id: billableItems.id,
       code: billableItems.code,
@@ -184,6 +203,11 @@ export async function listBillableItems(tx: AppDb, today = businessDate()): Prom
       or(isNull(priceListItems.validTo), gt(priceListItems.validTo, today)),
     ))
     .orderBy(asc(billableItems.code));
+  return items.map(item => ({
+    ...item,
+    nextCashPriceCents: next.get(item.id)?.unitPriceCents ?? null,
+    nextCashPriceFrom: next.get(item.id)?.validFrom ?? null,
+  }));
 }
 
 // ---------------------------------------------------------------------------

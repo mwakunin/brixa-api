@@ -258,7 +258,8 @@ export const endAccess = createRoute({
     + "they recorded stays, under their name. Invited again, they come back "
     + "with what the invitation offers, and no private records. Not one's own "
     + "(`your_own_access`). A cashier's open shift stays open, and the answer "
-    + "says so.",
+    + "says so: finance or the facility admin counts it and closes it "
+    + "(`GET /cashier-shifts?leftOpen=true`).",
   middleware: [adminOnly] as const,
   request: {
     headers: facilityHeaders,

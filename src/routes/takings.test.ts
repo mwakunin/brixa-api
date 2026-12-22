@@ -251,7 +251,7 @@ describe("the takings", () => {
     const shift = async (as: StaffMember, openedAt: Date, closedAt?: Date) => {
       const id = await tx(t => openShift(t, h.facility.id, 200_000, as.actor, openedAt));
       if (closedAt)
-        await db.update(cashierShifts).set({ closedAt, declaredCashCents: 195_000 }).where(eq(cashierShifts.id, id));
+        await db.update(cashierShifts).set({ closedAt, declaredCashCents: 195_000, closedBy: as.actor.membershipId }).where(eq(cashierShifts.id, id));
       return id;
     };
     const before = await shift(h.cashier, at(-2, 8), at(-2, 17));

@@ -35,6 +35,13 @@ export const ShiftSchema = z.object({
   openingFloatCents: z.number().int(),
   closedAt: z.string().nullable(),
   declaredCashCents: z.number().int().nullable(),
+  /**
+   * Who counted the drawer and closed it, a membership, and their name: the
+   * cashier, or finance or the facility admin once the cashier's access had
+   * ended. Null while open.
+   */
+  closedBy: z.uuid().nullable(),
+  closedByName: z.string().nullable(),
   cashCents: z.number().int(),
   cardCents: z.number().int(),
   paymentCount: z.number().int(),
@@ -76,14 +83,20 @@ export const currentShift = createRoute({
   },
 });
 
+const ListQuerySchema = z.object({
+  /** Only the shifts still open whose cashier's access has ended, oldest first, all of them. */
+  leftOpen: z.enum(["true"]).optional(),
+});
+
 export const listShifts = createRoute({
   tags,
   method: "get",
   path: "/cashier-shifts",
   summary: "Recent shifts, newest first",
-  description: "At most 50, for finance to review.",
+  description: "At most 50, for finance to review. With `leftOpen=true`, every shift still open whose "
+    + "cashier's access has ended: a drawer for finance or the facility admin to count and close.",
   middleware: [reviewersOnly] as const,
-  request: { headers: facilityHeaders },
+  request: { headers: facilityHeaders, query: ListQuerySchema },
   responses: {
     [HttpStatusCodes.OK]: jsonContent(z.object({ shifts: z.array(ShiftSchema) }), "Shifts"),
     ...tenantResponses,
@@ -111,8 +124,12 @@ export const closeShift = createRoute({
   tags,
   method: "post",
   path: "/cashier-shifts/{id}/close",
-  summary: "Close my shift",
-  description: "With the cash counted in the drawer. Answers with what was expected and the variance.",
+  summary: "Close a shift",
+  description: "With the cash counted in the drawer. Answers with what was expected and the variance. "
+    + "A cashier closes their own (`not_your_shift`). Once its cashier's access has ended, the finance "
+    + "manager or the facility admin counts the drawer and closes it, and is recorded as closing it; "
+    + "while the cashier still works here, it is theirs (`cashier_still_here`). Refunds the cashier "
+    + "started paying out are finished or released first (`payout_held`, `cashier_payout_held`).",
   middleware: [cashiersOnly] as const,
   request: { headers: facilityHeaders, params: IdParamsSchema, body: jsonContentRequired(CloseBodySchema, "The cash counted") },
   responses: {

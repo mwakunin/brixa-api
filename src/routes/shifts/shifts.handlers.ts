@@ -26,6 +26,8 @@ export function shiftJson(shift: ShiftSummary): z.infer<typeof ShiftSchema> {
     openingFloatCents: shift.openingFloatCents,
     closedAt: shift.closedAt?.toISOString() ?? null,
     declaredCashCents: shift.declaredCashCents,
+    closedBy: shift.closedBy,
+    closedByName: shift.closedByName,
     cashCents: shift.cashCents,
     cardCents: shift.cardCents,
     paymentCount: shift.paymentCount,
@@ -46,6 +48,8 @@ function refusal(c: Context<TenantBindings>, err: unknown) {
 }
 
 const REVIEWER_ROLES = new Set(["finance_manager", "facility_admin", "auditor"]);
+/** Who counts and closes the drawer of a cashier whose access has ended (gap 56). */
+const LEFT_CLOSERS = new Set(["finance_manager", "facility_admin"]);
 
 export const openShift: TenantRouteHandler<OpenShiftRoute> = async (c) => {
   const { openingFloatCents } = c.req.valid("json");
@@ -64,7 +68,8 @@ export const currentShift: TenantRouteHandler<CurrentShiftRoute> = async (c) => 
 };
 
 export const listShifts: TenantRouteHandler<ListShiftsRoute> = async (c) => {
-  const rows = await payments.listShifts(c.var.db);
+  const { leftOpen } = c.req.valid("query");
+  const rows = await payments.listShifts(c.var.db, leftOpen === "true");
   const shifts = [];
   for (const row of rows)
     shifts.push(shiftJson(await payments.shiftSummary(c.var.db, row.id)));
@@ -89,7 +94,8 @@ export const closeShift: TenantRouteHandler<CloseShiftRoute> = async (c) => {
   const { id } = c.req.valid("param");
   const { declaredCashCents } = c.req.valid("json");
   try {
-    return c.json(shiftJson(await payments.closeShift(c.var.db, c.var.facility.id, id, declaredCashCents, actorOf(c))), HttpStatusCodes.OK);
+    const mayCloseLeft = c.var.membership.roles.some(r => LEFT_CLOSERS.has(r));
+    return c.json(shiftJson(await payments.closeShift(c.var.db, c.var.facility.id, id, declaredCashCents, actorOf(c), mayCloseLeft)), HttpStatusCodes.OK);
   }
   catch (err) {
     return refusal(c, err) as never;

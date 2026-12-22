@@ -3791,19 +3791,26 @@ export const cashierShifts = pgTable("cashier_shifts", {
   openingFloatCents: integer().default(0).notNull(),
   closedAt: timestamp({ withTimezone: true }),
   declaredCashCents: integer(),
+  /**
+   * Who counted the drawer and closed it: the cashier, or finance or the
+   * facility admin once the cashier's access has ended (gap 56).
+   */
+  closedBy: uuid(),
 }, t => [
   unique("cashier_shifts_facility_id_id_key").on(t.facilityId, t.id),
   // A payment's shift names its cashier too, so it is always the receiver's own.
   unique("cashier_shifts_facility_id_id_cashier_id_key").on(t.facilityId, t.id, t.cashierId),
   foreignKey({ name: "cashier_shifts_cashier_fk", columns: [t.facilityId, t.cashierId], foreignColumns: [memberships.facilityId, memberships.id] }),
+  foreignKey({ name: "cashier_shifts_closed_by_fk", columns: [t.facilityId, t.closedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
   uniqueIndex("cashier_shifts_one_open").on(t.facilityId, t.cashierId).where(sql`${t.closedAt} IS NULL`),
   // The takings: the shifts open on a day (lib/takings.ts).
   index("cashier_shifts_opened_index").on(t.facilityId, t.openedAt),
   check("cashier_shifts_float_whole_shillings", sql`${t.openingFloatCents} >= 0 AND ${t.openingFloatCents} % 100 = 0`),
   check(
     "cashier_shifts_closing",
-    sql`(${t.closedAt} IS NULL AND ${t.declaredCashCents} IS NULL)
-      OR (${t.closedAt} IS NOT NULL AND ${t.declaredCashCents} IS NOT NULL AND ${t.declaredCashCents} >= 0 AND ${t.declaredCashCents} % 100 = 0)`,
+    sql`(${t.closedAt} IS NULL AND ${t.declaredCashCents} IS NULL AND ${t.closedBy} IS NULL)
+      OR (${t.closedAt} IS NOT NULL AND ${t.declaredCashCents} IS NOT NULL AND ${t.declaredCashCents} >= 0 AND ${t.declaredCashCents} % 100 = 0
+        AND ${t.closedBy} IS NOT NULL)`,
   ),
 ]);
 

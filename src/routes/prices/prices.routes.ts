@@ -32,6 +32,12 @@ const ItemSchema = z.object({
   printedName: z.string().nullable(),
   /** Today's cash price in cents, or null if the item has none. */
   cashPriceCents: z.number().int().nullable(),
+  /**
+   * The next cash price approved from a later day, in cents, and that day
+   * (`YYYY-MM-DD`); both null when none waits.
+   */
+  nextCashPriceCents: z.number().int().nullable(),
+  nextCashPriceFrom: z.string().nullable(),
 });
 
 const PrintedNameSchema = z.string().trim().min(2).max(120).regex(ONE_LINE, "One line");
@@ -88,7 +94,7 @@ export const listItems = createRoute({
   tags,
   method: "get",
   path: "/billable-items",
-  summary: "The item catalogue, with today's cash prices",
+  summary: "The item catalogue, with today's cash prices and the next ones approved",
   request: { headers: facilityHeaders },
   responses: {
     [HttpStatusCodes.OK]: jsonContent(z.object({ items: z.array(ItemSchema) }), "Items"),

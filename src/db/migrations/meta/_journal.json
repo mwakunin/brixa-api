@@ -1100,6 +1100,13 @@
       "when": 1797782456488,
       "tag": "0156_refund_payout_started",
       "breakpoints": true
+    },
+    {
+      "idx": 157,
+      "version": "7",
+      "when": 1797956454250,
+      "tag": "0157_shift_closed_by",
+      "breakpoints": true
     }
   ]
 }
