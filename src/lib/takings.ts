@@ -2,7 +2,7 @@ import { and, asc, eq, gt, gte, isNull, lt, or, sql } from "drizzle-orm";
 
 import type { AppDb } from "@/db";
 
-import { allocations, billableItems, cashierShifts, chargeAssignments, charges, invoiceAdjustments, invoiceLines, mpesaTransactions, payments, refunds } from "@/db/schema";
+import { allocations, billableItems, cashierShifts, chargeAssignments, charges, invoiceAdjustments, invoiceLines, mpesaSettings, mpesaTransactions, payments, refunds } from "@/db/schema";
 
 import type { AdjustmentKind } from "./adjustments";
 import type { PatientActor } from "./patients";
@@ -26,7 +26,8 @@ import { shiftSummary } from "./payments";
  * shillings. Each service's share is rounded, not each line's, so it is within
  * a shilling of its exact share; what a payment has on no bill is a row of its
  * own. And the paybill's own count of the days'
- * M-Pesa, placed or not, is there to tick against the M-Pesa statement.
+ * M-Pesa, placed or not, is there to tick against the M-Pesa statement, with
+ * what is not on that statement, or may not be, kept apart to check.
  *
  * Worked out when read, from what each desk recorded, never stored (rule 4),
  * with the same "live" as everywhere else: a payment reversed as recorded in
@@ -100,8 +101,13 @@ export interface Takings {
   letGo: ({ kind: AdjustmentKind } & Tally)[];
   /** Every shift open at any moment of the range, oldest first, each whole. */
   shifts: ShiftSummary[];
-  /** The paybill's transactions in the range, by Safaricom's time: placed on a patient, waiting to be, or set aside. */
-  mpesa: { received: Tally; placed: Tally; waiting: Tally; setAside: Tally };
+  /**
+   * The paybill's transactions in the range, by Safaricom's time: placed on a patient, waiting to be,
+   * waiting for a person to check it first, or set aside. `toCheck` is waiting money this paybill's
+   * statement may not show: it came to a replaced callback address, which anyone holding it could
+   * have sent, or it was paid to another paybill. Once placed or set aside, it counts as such.
+   */
+  mpesa: { received: Tally; placed: Tally; waiting: Tally; toCheck: Tally; setAside: Tally };
 }
 
 function tally(rows: { amountCents: number }[]): Tally {
@@ -193,19 +199,24 @@ export async function takings(tx: AppDb, facilityId: string, from: string, to: s
   for (const { id } of open)
     shifts.push(await shiftSummary(tx, id));
 
+  // Another paybill than the facility's today: the old one, while a change settles.
+  const [settings] = await tx.select({ shortcode: mpesaSettings.shortcode }).from(mpesaSettings).limit(1);
+  const elsewhere = settings ? sql`${mpesaTransactions.shortcode} <> ${settings.shortcode}` : sql`false`;
   const paybill = await tx
     .select({
       status: mpesaTransactions.status,
+      toCheck: sql<boolean>`${mpesaTransactions.cameOnReplacedToken} or ${elsewhere}`.as("to_check"),
       count: sql<number>`count(*)`.mapWith(Number),
       amountCents: sql<number>`coalesce(sum(${mpesaTransactions.amountCents}), 0)`.mapWith(Number),
     })
     .from(mpesaTransactions)
     .where(and(gte(mpesaTransactions.transactedAt, start), lt(mpesaTransactions.transactedAt, end)))
-    .groupBy(mpesaTransactions.status);
-  const ofStatus = (status: "allocated" | "unmatched" | "rejected"): Tally => {
-    const row = paybill.find(r => r.status === status);
-    return { count: row?.count ?? 0, amountCents: row?.amountCents ?? 0 };
-  };
+    .groupBy(mpesaTransactions.status, sql`to_check`);
+  const tallyOf = (rows: typeof paybill): Tally => ({
+    count: rows.reduce((sum, r) => sum + r.count, 0),
+    amountCents: rows.reduce((sum, r) => sum + r.amountCents, 0),
+  });
+  const waiting = paybill.filter(r => r.status === "unmatched");
 
   const taken = tally(standing);
   const givenBack = tally(paidOut);
@@ -234,10 +245,11 @@ export async function takings(tx: AppDb, facilityId: string, from: string, to: s
     letGo: LET_GO_KINDS.map(kind => ({ kind, ...tally(approved.filter(a => a.kind === kind)) })),
     shifts,
     mpesa: {
-      received: { count: paybill.reduce((sum, r) => sum + r.count, 0), amountCents: paybill.reduce((sum, r) => sum + r.amountCents, 0) },
-      placed: ofStatus("allocated"),
-      waiting: ofStatus("unmatched"),
-      setAside: ofStatus("rejected"),
+      received: tallyOf(paybill),
+      placed: tallyOf(paybill.filter(r => r.status === "allocated")),
+      waiting: tallyOf(waiting.filter(r => !r.toCheck)),
+      toCheck: tallyOf(waiting.filter(r => r.toCheck)),
+      setAside: tallyOf(paybill.filter(r => r.status === "rejected")),
     },
   };
 }

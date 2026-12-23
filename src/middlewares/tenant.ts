@@ -90,6 +90,22 @@ function refusal(c: Context, access: Awaited<ReturnType<typeof loadAccess>>) {
 }
 
 /**
+ * A report adds up many tables in many statements. Under the default READ
+ * COMMITTED each statement sees what had committed when it began, so a
+ * payment taken midway could count in one table and not the next, and the
+ * totals that must agree would not. REPEATABLE READ gives every statement of
+ * the request the database as it stood at its first. A report only reads,
+ * and its one write, the audit entry, is an insert, which never meets the
+ * serialization failure an update to a row changed meanwhile can.
+ */
+const ONE_SNAPSHOT = { isolationLevel: "repeatable read" } as const;
+
+/** The reports' reads, each answered from one snapshot. */
+function readsOneSnapshot(c: Pick<Context, "req">): boolean {
+  return c.req.method === "GET" && c.req.path.startsWith("/reports/");
+}
+
+/**
  * Opens the tenant transaction for the facility the request names.
  *
  * `set_config(..., true)` scopes the setting to the transaction, so it is
@@ -162,7 +178,7 @@ export const withFacility = createMiddleware<TenantBindings>(async (c, next) => 
       await keepAnswer(tx, claim, c.res);
 
     return null;
-  }).catch((err) => {
+  }, readsOneSnapshot(c) ? ONE_SNAPSHOT : undefined).catch((err) => {
     // The rollback did its job; the response the handler built still stands.
     if (err instanceof RollbackOnErrorStatus)
       return null;

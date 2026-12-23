@@ -52,6 +52,24 @@ probe.post("/probe/write", async (c) => {
 
 probe.get("/probe/cashiers", requireMembershipRole("cashier"), c => c.json({ ok: true }, 200));
 
+/** Counts the facility's audit entries, has another connection commit one, and counts again. */
+async function countAroundAnotherWrite(c: Context<TenantBindings>) {
+  const count = async () => (await c.var.db.select({ id: auditLog.id }).from(auditLog)).length;
+  const before = await count();
+  await recordAudit(db as unknown as Parameters<typeof recordAudit>[0], {
+    facilityId: c.var.facility.id,
+    actorId: c.var.user!.id,
+    action: "membership.granted",
+    entityType: "membership",
+    entityId: c.var.membership.id,
+    summary: "Committed meanwhile",
+  });
+  return c.json({ before, after: await count() }, 200);
+}
+
+probe.get("/probe/count-around-a-write", countAroundAnotherWrite);
+probe.get("/reports/count-around-a-write", countAroundAnotherWrite);
+
 const probeApp = createTestApp(probe as unknown as AppOpenAPI);
 
 /**
@@ -234,6 +252,26 @@ describe("withFacility", () => {
       expect((await res.json()).message).toBe("Refused after writing");
       const rows = await db.select().from(auditLog).where(eq(auditLog.facilityId, alpha.id));
       expect(rows).toEqual([]);
+    });
+
+    it("lets a statement see what another connection committed after the first", async () => {
+      const alpha = await makeFacility();
+      const person = await signedInUserAt(alpha.id, ["facility_admin"]);
+
+      const res = await probeApp.request("/probe/count-around-a-write", { headers: facilityHeaders(alpha.id, person) });
+
+      expect(await res.json()).toEqual({ before: 0, after: 1 });
+    });
+
+    it("answers a report's read from one snapshot, so a write committed midway counts nowhere", async () => {
+      const alpha = await makeFacility();
+      const person = await signedInUserAt(alpha.id, ["facility_admin"]);
+
+      const res = await probeApp.request("/reports/count-around-a-write", { headers: facilityHeaders(alpha.id, person) });
+
+      expect(await res.json()).toEqual({ before: 0, after: 0 });
+      const rows = await db.select().from(auditLog).where(eq(auditLog.facilityId, alpha.id));
+      expect(rows).toHaveLength(1);
     });
   });
 });

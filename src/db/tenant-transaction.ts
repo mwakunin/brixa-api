@@ -1,3 +1,5 @@
+import type { PgTransactionConfig } from "drizzle-orm/pg-core";
+
 import { sql } from "drizzle-orm";
 
 import { nudgingAfterCommit } from "@/lib/outbox-nudge";
@@ -19,10 +21,14 @@ import { appDb } from ".";
  * pooled connection. The value is a bind parameter, never interpolated.
  *
  * Outbox jobs queued inside are nudged to the worker once it commits.
+ *
+ * `config` is set as the transaction begins, the only moment Postgres takes
+ * an isolation level: REPEATABLE READ, for one, makes every statement see the
+ * database as it stood at the first.
  */
-export function runAsFacility<T>(facilityId: string, fn: (tx: AppDb) => Promise<T>): Promise<T> {
+export function runAsFacility<T>(facilityId: string, fn: (tx: AppDb) => Promise<T>, config?: PgTransactionConfig): Promise<T> {
   return nudgingAfterCommit(() => appDb.transaction(async (tx) => {
     await tx.execute(sql`SELECT set_config('app.facility_id', ${facilityId}, true)`);
     return fn(tx);
-  }));
+  }, config));
 }
