@@ -105,6 +105,25 @@ describe("the catalogue and its prices", () => {
     expect(await priceOn(day(5))).toBe(70_000);
   });
 
+  it("lists each item's next price approved beside today's, and its day (gap 58)", async () => {
+    const listed = async () => {
+      const { items } = await (await call("GET", "/billable-items", facility.id, admin)).json();
+      return items.find((i: { id: string }) => i.id === itemId);
+    };
+    await approved(50_000);
+    expect(await listed()).toMatchObject({ cashPriceCents: 50_000, nextCashPriceCents: null, nextCashPriceFrom: null });
+
+    await approved(70_000, day(5));
+    await approved(90_000, day(9));
+    expect(await listed()).toMatchObject({ cashPriceCents: 50_000, nextCashPriceCents: 70_000, nextCashPriceFrom: day(5) });
+    // A nearer change replaces the later ones, which never apply.
+    await approved(60_000, day(2));
+    expect(await listed()).toMatchObject({ cashPriceCents: 50_000, nextCashPriceCents: 60_000, nextCashPriceFrom: day(2) });
+    // Asked, not approved: not listed.
+    await request([{ billableItemId: itemId, unitPriceCents: 1 }], day(1));
+    expect(await listed()).toMatchObject({ nextCashPriceCents: 60_000, nextCashPriceFrom: day(2) });
+  });
+
   it("lets a nearer change replace a later one before it ever applies", async () => {
     await approved(50_000);
     await approved(70_000, day(5));

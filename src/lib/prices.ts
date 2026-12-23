@@ -161,11 +161,31 @@ export interface ListedBillableItem {
   /** What bills print instead of the name; null prints the name. */
   printedName: string | null;
   cashPriceCents: number | null;
+  /** The next cash price approved from a later day, and that day; null when none waits (gap 58). */
+  nextCashPriceCents: number | null;
+  nextCashPriceFrom: string | null;
 }
 
-/** The catalogue, each item with its cash price today (null when it has none). */
+/** The catalogue, each item with its cash price today (null when it has none) and the next one approved, if any. */
 export async function listBillableItems(tx: AppDb, today = businessDate()): Promise<ListedBillableItem[]> {
   const listId = await cashPriceList(tx);
+  // The next price from a later day, in the same statement as today's, so
+  // an approval committing meanwhile never pairs one with the other. One
+  // replaced before it took effect ends on its own first day, and never applies.
+  const next = tx
+    .selectDistinctOn([priceListItems.billableItemId], {
+      billableItemId: priceListItems.billableItemId,
+      unitPriceCents: priceListItems.unitPriceCents,
+      validFrom: priceListItems.validFrom,
+    })
+    .from(priceListItems)
+    .where(and(
+      eq(priceListItems.priceListId, listId),
+      gt(priceListItems.validFrom, today),
+      or(isNull(priceListItems.validTo), gt(priceListItems.validTo, priceListItems.validFrom)),
+    ))
+    .orderBy(priceListItems.billableItemId, asc(priceListItems.validFrom))
+    .as("next");
   return tx
     .select({
       id: billableItems.id,
@@ -175,6 +195,8 @@ export async function listBillableItems(tx: AppDb, today = businessDate()): Prom
       isActive: billableItems.isActive,
       printedName: billableItems.printedName,
       cashPriceCents: priceListItems.unitPriceCents,
+      nextCashPriceCents: next.unitPriceCents,
+      nextCashPriceFrom: next.validFrom,
     })
     .from(billableItems)
     .leftJoin(priceListItems, and(
@@ -183,6 +205,7 @@ export async function listBillableItems(tx: AppDb, today = businessDate()): Prom
       lte(priceListItems.validFrom, today),
       or(isNull(priceListItems.validTo), gt(priceListItems.validTo, today)),
     ))
+    .leftJoin(next, eq(next.billableItemId, billableItems.id))
     .orderBy(asc(billableItems.code));
 }
 

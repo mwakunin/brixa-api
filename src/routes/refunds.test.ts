@@ -366,6 +366,19 @@ describe("a payout by M-Pesa or bank", () => {
     await payOut(refundId, { method: "bank", reference: "FT26110612345" });
     expect((await close()).status).toBe(200);
   });
+
+  it("keeps a departed cashier's shift open until finance releases their payout", async () => {
+    const credit = await deposit();
+    const refundId = await approved(credit.id);
+    const open = await shift();
+    await start(refundId);
+    await call("POST", `/staff/members/${h.cashier.actor.membershipId}/end-access`, h.facility.id, h.admin);
+    const close = () => call("POST", `/cashier-shifts/${open.id}/close`, h.facility.id, h.finance, { declaredCashCents: 560_000 });
+
+    expect(await refusal(await close())).toEqual([409, "cashier_payout_held"]);
+    await release(refundId, h.finance, { reason: "Cashier has left" });
+    expect((await close()).status).toBe(200);
+  });
 });
 
 describe("in the database", () => {

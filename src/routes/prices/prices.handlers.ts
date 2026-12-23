@@ -84,7 +84,7 @@ export const createItem: TenantRouteHandler<CreateItemRoute> = async (c) => {
   if (result instanceof Response)
     return result as never;
   const { id, code, name, category, isActive, printedName } = result;
-  return c.json({ id, code, name, category, isActive, printedName, cashPriceCents: null }, HttpStatusCodes.CREATED);
+  return c.json({ id, code, name, category, isActive, printedName, cashPriceCents: null, nextCashPriceCents: null, nextCashPriceFrom: null }, HttpStatusCodes.CREATED);
 };
 
 export const setPrintedName: TenantRouteHandler<SetPrintedNameRoute> = async (c) => {

@@ -3,6 +3,7 @@ import * as HttpStatusCodes from "stoker/http-status-codes";
 import { jsonContent, jsonContentRequired } from "stoker/openapi/helpers";
 import { createErrorSchema } from "stoker/openapi/schemas";
 
+import { CASHIER_ROLES } from "@/lib/payments";
 import { requireMembershipRole } from "@/middlewares/auth";
 import { facilityHeaders, tenantResponses } from "@/routes/facility/facility.routes";
 
@@ -14,7 +15,7 @@ import { facilityHeaders, tenantResponses } from "@/routes/facility/facility.rou
 const tags = ["Cashier shifts"];
 
 /** Who takes money at the counter. */
-export const CASHIERS = ["cashier", "finance_manager", "facility_admin"] as const;
+export const CASHIERS = CASHIER_ROLES;
 /** Who reviews shifts. */
 const REVIEWERS = ["finance_manager", "facility_admin", "auditor"] as const;
 
@@ -35,6 +36,13 @@ export const ShiftSchema = z.object({
   openingFloatCents: z.number().int(),
   closedAt: z.string().nullable(),
   declaredCashCents: z.number().int().nullable(),
+  /**
+   * Who counted the drawer and closed it, a membership, and their name: the
+   * cashier, or finance or the facility admin once the cashier's access had
+   * ended. Null while open.
+   */
+  closedBy: z.uuid().nullable(),
+  closedByName: z.string().nullable(),
   cashCents: z.number().int(),
   cardCents: z.number().int(),
   paymentCount: z.number().int(),
@@ -76,16 +84,24 @@ export const currentShift = createRoute({
   },
 });
 
+const ListQuerySchema = z.object({
+  /** Only the shifts still open whose cashier's access has ended, or who no longer takes money, oldest first, all of them. */
+  leftOpen: z.enum(["true"]).optional(),
+});
+
 export const listShifts = createRoute({
   tags,
   method: "get",
   path: "/cashier-shifts",
   summary: "Recent shifts, newest first",
-  description: "At most 50, for finance to review.",
+  description: "At most 50, for finance to review. With `leftOpen=true`, every shift still open whose "
+    + "cashier's access has ended, or who no longer holds a role that takes money: a drawer for "
+    + "finance or the facility admin to count and close.",
   middleware: [reviewersOnly] as const,
-  request: { headers: facilityHeaders },
+  request: { headers: facilityHeaders, query: ListQuerySchema },
   responses: {
     [HttpStatusCodes.OK]: jsonContent(z.object({ shifts: z.array(ShiftSchema) }), "Shifts"),
+    [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(ListQuerySchema), "Unknown filter"),
     ...tenantResponses,
   },
 });
@@ -111,8 +127,13 @@ export const closeShift = createRoute({
   tags,
   method: "post",
   path: "/cashier-shifts/{id}/close",
-  summary: "Close my shift",
-  description: "With the cash counted in the drawer. Answers with what was expected and the variance.",
+  summary: "Close a shift",
+  description: "With the cash counted in the drawer. Answers with what was expected and the variance. "
+    + "A cashier closes their own (`not_your_shift`). Once its cashier's access has ended, or they no "
+    + "longer hold a role that takes money, the finance manager or the facility admin counts the drawer "
+    + "and closes it, and is recorded as closing it; until then it is theirs (`cashier_still_here`). "
+    + "Refunds the cashier "
+    + "started paying out are finished or released first (`payout_held`, `cashier_payout_held`).",
   middleware: [cashiersOnly] as const,
   request: { headers: facilityHeaders, params: IdParamsSchema, body: jsonContentRequired(CloseBodySchema, "The cash counted") },
   responses: {

@@ -1,6 +1,6 @@
 import type { SQL } from "drizzle-orm";
 
-import { and, asc, desc, eq, exists, gte, isNull, lt, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, exists, getTableColumns, gte, isNull, lt, or, sql } from "drizzle-orm";
 
 import type { AppDb } from "@/db";
 
@@ -34,6 +34,15 @@ import { nameWordMatches } from "./patients";
  * finalised. Cash and card are taken inside the cashier's open shift.
  */
 
+/** Who takes money at the counter, and so closes their own shift. */
+export const CASHIER_ROLES = ["cashier", "finance_manager", "facility_admin"] as const;
+
+/**
+ * A shift's cashier who can no longer close it: their access here has ended,
+ * or they no longer hold a role that takes money (gap 56).
+ */
+const cashierHasLeft = sql<boolean>`(NOT ${memberships.isActive} OR NOT (${memberships.roles} && ARRAY[${sql.join(CASHIER_ROLES.map(r => sql`${r}`), sql`, `)}]::text[]))`;
+
 type PaymentRow = typeof payments.$inferSelect;
 type ShiftRow = typeof cashierShifts.$inferSelect;
 export type PaymentMethod = PaymentRow["method"];
@@ -45,7 +54,9 @@ export class PaymentError extends Error {
     | "shift_not_found"
     | "shift_closed"
     | "not_your_shift"
+    | "cashier_still_here"
     | "payout_held"
+    | "cashier_payout_held"
     | "patient_not_found"
     | "encounter_not_found"
     | "encounter_cancelled"
@@ -69,6 +80,8 @@ export class PaymentError extends Error {
       shift_closed: "This shift is already closed",
       payout_held: "Finish or release the refund payouts you started before closing your shift",
       not_your_shift: "Only the cashier whose shift it is can close it",
+      cashier_still_here: "Only the cashier closes their own shift while they still take money here",
+      cashier_payout_held: "Release the refund payouts this cashier started before closing their shift",
       patient_not_found: "No such patient",
       encounter_not_found: "No such visit or admission",
       encounter_cancelled: "That visit was cancelled",
@@ -123,6 +136,8 @@ export async function openShift(tx: AppDb, facilityId: string, openingFloatCents
 export interface ShiftSummary extends ShiftRow {
   /** The cashier's name (gap 32). */
   cashierName: string | null;
+  /** The name of whoever closed it: its cashier, or finance once the cashier's access ended (gap 56). */
+  closedByName: string | null;
   cashCents: number;
   cardCents: number;
   paymentCount: number;
@@ -175,6 +190,7 @@ export async function shiftSummary(tx: AppDb, shiftId: string): Promise<ShiftSum
   return {
     ...shift,
     cashierName: found.cashierName,
+    closedByName: shift.closedBy === null ? null : nameIn(await memberNames(tx, [shift.closedBy]), shift.closedBy),
     cashCents: of("cash").cents,
     cardCents: of("card").cents,
     paymentCount: of("cash").count + of("card").count,
@@ -195,42 +211,80 @@ export async function currentShift(tx: AppDb, membershipId: string): Promise<Shi
   return shift ?? null;
 }
 
-/** Closes the cashier's own shift with the cash they counted. */
-export async function closeShift(tx: AppDb, facilityId: string, shiftId: string, declaredCashCents: number, actor: PatientActor): Promise<ShiftSummary> {
+/**
+ * Closes a shift with the cash counted. Its cashier closes their own; once
+ * their access has ended, or they no longer take money, finance or the
+ * facility admin counts the drawer and closes it for them (`mayCloseLeft`,
+ * gap 56), and is recorded as closing it.
+ */
+export async function closeShift(
+  tx: AppDb,
+  facilityId: string,
+  shiftId: string,
+  declaredCashCents: number,
+  actor: PatientActor,
+  mayCloseLeft = false,
+): Promise<ShiftSummary> {
   const [shift] = await tx.select().from(cashierShifts).where(eq(cashierShifts.id, shiftId)).for("update").limit(1);
   if (!shift)
     throw new PaymentError("shift_not_found");
-  if (shift.cashierId !== actor.membershipId)
-    throw new PaymentError("not_your_shift");
+  const own = shift.cashierId === actor.membershipId;
+  if (!own) {
+    if (!mayCloseLeft)
+      throw new PaymentError("not_your_shift");
+    // Held, so a cashier invited back at this moment finds their shift closed or theirs to close.
+    const [cashier] = await tx
+      .select({ left: cashierHasLeft })
+      .from(memberships)
+      .where(eq(memberships.id, shift.cashierId))
+      .for("share")
+      .limit(1);
+    if (!cashier.left)
+      throw new PaymentError("cashier_still_here");
+  }
   if (shift.closedAt)
     throw new PaymentError("shift_closed");
   // A payout started by M-Pesa or bank is finished or released first, so it
-  // is not left with someone gone home (decided 2026-12-20).
+  // is not left with someone gone home (decided 2026-12-20). For a cashier
+  // who has left, finance releases it.
   const [held] = await tx.select({ id: refunds.id }).from(refunds).where(and(
-    eq(refunds.payoutStartedBy, actor.membershipId),
+    eq(refunds.payoutStartedBy, shift.cashierId),
     isNull(refunds.paidAt),
     isNull(refunds.reversedAt),
   )).limit(1);
   if (held)
-    throw new PaymentError("payout_held");
+    throw new PaymentError(own ? "payout_held" : "cashier_payout_held");
 
-  await tx.update(cashierShifts).set({ closedAt: new Date(), declaredCashCents }).where(eq(cashierShifts.id, shiftId));
+  await tx.update(cashierShifts).set({ closedAt: new Date(), declaredCashCents, closedBy: actor.membershipId }).where(eq(cashierShifts.id, shiftId));
   const summary = await shiftSummary(tx, shiftId);
 
+  const counted = `${formatKes(declaredCashCents)} counted, ${formatKes(summary.expectedCashCents)} expected`;
   await recordAudit(tx, {
     facilityId,
     actorId: actor.userId,
     action: "shift.closed",
     entityType: "cashier_shift",
     entityId: shiftId,
-    summary: `Closed a shift: ${formatKes(declaredCashCents)} counted, ${formatKes(summary.expectedCashCents)} expected`,
-    detail: { declaredCashCents, expectedCashCents: summary.expectedCashCents, varianceCents: summary.varianceCents },
+    summary: own ? `Closed a shift: ${counted}` : `Closed the shift of ${summary.cashierName ?? "a cashier"}, who no longer takes money here: ${counted}`,
+    detail: { declaredCashCents, expectedCashCents: summary.expectedCashCents, varianceCents: summary.varianceCents, ...(own ? {} : { cashierId: shift.cashierId }) },
   });
   return summary;
 }
 
-/** Recent shifts, newest first, for finance to review. */
-export async function listShifts(tx: AppDb): Promise<ShiftRow[]> {
+/**
+ * Recent shifts, newest first, for finance to review. With `leftOpen`, every
+ * shift still open whose cashier's access has ended or who no longer takes
+ * money, oldest first: drawers for finance to count and close (gap 56).
+ */
+export async function listShifts(tx: AppDb, leftOpen = false): Promise<ShiftRow[]> {
+  if (leftOpen) {
+    return tx
+      .select(getTableColumns(cashierShifts))
+      .from(cashierShifts)
+      .innerJoin(memberships, eq(memberships.id, cashierShifts.cashierId))
+      .where(and(isNull(cashierShifts.closedAt), cashierHasLeft))
+      .orderBy(asc(cashierShifts.openedAt), asc(cashierShifts.id));
+  }
   return tx.select().from(cashierShifts).orderBy(desc(cashierShifts.openedAt), desc(cashierShifts.id)).limit(50);
 }
 

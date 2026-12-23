@@ -14,7 +14,7 @@ import { PG_ERRORS, pgErrorCode } from "@/lib/db-errors";
 import { FIELD_LENGTH } from "@/lib/document-content";
 import { admitPatient, dischargePatient } from "@/lib/encounters";
 import { billsPaidFor, recordPayment } from "@/lib/payments";
-import { backendPid, resetDb, waitForBlockedBackend } from "@/test/helpers";
+import { addMembership, backendPid, resetDb, signedInUser, waitForBlockedBackend } from "@/test/helpers";
 import { at, call, hospital, TODAY } from "@/test/hospital";
 
 /** The Kenyan year now: read when used, since TODAY is re-read for each test. */
@@ -88,9 +88,11 @@ describe("cashier shifts", () => {
 
     const close = (declaredCashCents: number, as: Person = h.cashier) =>
       call("POST", `/cashier-shifts/${shift.id}/close`, h.facility.id, as, { declaredCashCents });
-    expect(await refusal(await close(0, h.finance))).toEqual([409, "not_your_shift"]);
+    // Finance closes it only once the cashier's access has ended (gap 56).
+    expect(await refusal(await close(0, h.finance))).toEqual([409, "cashier_still_here"]);
     const closed = await close(520_000);
     expect(await closed.json()).toMatchObject({
+      closedBy: h.cashier.actor.membershipId,
       cashCents: 30_000,
       cardCents: 20_000,
       paymentCount: 2,
@@ -100,6 +102,57 @@ describe("cashier shifts", () => {
     });
     expect(await refusal(await close(520_000))).toEqual([409, "shift_closed"]);
     expect((await (await call("GET", "/cashier-shifts/current", h.facility.id, h.cashier)).json()).shift).toBeNull();
+  });
+
+  it("left open by a cashier whose access has ended are counted and closed by finance or the admin", async () => {
+    const shift = await (await openShift()).json();
+    const { patientId } = await billed();
+    await pay({ patientId, method: "cash", amountCents: 30_000 });
+    const leftOpen = async (as: Person = h.finance) => (await (await call("GET", "/cashier-shifts?leftOpen=true", h.facility.id, as)).json()).shifts;
+    const close = (as: Person, declaredCashCents = 520_000) =>
+      call("POST", `/cashier-shifts/${shift.id}/close`, h.facility.id, as, { declaredCashCents });
+
+    // Finance's own open shift is not one left open.
+    await openShift(h.finance);
+    expect(await leftOpen()).toEqual([]);
+    expect((await call("POST", `/staff/members/${h.cashier.actor.membershipId}/end-access`, h.facility.id, h.admin)).status).toBe(200);
+    await db.update(user).set({ name: "Amina Otieno" }).where(eq(user.id, h.cashier.id));
+    expect(await leftOpen(h.auditor)).toMatchObject([{ id: shift.id, cashierName: "Amina Otieno", closedAt: null }]);
+
+    // Another cashier may not; the auditor reads, never closes.
+    const otherUser = await signedInUser();
+    const other = { ...otherUser, actor: { userId: otherUser.id, membershipId: (await addMembership(otherUser.id, h.facility.id, ["cashier"])).id } };
+    expect(await refusal(await close(other))).toEqual([409, "not_your_shift"]);
+    expect((await close(h.auditor)).status).toBe(403);
+
+    await db.update(user).set({ name: "Baraka Mwangi" }).where(eq(user.id, h.finance.id));
+    const closed = await close(h.finance);
+    expect(closed.status).toBe(200);
+    expect(await closed.json()).toMatchObject({
+      cashierId: h.cashier.actor.membershipId,
+      closedBy: h.finance.actor.membershipId,
+      closedByName: "Baraka Mwangi",
+      expectedCashCents: 530_000,
+      declaredCashCents: 520_000,
+      varianceCents: -10_000,
+    });
+    expect(await refusal(await close(h.admin))).toEqual([409, "shift_closed"]);
+    expect(await leftOpen()).toEqual([]);
+    const [entry] = await db.select().from(auditLog).where(and(eq(auditLog.action, "shift.closed"), eq(auditLog.entityId, shift.id)));
+    expect(entry).toMatchObject({
+      actorId: h.finance.id,
+      summary: "Closed the shift of Amina Otieno, who no longer takes money here: KES 5,200.00 counted, KES 5,300.00 expected",
+      detail: { cashierId: h.cashier.actor.membershipId, varianceCents: -10_000 },
+    });
+  });
+
+  it("left open by one who no longer takes money are closed by the facility admin too", async () => {
+    const shift = await (await openShift()).json();
+    // Still here, but no longer at the counter: their own close is refused by role.
+    expect((await call("PUT", `/staff/members/${h.cashier.actor.membershipId}/roles`, h.facility.id, h.admin, { roles: ["records_clerk"] })).status).toBe(200);
+    expect((await (await call("GET", "/cashier-shifts?leftOpen=true", h.facility.id, h.finance)).json()).shifts).toMatchObject([{ id: shift.id }]);
+    const closed = await call("POST", `/cashier-shifts/${shift.id}/close`, h.facility.id, h.admin, { declaredCashCents: 500_000 });
+    expect(await closed.json()).toMatchObject({ closedBy: h.admin.actor.membershipId, varianceCents: 0 });
   });
 
   it("are needed for cash and card, not for a bank transfer", async () => {
