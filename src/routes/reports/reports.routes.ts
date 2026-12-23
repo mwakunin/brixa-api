@@ -43,9 +43,11 @@ const TakingsSchema = z.object({
   /**
    * The paybill's own count of the range, by Safaricom's time, to tick against the M-Pesa statement:
    * every transaction, those placed on a patient (the M-Pesa rows of `byMethod`), those waiting to be
-   * placed, and those finance set aside.
+   * placed, those waiting for a person to check them first, and those finance set aside. `toCheck` may
+   * not be on this paybill's statement: it came to a replaced callback address, which anyone holding it
+   * could have sent, or it was paid to another paybill. The four come to `received`.
    */
-  mpesa: z.object({ received: TallySchema, placed: TallySchema, waiting: TallySchema, setAside: TallySchema }),
+  mpesa: z.object({ received: TallySchema, placed: TallySchema, waiting: TallySchema, toCheck: TallySchema, setAside: TallySchema }),
 });
 
 /**
@@ -70,7 +72,7 @@ export const viewTakings = createRoute({
   summary: "The takings for a day, or a range of days",
   description:
     "The money taken by way of paying and by what it paid for, less what was given back; payments since "
-    + "reversed; the paybill's own count; waivers, credit "
+    + "reversed; the paybill's own count, with what to check before it is placed; waivers, credit "
     + "notes and write-offs; and each cashier's shift, its cash expected against its cash counted. "
     + "Each record counts on its Kenyan day: a payment the day it was received (M-Pesa, the day "
     + "Safaricom took it), a refund the day it was paid out, an adjustment the day it was approved. "

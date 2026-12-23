@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { Hospital, Person, StaffMember } from "@/test/hospital";
 
 import db from "@/db";
-import { auditLog, cashierShifts, mpesaTransactions } from "@/db/schema";
+import { auditLog, cashierShifts, mpesaSettings, mpesaTransactions } from "@/db/schema";
 import { runAsFacility } from "@/db/tenant-transaction";
 import { approveAdjustment, approveReversal, requestAdjustment, requestReversal } from "@/lib/adjustments";
 import { addDays } from "@/lib/dates";
@@ -43,7 +43,7 @@ async function billed() {
 
 let receipts = 0;
 /** An M-Pesa transaction Safaricom took at `transactedAt`, waiting to be placed on a patient. */
-async function paybill(source: "c2b" | "stk", amountCents: number, transactedAt: Date) {
+async function paybill(source: "c2b" | "stk", amountCents: number, transactedAt: Date, sent: { shortcode?: string; cameOnReplacedToken?: boolean } = {}) {
   receipts += 1;
   const [transaction] = await db.insert(mpesaTransactions).values({
     facilityId: h.facility.id,
@@ -54,6 +54,7 @@ async function paybill(source: "c2b" | "stk", amountCents: number, transactedAt:
     amountCents,
     transactedAt,
     rawPayload: {},
+    ...sent,
   }).returning();
   return transaction.id;
 }
@@ -240,11 +241,31 @@ describe("the takings", () => {
       received: { count: 3, amountCents: 39_000 },
       placed: { count: 1, amountCents: 30_000 },
       waiting: { count: 1, amountCents: 7_000 },
+      toCheck: zero,
       setAside: { count: 1, amountCents: 2_000 },
     });
     // Only what was placed is money taken.
     expect(found.taken).toEqual({ count: 1, amountCents: 30_000 });
     expect((await takings(`?from=${yesterday()}`)).mpesa).toMatchObject({ received: { count: 1, amountCents: 9_000 }, waiting: { count: 1, amountCents: 9_000 } });
+  });
+
+  it("keep apart, to check, what waits and may not be on the paybill's statement", async () => {
+    await db.insert(mpesaSettings).values({ facilityId: h.facility.id, shortcode: "600100", credentials: "sealed", callbackToken: "t".repeat(43), updatedBy: h.finance.actor.membershipId });
+    const patientId = await h.patient();
+    await paybill("c2b", 7_000, at(0, 1));
+    await paybill("c2b", 3_000, at(0, 2), { cameOnReplacedToken: true });
+    await paybill("c2b", 4_000, at(0, 3), { shortcode: "600200" });
+    // Checked and placed: placed, like any other.
+    const checked = await paybill("c2b", 5_000, at(0, 4), { cameOnReplacedToken: true });
+    await tx(t => assignTransaction(t, h.facility.id, checked, { patientId }, h.finance.actor));
+
+    expect((await takings()).mpesa).toEqual({
+      received: { count: 4, amountCents: 19_000 },
+      placed: { count: 1, amountCents: 5_000 },
+      waiting: { count: 1, amountCents: 7_000 },
+      toCheck: { count: 2, amountCents: 7_000 },
+      setAside: zero,
+    });
   });
 
   it("list every shift open at any moment of the days, each whole, a night shift on both its days", async () => {
