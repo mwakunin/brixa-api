@@ -38,7 +38,10 @@ const TakingsSchema = z.object({
   reversed: TallySchema,
   /** Waivers, credit notes and write-offs approved in the range and standing: not money taken, so in no other figure. */
   letGo: z.array(z.object({ kind: z.enum(LET_GO_KINDS), ...Tally })),
-  /** Every shift open at any moment of the range, oldest first, each whole: one past midnight shows on both days. */
+  /**
+   * Every shift closed in the range, each whole, in the order closed: one past midnight shows on the day
+   * it was closed and counted. Then, when the range has today in it, each shift still open, oldest first.
+   */
   shifts: z.array(ShiftSchema),
   /**
    * The paybill's own count of the range, by Safaricom's time, to tick against the M-Pesa statement:

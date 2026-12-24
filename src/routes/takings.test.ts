@@ -268,23 +268,28 @@ describe("the takings", () => {
     });
   });
 
-  it("list every shift open at any moment of the days, each whole, a night shift on both its days", async () => {
+  it("list each shift on the day it was closed, in the order closed, and one still open only today", async () => {
     const shift = async (as: StaffMember, openedAt: Date, closedAt?: Date) => {
       const id = await tx(t => openShift(t, h.facility.id, 200_000, as.actor, openedAt));
       if (closedAt)
         await db.update(cashierShifts).set({ closedAt, declaredCashCents: 195_000, closedBy: as.actor.membershipId }).where(eq(cashierShifts.id, id));
       return id;
     };
+    // Closed at the very start of a day: on that day.
+    const midnight = await shift(h.finance, at(-3, 20), at(-2, 0));
     const before = await shift(h.cashier, at(-2, 8), at(-2, 17));
     const night = await shift(h.cashier, at(-1, 20), at(0, 0.5));
+    // Open since yesterday, and since just after midnight.
+    const sinceYesterday = await shift(h.finance, at(-1, 9));
     const now = await shift(h.cashier, at(0, 0.6));
-    // Closed at the very start of the range: never open in it.
-    await shift(h.finance, at(-3, 20), at(-2, 0));
 
     const ids = async (query: string) => (await takings(query)).shifts.map((s: { id: string }) => s.id);
-    expect(await ids("")).toEqual([night, now]);
-    expect(await ids(`?from=${yesterday()}`)).toEqual([night]);
-    expect(await ids(`?from=${addDays(TODAY, -2)}&to=${TODAY}`)).toEqual([before, night, now]);
+    expect(await ids("")).toEqual([night, sinceYesterday, now]);
+    // Yesterday: the night shift ended today, and one still open is not yet counted.
+    expect(await ids(`?from=${yesterday()}`)).toEqual([]);
+    expect(await ids(`?from=${addDays(TODAY, -2)}`)).toEqual([midnight, before]);
+    expect(await ids(`?from=${addDays(TODAY, -3)}&to=${TODAY}`)).toEqual([midnight, before, night, sinceYesterday, now]);
+    expect(await ids(`?from=${addDays(TODAY, 1)}`)).toEqual([]);
 
     const [closed, open] = (await takings("")).shifts;
     expect(closed).toMatchObject({ openingFloatCents: 200_000, expectedCashCents: 200_000, declaredCashCents: 195_000, varianceCents: -5_000 });
