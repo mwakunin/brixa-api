@@ -1,0 +1,39 @@
+# pgBackRest, for the database's continuous backup (docs/deployment.md §6,
+# "Backups"). Copy to /etc/brixa/pgbackrest.conf and fill in the REPLACEs.
+# The database container reads it as its postgres user, so:
+#   chown 999:999 /etc/brixa/pgbackrest.conf && chmod 600 /etc/brixa/pgbackrest.conf
+#
+# The repository is a bucket at the second location in Kenya, beside the
+# rclone copies but in its own path. pgBackRest encrypts everything before it
+# leaves the VM. Keep the cipher passphrase with the other secrets: without
+# it, no backup can be read. It cannot be changed once the stanza is made.
+
+[global]
+repo1-type=s3
+repo1-s3-endpoint=REPLACE_WITH_THE_PROVIDER_S_S3_HOST
+repo1-s3-region=REPLACE
+repo1-s3-bucket=REPLACE
+repo1-s3-key=REPLACE
+repo1-s3-key-secret=REPLACE
+# Most S3-compatible providers other than Amazon want the bucket in the path.
+repo1-s3-uri-style=path
+repo1-path=/brixa/pgbackrest
+# openssl rand -base64 48
+repo1-cipher-type=aes-256-cbc
+repo1-cipher-pass=REPLACE
+# Two weekly full backups, with every change between and since: a restore to
+# any moment of the last one to two weeks.
+repo1-retention-full=2
+
+# A backup starts at once, without waiting for the next checkpoint.
+start-fast=y
+compress-type=zst
+# Its lines go to the container's log, which is journald (§6, "Logs and alerts").
+log-level-console=info
+log-level-file=off
+
+[brixa]
+pg1-path=/var/lib/postgresql/data
+# The image's superuser, over the socket inside the container, which it trusts.
+pg1-user=hospital
+pg1-database=hospital

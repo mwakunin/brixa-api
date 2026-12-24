@@ -1,0 +1,12 @@
+# What changed since the last full backup, on the other six nights at 02:30
+# in Nairobi. A restore then needs the full backup, one diff and the archived
+# changes since.
+[Unit]
+Description=Brixa HMIS nightly database backup (changes since the full one)
+
+[Timer]
+OnCalendar=Mon..Sat *-*-* 02:30:00 Africa/Nairobi
+Persistent=true
+
+[Install]
+WantedBy=timers.target
