@@ -23,11 +23,25 @@ x-logging: &logging
 
 services:
   postgres:
-    image: postgres:16-alpine
+    # PostgreSQL 16 with pgBackRest (deploy/vm/postgres), built with the API.
+    image: ${BRIXA_POSTGRES_IMAGE:?set in /etc/brixa/compose.env}
     restart: unless-stopped
     network_mode: host
     logging: *logging
-    command: [postgres, -c, listen_addresses=127.0.0.1, -c, port=5432]
+    # Each finished WAL segment is archived off the VM by pgBackRest, and a
+    # quiet database still closes one every minute: at most a minute lost.
+    command:
+      - postgres
+      - -c
+      - listen_addresses=127.0.0.1
+      - -c
+      - port=5432
+      - -c
+      - archive_mode=on
+      - -c
+      - archive_command=pgbackrest --stanza=brixa archive-push %p
+      - -c
+      - archive_timeout=60
     environment:
       POSTGRES_USER: hospital
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in /etc/brixa/compose.env}
@@ -40,6 +54,7 @@ services:
       POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
     volumes:
       - postgres-data:/var/lib/postgresql/data
+      - /etc/brixa/pgbackrest.conf:/etc/pgbackrest.conf:ro
     healthcheck:
       test: [CMD-SHELL, pg_isready -h 127.0.0.1 -U hospital -d hospital]
       interval: 10s

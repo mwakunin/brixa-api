@@ -1,0 +1,11 @@
+# A full backup of the database on Sunday nights at 02:30 in Nairobi, after
+# the nightly dump (01:30).
+[Unit]
+Description=Brixa HMIS weekly full database backup
+
+[Timer]
+OnCalendar=Sun *-*-* 02:30:00 Africa/Nairobi
+Persistent=true
+
+[Install]
+WantedBy=timers.target
