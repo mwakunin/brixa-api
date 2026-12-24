@@ -171,7 +171,7 @@ alias dc='docker compose --env-file /etc/brixa/compose.env -f /opt/brixa/compose
    - After the first push, check in each package's settings on GitHub that it is **private**.
    - On the VM, sign in to the registry once, with a personal access token (classic) that has only `read:packages`: `docker login ghcr.io -u <owner>`.
    - Set the three images in `compose.env`, with the release's number.
-4. **The stores, and the database's backup:** `dc up -d postgres redis garage`. Then make the backup's stanza in the bucket, and check that a change reaches it:
+4. **The stores, and the database's backup:** `dc up -d --wait postgres redis garage`, which returns once PostgreSQL takes connections. Then make the backup's stanza in the bucket, and check that a change reaches it:
 
    ```sh
    dc exec -T -u postgres postgres pgbackrest --stanza=brixa stanza-create
@@ -261,6 +261,8 @@ Two copies, both off the VM, at a second location in Kenya:
    dc run --rm --no-deps -u postgres --entrypoint pgbackrest postgres --stanza=brixa --delta \
      --type=time "--target=2027-03-14 09:30:00+03" --target-action=promote restore
    dc up -d postgres
+   # It takes read-only connections while it replays the archive: wait until it is promoted.
+   until [ "$(dc exec -T postgres psql -U hospital -d hospital -tAc 'select pg_is_in_recovery()' 2>/dev/null)" = f ]; do sleep 5; done
    ```
 
    Leave out `--type`, `--target` and `--target-action` for the latest moment.
@@ -272,7 +274,7 @@ Two copies, both off the VM, at a second location in Kenya:
      echo "ALTER ROLE hospital_auth PASSWORD '<AUTH_PW>';"
    } | dc exec -T postgres psql -U hospital -d hospital -v ON_ERROR_STOP=1
    ```
-4. Copy the files back. The `brixa-backup` key may only read, so make a key for the restore alone, add it to rclone as a remote named `restore` (as `garage` is), and delete it once the copy is done:
+4. Copy the files back. They come back as of the last night's copy, not the moment chosen: a document added since then has its record but not its file. The `brixa-backup` key may only read, so make a key for the restore alone, add it to rclone as a remote named `restore` (as `garage` is), and delete it once the copy is done:
 
    ```sh
    dc exec garage /garage key create brixa-restore
@@ -283,9 +285,9 @@ Two copies, both off the VM, at a second location in Kenya:
 
 5. Migrate with this VM's image (step 7): it may be newer than the backup, and the API does not migrate when it starts. Then steps 10 and 11, leaving out `brixa-backup.timer`, the `brixa-pgbackrest@` timers and the first full backup: `backup.sh` would `rclone sync` the drill's files over the live offsite copy. Sign in, and open a patient's document and a record written just before the moment chosen.
 
-**Losing the VM** is the same restore on a new one. First make sure the old VM cannot start again (delete it at the provider) and delete its bucket key, so two databases never write to one stanza. Then the new VM has the live settings: `archive_mode=on`, a new read-and-write key for the bucket, and every timer. Its archive then carries on in the same stanza, on a new timeline. Take a full backup once it is up (`systemctl start brixa-pgbackrest@full.service`).
+**Losing the VM** is the same restore on a new one. First make sure the old VM cannot start again (stop it at the provider, keeping its disk) and delete its bucket key, so two databases never write to one stanza. Delete the old VM only once the new one is checked: if its disk can still be read, the last records not yet archived are on it. Then the new VM has the live settings: `archive_mode=on`, a new read-and-write key for the bucket, and every timer. Its archive then carries on in the same stanza, on a new timeline. Take a full backup once it is up (`systemctl start brixa-pgbackrest@full.service`).
 
-**From a dump**, if pgBackRest's backups cannot be read: to pgBackRest the database loaded from a dump is a new one, which the old stanza refuses. So give `pgbackrest.conf` a new `repo1-path` (the old one stays as it is) and run install step 4 as written. Then, in place of steps 2 and 3, run step 6 (the dump grants to its roles), then `dc exec -T postgres pg_restore -U hospital -d hospital --exit-on-error < hospital-<stamp>.dump` into the new, empty database. Up to a day is lost. Take a full backup once it is up.
+**From a dump**, if pgBackRest's backups cannot be read: to pgBackRest the database loaded from a dump is a new one, which the old stanza refuses. So give `pgbackrest.conf` a new `repo1-path` (the old one stays as it is) and run install step 4 as written. If the bucket cannot take it, set `archive_mode=off` as the drill does, skip `stanza-create` and `check`, and bring the clinic back on the nightly dump alone; turn archiving on and make the stanza as soon as a bucket can take it. Then, in place of steps 2 and 3, run step 6 (the dump grants to its roles), then `dc exec -T postgres pg_restore -U hospital -d hospital --exit-on-error < hospital-<stamp>.dump` into the new, empty database. Up to a day is lost. Take a full backup once it is up.
 
 ### Logs and alerts
 
