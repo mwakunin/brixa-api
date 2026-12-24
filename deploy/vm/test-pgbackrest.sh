@@ -27,7 +27,9 @@ trap cleanup EXIT
 
 docker build -q -t "$IMAGE" "$HERE/postgres" > /dev/null
 
-# The example's settings, with a folder for the repository in place of the bucket.
+# Settings of its own, close to pgbackrest.conf.example's: a folder in place of
+# the bucket, and a cipher passphrase made for the run. It does not read the
+# example, so a change there is made here too before running this.
 cat > "$CONF/pgbackrest.conf" <<EOF
 [global]
 repo1-type=posix
@@ -101,6 +103,10 @@ for _ in $(seq 60); do
   [[ $(sql "select pg_is_in_recovery()") == f ]] && break
   sleep 1
 done
+if [[ $(sql "select pg_is_in_recovery()") != f ]]; then
+  echo "FAILED: the restored database was not promoted within a minute." >&2
+  exit 1
+fi
 ROWS=$(sql "select string_agg(what, ',' order by what) from drill")
 if [[ "$ROWS" != "before" ]]; then
   echo "FAILED: after the restore the table holds '$ROWS', not 'before' alone." >&2

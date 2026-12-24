@@ -237,7 +237,7 @@ alias dc='docker compose --env-file /etc/brixa/compose.env -f /opt/brixa/compose
 
 Two copies, both off the VM, at a second location in Kenya:
 
-- **pgBackRest, all the time.** PostgreSQL hands each finished segment of its write-ahead log to pgBackRest, which encrypts it and sends it to a bucket there. A quiet database still closes a segment every minute (`archive_timeout`), so **a lost disk loses at most about a minute** of records. On top of that, a full backup every Sunday night and the changes since it on the other nights, at 02:30 in Nairobi (`brixa-pgbackrest@full.timer`, `brixa-pgbackrest@diff.timer`). It keeps two full backups and everything since the older one, so the database can be restored **to any moment** of the last one to two weeks.
+- **pgBackRest, all the time.** PostgreSQL hands each finished segment of its write-ahead log to pgBackRest, which encrypts it and sends it to a bucket there. A quiet database still closes a segment every minute (`archive_timeout`), so **a lost disk loses about a minute** of records, as long as archiving keeps up: PostgreSQL does not wait for the bucket, so while archiving fails (the alert below), what was written since stays on the VM alone. On top of that, a full backup every Sunday night and the changes since it on the other nights, at 02:30 in Nairobi (`brixa-pgbackrest@full.timer`, `brixa-pgbackrest@diff.timer`). It keeps two full backups and everything since the older one, so the database can be restored **to any moment** of the last one to two weeks.
 - **`backup.sh`, nightly** at 01:30 (`brixa-backup.timer`). It dumps the database with `pg_dump`, keeps 14 days of dumps on the VM, and copies the dumps and the patient files there with `rclone sync`. The dump is a second copy that needs nothing of pgBackRest to read. The files are copied only by this.
 
 **pgBackRest** reads `/etc/brixa/pgbackrest.conf` (`pgbackrest.conf.example`): the bucket, its key, and the passphrase it encrypts with. Give the repository a path of its own in the bucket, beside rclone's. Everything is encrypted before it leaves the VM. The passphrase cannot be changed once the stanza is made. `dc exec -T -u postgres postgres pgbackrest info` lists the backups it holds and the oldest moment it can restore to.
@@ -246,7 +246,7 @@ Two copies, both off the VM, at a second location in Kenya:
 - `garage`: this VM's store at `http://127.0.0.1:3900`, with the `brixa-backup` key.
 - `offsite`: a `crypt` remote over an S3-compatible bucket at the second location, with versioning on. What leaves the VM is then encrypted, and versioning keeps a deleted or changed file. Keep the crypt passwords with the other secrets: without them, no backup can be read.
 
-**Changing the database image or `pgbackrest.conf`:** run `deploy/vm/test-pgbackrest.sh` on any machine with Docker first. It builds the image, archives, backs up, and restores to a moment between two rows written, then checks that only the first is there.
+**Changing the database image or `pgbackrest.conf`:** run `deploy/vm/test-pgbackrest.sh` on any machine with Docker first. It builds the image, archives, backs up, and restores to a moment between two rows written, then checks that only the first is there. It writes its own settings, close to the example's but with a folder for the bucket, so a change to the conf is made in the script too.
 
 **A restore drill,** before go-live and every quarter after, on a spare VM. It restores the database to a moment, as after a mistake found the next morning:
 1. Install steps 1 to 5, with these differences:
@@ -281,11 +281,11 @@ Two copies, both off the VM, at a second location in Kenya:
    dc exec garage /garage key delete --yes brixa-restore
    ```
 
-5. Migrate with this VM's image (step 7): it may be newer than the backup, and the API does not migrate when it starts. Then steps 10 and 11, leaving out the `brixa-pgbackrest@` timers and the first full backup. Sign in, and open a patient's document and a record written just before the moment chosen.
+5. Migrate with this VM's image (step 7): it may be newer than the backup, and the API does not migrate when it starts. Then steps 10 and 11, leaving out `brixa-backup.timer`, the `brixa-pgbackrest@` timers and the first full backup: `backup.sh` would `rclone sync` the drill's files over the live offsite copy. Sign in, and open a patient's document and a record written just before the moment chosen.
 
-**Losing the VM** is the same restore on a new one, with the live settings: `archive_mode=on`, the read-and-write key, and every timer. Its archive then carries on in the same stanza, on a new timeline. Take a full backup once it is up (`systemctl start brixa-pgbackrest@full.service`).
+**Losing the VM** is the same restore on a new one. First make sure the old VM cannot start again (delete it at the provider) and delete its bucket key, so two databases never write to one stanza. Then the new VM has the live settings: `archive_mode=on`, a new read-and-write key for the bucket, and every timer. Its archive then carries on in the same stanza, on a new timeline. Take a full backup once it is up (`systemctl start brixa-pgbackrest@full.service`).
 
-**From a dump**, if pgBackRest's backups cannot be read: in place of steps 2 and 3, run step 6 (the dump grants to its roles), then `dc exec -T postgres pg_restore -U hospital -d hospital --exit-on-error < hospital-<stamp>.dump` into the new, empty database. Up to a day is lost.
+**From a dump**, if pgBackRest's backups cannot be read: to pgBackRest the database loaded from a dump is a new one, which the old stanza refuses. So give `pgbackrest.conf` a new `repo1-path` (the old one stays as it is) and run install step 4 as written. Then, in place of steps 2 and 3, run step 6 (the dump grants to its roles), then `dc exec -T postgres pg_restore -U hospital -d hospital --exit-on-error < hospital-<stamp>.dump` into the new, empty database. Up to a day is lost. Take a full backup once it is up.
 
 ### Logs and alerts
 
@@ -295,7 +295,7 @@ The alerts are §2's messages, and these:
 - **A scheduled job that did not run or failed:** any `brixa-job@<name>.service` that ends failed, which the log service sees in the unit's own journal lines, as for the backup. It covers `scheduled job failed as a whole`, from `run-job`, and a run that never started because the API container did not come back after a reboot. `systemctl --failed` lists them. It takes the place of §2's Cloud Scheduler alert, and says the same: run it again by hand with `systemctl start brixa-job@<name>.service`, which repeats nothing.
 - **The sweep failing:** `outbox sweep failed; the next one will try again`, if it persists. The sweep waits, as requests do, until the roles are verified (§1). Here, `outbox nudge failed; the scheduled sweep will deliver` means a drain after a commit failed, and the minute's sweep delivers instead.
 - **The backup failing:** `brixa-backup.service` or a `brixa-pgbackrest@<full|diff>.service` failed.
-- **Archiving failing:** `archive-push` errors in the database container's log (`journalctl CONTAINER_NAME=brixa-postgres-1`), or `failed_count` rising in `select * from pg_stat_archiver`. Until it is fixed, nothing new reaches the bucket, and the write-ahead log piles up on the VM's disk.
+- **Archiving failing:** `archive-push` errors in the database container's log (`journalctl CONTAINER_NAME=brixa-postgres-1`), or `failed_count` rising in `select * from pg_stat_archiver`. Until it is fixed, nothing new reaches the bucket, and the write-ahead log piles up on the VM's disk until the database stops taking writes, so fix it the same day (the bucket, its key, the network). It catches up by itself: `pgbackrest check` passes and `last_archived_time` in `pg_stat_archiver` is a minute old again.
 - **The service down:** an uptime check from outside the VM on `https://api.<domain>/health` and `https://app.<domain>`.
 - **The disk filling:** less than 20% free.
 
