@@ -161,7 +161,7 @@ jobs:
           cache-to: type=gha,mode=max
 
       # A built image that cannot start is not a passing build. Publishing
-      # waits for the Cloud Run deployment setup.
+      # is images.yml's, when a release is tagged.
       - name: Container starts and reports unhealthy without a database
         run: |
           docker run -d --name api-smoke -p 9999:9999 \
