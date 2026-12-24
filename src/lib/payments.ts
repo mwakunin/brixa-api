@@ -244,7 +244,7 @@ export async function closeShift(
   }
   if (shift.closedAt)
     throw new PaymentError("shift_closed");
-  // A payout started by M-Pesa or bank is finished or released first, so it
+  // A refund payout started is finished or released first, so it
   // is not left with someone gone home (decided 2026-12-20). For a cashier
   // who has left, finance releases it.
   const [held] = await tx.select({ id: refunds.id }).from(refunds).where(and(
@@ -612,7 +612,7 @@ export interface PaymentRefund {
   /** Its slip, to print again, once paid out. */
   documentId: string | null;
   number: string | null;
-  /** Who is paying it out by M-Pesa or bank, and since when; kept once paid out. */
+  /** Who is paying it out, and since when; kept once paid out. */
   payoutStartedByName: string | null;
   payoutStartedAt: Date | null;
   paidAt: Date | null;

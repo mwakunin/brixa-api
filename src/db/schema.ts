@@ -4137,8 +4137,8 @@ export const refunds = pgTable("refunds", {
   rejectionReason: text().$type<"not_justified" | "wrong_amount_or_item" | "talk_first" | "other">(),
   rejectionNote: text(),
   /**
-   * Set together when a cashier starts paying it out by M-Pesa or bank, before
-   * the money moves outside the app: only they record it, and it is not
+   * Set together when a cashier starts paying it out, by any means, before
+   * the money moves: only they record it, and it is not
    * reversed meanwhile. Cleared when released; kept once paid out.
    */
   payoutStartedBy: uuid(),

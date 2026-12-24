@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, gte, isNull, lt, or, sql } from "drizzle-orm";
+import { and, asc, eq, gte, isNull, lt, sql } from "drizzle-orm";
 
 import type { AppDb } from "@/db";
 
@@ -10,7 +10,7 @@ import type { PaymentMethod, ShiftSummary } from "./payments";
 import type { RefundMethod } from "./refunds";
 
 import { recordAudit } from "./audit";
-import { addDays, printedDate, startOfBusinessDay } from "./dates";
+import { addDays, businessDate, printedDate, startOfBusinessDay } from "./dates";
 import { shiftSummary } from "./payments";
 
 /**
@@ -38,8 +38,9 @@ import { shiftSummary } from "./payments";
  * Each record belongs to one Kenyan day (rule 26): a payment to the day it was
  * received (for M-Pesa, Safaricom's time for the transaction), a refund to
  * the day it was paid out, an adjustment to the day it was approved. A shift
- * is counted whole, on every day it was open, since its drawer is counted
- * once, at its close: one that runs past midnight shows on both days.
+ * is listed whole, on the day it was closed and counted, since its drawer is
+ * counted once, at its close: one that runs past midnight shows on the day it
+ * ended. One still open is listed today, and on no past day.
  */
 
 /** Who reads the takings: those who review cashiers' shifts. */
@@ -99,7 +100,7 @@ export interface Takings {
   reversed: Tally;
   /** Waivers, credit notes and write-offs approved in the range and standing: not money taken. */
   letGo: ({ kind: AdjustmentKind } & Tally)[];
-  /** Every shift open at any moment of the range, oldest first, each whole. */
+  /** Every shift closed in the range, in the order closed, each whole; then, when the range has today in it, each still open, oldest first. */
   shifts: ShiftSummary[];
   /**
    * The paybill's transactions in the range, by Safaricom's time: placed on a patient, waiting to be,
@@ -189,14 +190,23 @@ export async function takings(tx: AppDb, facilityId: string, from: string, to: s
       isNull(invoiceAdjustments.reversedAt),
     ));
 
-  // Open at any moment of the range: opened before it ended, and not closed before it began.
-  const open = await tx
+  // Each shift on the day it was closed and counted, whole, in the order they were closed; one still
+  // open only when the range has today in it, after them, oldest first. Closed, a shift is on one day.
+  const today = businessDate();
+  const closed = await tx
     .select({ id: cashierShifts.id })
     .from(cashierShifts)
-    .where(and(lt(cashierShifts.openedAt, end), or(isNull(cashierShifts.closedAt), gt(cashierShifts.closedAt, start))))
-    .orderBy(asc(cashierShifts.openedAt), asc(cashierShifts.id));
+    .where(and(gte(cashierShifts.closedAt, start), lt(cashierShifts.closedAt, end)))
+    .orderBy(asc(cashierShifts.closedAt), asc(cashierShifts.openedAt), asc(cashierShifts.id));
+  const open = from <= today && today <= to
+    ? await tx
+        .select({ id: cashierShifts.id })
+        .from(cashierShifts)
+        .where(isNull(cashierShifts.closedAt))
+        .orderBy(asc(cashierShifts.openedAt), asc(cashierShifts.id))
+    : [];
   const shifts: ShiftSummary[] = [];
-  for (const { id } of open)
+  for (const { id } of [...closed, ...open])
     shifts.push(await shiftSummary(tx, id));
 
   // Another paybill than the facility's today: the old one, while a change settles.
