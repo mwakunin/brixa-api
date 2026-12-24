@@ -6,7 +6,7 @@ import { errorLine } from "@/lib/error-summary";
  * Seeds the development database with a made-up hospital at work:
  *
  *   pnpm db:seed
- *   pnpm db:seed --test-day    four more patients at each step, for the timed test
+ *   pnpm db:seed --test-day    four more patients at each step (eight at triage), for the timed test
  *
  * Refuses production, a database not on this machine, email or SMS
  * credentials, and a database seeded already (`src/dev/seed.ts`).
@@ -26,7 +26,7 @@ async function main() {
   const seeded = await seedDevelopment({ testDay: args.includes("--test-day") });
   console.log(`Seeded ${seeded.staff.length} members of staff at Sample Hospital. Every password: ${seeded.password}`);
   if (args.includes("--test-day"))
-    console.log("With four more patients at each step of a visit, for the timed test (brixa-web docs/timed-test.md).");
+    console.log("With four more patients at each step of a visit, and eight at triage, for the timed test (brixa-web docs/timed-test.md).");
   console.log("Every sign-in also asks for a code: `pnpm dev:code` prints it.");
   for (const member of seeded.staff)
     console.log(`  ${member.desk.padEnd(14)} ${member.email.padEnd(36)} ${member.name}`);

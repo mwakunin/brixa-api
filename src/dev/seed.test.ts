@@ -101,10 +101,14 @@ describe("the development seed", () => {
     const doctor = await as(SEED_STAFF.doctor.email);
     const points = (await doctor("/service-points")).servicePoints as { id: string; name: string; waiting: number }[];
     expect(points.map(p => [p.name, p.waiting])).toEqual([["Triage", 10], ["Dental clinic", 0], ["General OPD", 10]]);
+    const nurse = await as(SEED_STAFF.nurse.email);
+    const triage = await nurse(`/service-points/${points.find(p => p.name === "Triage")!.id}/queue`);
+    expect(names(triage.entries)).toEqual(expect.arrayContaining(named(TEST_DAY.atTriage)));
     const clinic = await doctor(`/service-points/${points.find(p => p.name === "General OPD")!.id}/queue`);
     const back = clinic.entries.filter((e: { returnedWithResults: boolean }) => e.returnedWithResults);
     expect(names(back)).toEqual(expect.arrayContaining(named(TEST_DAY.backWithResults)));
     expect(names(clinic.entries)).toEqual(expect.arrayContaining(named(TEST_DAY.atTheClinic)));
+    expect(names(back).filter(n => named(TEST_DAY.atTheClinic).includes(n))).toEqual([]);
 
     const lab = await (await as(SEED_STAFF.labTech.email))("/lab/worklist");
     expect(names(lab.toCollect)).toEqual(expect.arrayContaining(named(TEST_DAY.toCollect)));
@@ -116,6 +120,9 @@ describe("the development seed", () => {
     expect(names(pharmacy.waiting)).toEqual(expect.arrayContaining([...named(TEST_DAY.toPrepare), ...named(TEST_DAY.toHandOver)]));
     expect(names(pharmacy.prepared)).toEqual(expect.arrayContaining(named(TEST_DAY.toHandOver)));
     expect(pharmacy.prepared).toHaveLength(5);
+    const handOver = new Set(named(TEST_DAY.toHandOver));
+    const paid = pharmacy.prepared.filter((d: { patient: { name: string } }) => handOver.has(d.patient.name));
+    expect(paid.map((d: { unpaid: boolean }) => d.unpaid)).toEqual([false, false, false, false]);
   }, 180_000);
 
   it("finds the medicines it stocks before writing anything, and stops there if the catalogue lacks one", async () => {
