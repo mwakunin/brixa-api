@@ -76,7 +76,7 @@ describe("the development seed", () => {
     await expect(seedDevelopment()).rejects.toThrow(/seeded already/);
   }, 60_000);
 
-  // The plain seed's work, and four more at each step: one for the training, three for the people timed.
+  // The plain seed's work, and four more at each step (eight at triage): one for the training, three for the people timed.
   it("for the timed test, puts four more patients at every step of a visit", async () => {
     const seeded = await seedDevelopment({ testDay: true });
 
@@ -100,7 +100,7 @@ describe("the development seed", () => {
 
     const doctor = await as(SEED_STAFF.doctor.email);
     const points = (await doctor("/service-points")).servicePoints as { id: string; name: string; waiting: number }[];
-    expect(points.map(p => [p.name, p.waiting])).toEqual([["Triage", 6], ["Dental clinic", 0], ["General OPD", 10]]);
+    expect(points.map(p => [p.name, p.waiting])).toEqual([["Triage", 10], ["Dental clinic", 0], ["General OPD", 10]]);
     const clinic = await doctor(`/service-points/${points.find(p => p.name === "General OPD")!.id}/queue`);
     const back = clinic.entries.filter((e: { returnedWithResults: boolean }) => e.returnedWithResults);
     expect(names(back)).toEqual(expect.arrayContaining(named(TEST_DAY.backWithResults)));

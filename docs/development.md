@@ -39,7 +39,7 @@ This fills the dev database with **Sample Hospital**, a made-up facility, throug
   - at the pharmacy, one to prepare and one to hand over;
   - several with money due at the cashier.
 
-For the timed simplicity test (`SPEC.md` §7.9), `pnpm db:seed --test-day` adds four more patients at each step of a visit, one for the training and three for the people timed: four returning patients to find at the front desk, and four each waiting at triage, at the clinic, back with results, to collect, to result, to verify, to prepare, and prepared and paid to hand over. Run it on the morning of the test: the visits are that day's. brixa-web's `docs/timed-test.md` names them on its task cards, from `TEST_DAY` in `src/dev/seed.ts`. brixa-web's `pnpm flows` were written against the plain seed.
+For the timed simplicity test (`SPEC.md` §7.9), `pnpm db:seed --test-day` adds four more patients at each step of a visit, one for the training and three for the people timed: four returning patients to find at the front desk, eight waiting at triage, where each person timed calls in three, and four each waiting at the clinic, back with results, to collect, to result, to verify, to prepare, and prepared and paid to hand over. Run it on the morning of the test: the visits are that day's. brixa-web's `docs/timed-test.md` names them on its task cards, from `TEST_DAY` in `src/dev/seed.ts`. brixa-web's `pnpm flows` were written against the plain seed.
 
 It refuses to run:
 - in production;

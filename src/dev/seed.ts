@@ -487,8 +487,8 @@ async function atThePharmacy(staff: Staff, setup: Setup): Promise<void> {
  * Four more patients at each step of a visit, for the timed simplicity test
  * (`SPEC.md` §7.9): one for the training and three for the people timed, so
  * every desk starts with its own work waiting and nobody waits on another
- * desk. brixa-web's `docs/timed-test.md` names them on its task cards:
- * change the two together.
+ * desk. Eight at triage, where each person timed calls in three. brixa-web's
+ * `docs/timed-test.md` names them on its task cards: change the two together.
  */
 export const TEST_DAY = {
   /** Registered on an earlier visit, here today: found at the front desk and sent to triage. */
@@ -503,6 +503,10 @@ export const TEST_DAY = {
     { givenName: "Collins", familyName: "Barasa", sex: "male", dateOfBirth: born(19, "12-11") },
     { givenName: "Beatrice", familyName: "Moraa", sex: "female", dateOfBirth: born(72, "02-27") },
     { givenName: "Victor", familyName: "Kipchumba", sex: "male", dateOfBirth: born(6, "09-04") },
+    { givenName: "Fatuma", familyName: "Halake", sex: "female", dateOfBirth: born(45, "03-29") },
+    { givenName: "Kennedy", familyName: "Otiende", sex: "male", dateOfBirth: born(52, "10-14") },
+    { givenName: "Gladys", familyName: "Chepkemoi", sex: "female", dateOfBirth: born(28, "06-02") },
+    { givenName: "Samson", familyName: "Langat", sex: "male", dateOfBirth: born(9, "01-21") },
   ],
   atTheClinic: [
     { givenName: "Lilian", familyName: "Adhiambo", sex: "female", dateOfBirth: born(27, "04-18") },
