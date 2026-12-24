@@ -91,6 +91,7 @@ describe("refunds", () => {
     expect(await (await decide(refund.id, "approve")).json()).toMatchObject({ status: "approved", decidedBy: h.finance.actor.membershipId });
     expect(await payment(credit.id)).toMatchObject({ unallocatedCents: 0, refunds: [{ id: refund.id, status: "approved", number: null }] });
 
+    expect((await start(refund.id)).status).toBe(200);
     const paid = await payOut(refund.id);
     expect(paid.status).toBe(200);
     const done = await paid.json();
@@ -182,6 +183,8 @@ describe("refunds", () => {
 
     expect(await refusal(await payOut(card.id, { method: "card", reference: "AUTH 4455" }, h.finance))).toEqual([409, "shift_required"]);
     expect((await payOut(card.id, { method: "card" })).status).toBe(422);
+    expect(await refusal(await payOut(card.id, { method: "card", reference: "AUTH 4455" }))).toEqual([409, "start_first"]);
+    await start(card.id);
     const swiped = await (await payOut(card.id, { method: "card", reference: "AUTH 4455" })).json();
     expect(swiped).toMatchObject({ method: "card", reference: "AUTH 4455", number: `RFD-${year()}-000002` });
     const [row] = await db.select().from(refunds).where(eq(refunds.id, card.id));
@@ -206,6 +209,7 @@ describe("refunds", () => {
     expect(await payment(credit.id)).toMatchObject({ unallocatedCents: 60_000 });
 
     const again = await approved(credit.id);
+    await start(again);
     await payOut(again);
     expect(await shift()).toMatchObject({ cashRefundsCents: 60_000, expectedCashCents: 500_000 });
     await reverse(again);
@@ -260,6 +264,7 @@ describe("refunds", () => {
     expect(await toPay()).toEqual([]);
     await decide(refund.id, "approve");
     expect(await toPay()).toEqual([refund.id]);
+    await start(refund.id);
     await payOut(refund.id);
     expect(await toPay()).toEqual([]);
 
@@ -269,7 +274,7 @@ describe("refunds", () => {
   });
 });
 
-describe("a payout by M-Pesa or bank", () => {
+describe("a refund payout", () => {
   /** A second cashier, at the next desk. */
   let other: StaffMember;
   beforeEach(async () => {
@@ -286,6 +291,9 @@ describe("a payout by M-Pesa or bank", () => {
 
     expect(await refusal(await payOut(refundId, { method: "mpesa", reference: "SKL4H7XQ2P" }))).toEqual([409, "start_first"]);
     expect(await refusal(await payOut(refundId, { method: "bank", reference: "FT26110612345" }))).toEqual([409, "start_first"]);
+    // Cash and card too, though the money is at the desk (decided 2026-12-24).
+    expect(await refusal(await payOut(refundId, { method: "cash" }))).toEqual([409, "start_first"]);
+    expect(await refusal(await payOut(refundId, { method: "card", reference: "AUTH 4455" }))).toEqual([409, "start_first"]);
     expect((await start(refundId, h.clerk)).status).toBe(403);
 
     const started = await (await start(refundId)).json();
@@ -308,7 +316,7 @@ describe("a payout by M-Pesa or bank", () => {
     expect(await db.select().from(auditLog).where(eq(auditLog.action, "refund.payout_started"))).toHaveLength(1);
   });
 
-  it("is paid in cash or card by its starter if it does not go through", async () => {
+  it("is paid by another method by its starter if the one meant does not go through", async () => {
     const credit = await deposit();
     const refundId = await approved(credit.id);
     await start(refundId);

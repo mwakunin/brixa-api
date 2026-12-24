@@ -29,12 +29,12 @@ import { rejectionColumns, rejectionWords } from "./rejections";
  * should hold. Reversing cancels an approval not yet paid out, or corrects a
  * payout recorded in error; it is finance's, never whoever paid it out.
  *
- * M-Pesa and bank money moves outside the app, so a cashier starts that
- * payout first (decided 2026-12-20): from then only they record it, nobody
- * else starts or pays it, and finance does not reverse it. They release it
- * if it does not go ahead, or finance or the in-charge does, with a reason;
- * their shift does not close while they hold one. Cash and card are paid at
- * the desk in one step.
+ * A cashier starts every payout first (decided 2026-12-20 for M-Pesa and
+ * bank, whose money moves outside the app; for cash and card too
+ * 2026-12-24): from then only they record it, nobody else starts or pays
+ * it, and finance does not reverse it. They release it if it does not go
+ * ahead, or finance or the in-charge does, with a reason; their shift does
+ * not close while they hold one.
  */
 
 type RefundRow = typeof refunds.$inferSelect;
@@ -78,7 +78,7 @@ export class RefundError extends Error {
       shift_required: "Open a shift before paying out cash or card",
       paid_by_you: "Someone other than the person who paid it out must reverse it",
       payout_held: "Another cashier has started paying this refund out",
-      start_first: "Start the payout before paying out by M-Pesa or bank",
+      start_first: "Start the payout before paying it out",
       not_started: "Nobody has started paying this refund out",
       not_starter: "Only the cashier who started this payout, finance or the in-charge can release it",
       reason_required: "Say why you are releasing another cashier's payout",
@@ -251,10 +251,10 @@ async function printedRefund(tx: AppDb, refund: RefundRow, payout: { method: Ref
 }
 
 /**
- * Pays out an approved refund: numbered and printed now. Cash and card come
- * from the cashier's own open shift, held with a share lock so it cannot
- * close underneath. M-Pesa and bank were started first, by this cashier; a
- * payout someone else started is theirs to record.
+ * Pays out an approved refund: numbered and printed now. Every payout was
+ * started first, by this cashier; one someone else started is theirs to
+ * record. Cash and card come from the cashier's own open shift, held with a
+ * share lock so it cannot close underneath.
  */
 export async function payRefund(
   tx: AppDb,
@@ -280,7 +280,7 @@ export async function payRefund(
   const refund = await lockToPay(tx, id);
   if (refund.payoutStartedBy && refund.payoutStartedBy !== actor.membershipId)
     throw new RefundError("payout_held");
-  if ((input.method === "mpesa" || input.method === "bank") && !refund.payoutStartedBy)
+  if (!refund.payoutStartedBy)
     throw new RefundError("start_first");
 
   const reference = input.method === "cash" ? null : input.reference ?? null;
@@ -313,10 +313,12 @@ export async function payRefund(
 }
 
 /**
- * Starts paying out an approved refund by M-Pesa or bank, before the money
- * moves: the cashier holds it until they record it or it is released, and
- * their shift does not close meanwhile. No shift is needed, as none is to
- * pay by M-Pesa or bank. Starting one already theirs changes nothing.
+ * Starts paying out an approved refund, by any means, before the money
+ * moves (decided 2026-12-24; it was M-Pesa and bank only): the cashier holds
+ * it until they record it or it is released, and their shift does not close
+ * meanwhile. No shift is needed to start, as none is to pay by M-Pesa or
+ * bank; cash and card need one when recorded. Starting one already theirs
+ * changes nothing.
  */
 export async function startPayout(tx: AppDb, facilityId: string, id: string, actor: PatientActor, at = new Date()): Promise<void> {
   // My open shift, if any, held with a share lock as payRefund holds it: a
@@ -432,7 +434,7 @@ export interface ListedRefund {
   decidedBy: string | null;
   decidedByName: string | null;
   decidedAt: Date | null;
-  /** The cashier paying it out by M-Pesa or bank, and since when; kept once paid out. */
+  /** The cashier paying it out, and since when; kept once paid out. */
   payoutStartedBy: string | null;
   payoutStartedByName: string | null;
   payoutStartedAt: Date | null;

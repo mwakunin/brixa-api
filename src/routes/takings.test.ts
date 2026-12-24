@@ -77,6 +77,7 @@ describe("the takings", () => {
     await pay({ patientId, method: "bank", amountCents: 10_000, reference: "FT26120912345" }, h.finance);
     const refund = await (await call("POST", `/payments/${cash.id}/refunds`, h.facility.id, h.clerk, { reason: "Paid over the bill" })).json();
     expect((await call("POST", `/refunds/${refund.id}/approve`, h.facility.id, h.finance)).status).toBe(200);
+    expect((await call("POST", `/refunds/${refund.id}/start-payout`, h.facility.id, h.cashier)).status).toBe(200);
     expect((await call("POST", `/refunds/${refund.id}/pay`, h.facility.id, h.cashier, { method: "cash" })).status).toBe(200);
     // M-Pesa by the time Safaricom took it, not when it was placed: one just after midnight, one just before.
     await mpesa(patientId, "c2b", 30_000, at(0, 0.01));
@@ -135,6 +136,7 @@ describe("the takings", () => {
     // A refund paid out and then found recorded in error is not given back either.
     const refund = await (await call("POST", `/payments/${twice.id}/refunds`, h.facility.id, h.clerk, { reason: "Paid twice" })).json();
     await call("POST", `/refunds/${refund.id}/approve`, h.facility.id, h.finance);
+    await call("POST", `/refunds/${refund.id}/start-payout`, h.facility.id, h.cashier);
     await call("POST", `/refunds/${refund.id}/pay`, h.facility.id, h.cashier, { method: "cash" });
     expect((await call("POST", `/refunds/${refund.id}/reverse`, h.facility.id, h.finance, { reason: "Recorded in error" })).status).toBe(200);
     expect((await call("POST", `/payments/${twice.id}/reverse`, h.facility.id, h.finance, { reason: "Recorded twice" })).status).toBe(200);

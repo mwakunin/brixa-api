@@ -55,7 +55,7 @@ const RefundSchema = z.object({
   decidedBy: z.uuid().nullable(),
   decidedByName: z.string().nullable(),
   decidedAt: z.string().nullable(),
-  /** The cashier paying it out by M-Pesa or bank, and since when: only they record it. Kept once paid out. */
+  /** The cashier paying it out, and since when: only they record it. Kept once paid out. */
   payoutStartedBy: z.uuid().nullable(),
   payoutStartedByName: z.string().nullable(),
   payoutStartedAt: z.string().nullable(),
@@ -168,8 +168,8 @@ export const startPayout = createRoute({
   tags,
   method: "post",
   path: "/refunds/{id}/start-payout",
-  summary: "Start paying out an approved refund by M-Pesa or bank",
-  description: "Before the money moves. From then only I record it, nobody else starts or pays it out, finance does not reverse it, and my shift does not close, until I record it or it is released. Starting one already mine changes nothing.",
+  summary: "Start paying out an approved refund",
+  description: "Before the money moves, by any means. From then only I record it, nobody else starts or pays it out, finance does not reverse it, and my shift does not close, until I record it or it is released. Starting one already mine changes nothing.",
   middleware: [cashiersOnly] as const,
   request: { headers: facilityHeaders, params: IdParamsSchema },
   responses: actionResponses,
@@ -199,7 +199,7 @@ export const payRefund = createRoute({
   method: "post",
   path: "/refunds/{id}/pay",
   summary: "Pay out an approved refund",
-  description: "Numbered and printed now. Cash and card need my open shift; cash comes out of its drawer. M-Pesa and bank need the payout started by me first; a payout another cashier started is theirs.",
+  description: "Numbered and printed now. The payout is started by me first; one another cashier started is theirs. Cash and card need my open shift; cash comes out of its drawer.",
   middleware: [cashiersOnly] as const,
   request: { headers: facilityHeaders, params: IdParamsSchema, body: jsonContentRequired(PayBodySchema, "How it was paid") },
   responses: {
