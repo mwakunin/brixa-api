@@ -479,14 +479,163 @@ async function atThePharmacy(staff: Staff, setup: Setup): Promise<void> {
   await send("POST", "/dispenses", staff.pharmacist, { orderId: prescription.id, storeId: setup.pharmacy, lines: [{ orderItemId: prescription.items[0].id, stockItemId: setup.stock.coartem }] });
 }
 
+// ---------------------------------------------------------------------------
+// The timed test (`pnpm db:seed --test-day`)
+// ---------------------------------------------------------------------------
+
+/**
+ * Four more patients at each step of a visit, for the timed simplicity test
+ * (`SPEC.md` §7.9): one for the training and three for the people timed, so
+ * every desk starts with its own work waiting and nobody waits on another
+ * desk. Eight at triage, where each person timed calls in three. brixa-web's
+ * `docs/timed-test.md` names them on its task cards: change the two together.
+ */
+export const TEST_DAY = {
+  /** Registered on an earlier visit, here today: found at the front desk and sent to triage. */
+  returning: [
+    { givenName: "Wanjiru", familyName: "Gathoni", sex: "female", dateOfBirth: born(37, "03-14"), phone: "+254700000201" },
+    { givenName: "Kevin", familyName: "Ochieng", sex: "male", dateOfBirth: born(45, "10-02"), phone: "+254700000202" },
+    { givenName: "Purity", familyName: "Wangari", sex: "female", dateOfBirth: born(23, "07-30"), phone: "+254700000203" },
+    { givenName: "Hassan", familyName: "Abdi", sex: "male", dateOfBirth: born(58, "01-09"), phone: "+254700000204" },
+  ],
+  atTriage: [
+    { givenName: "Nancy", familyName: "Mwende", sex: "female", dateOfBirth: born(31, "05-21") },
+    { givenName: "Collins", familyName: "Barasa", sex: "male", dateOfBirth: born(19, "12-11") },
+    { givenName: "Beatrice", familyName: "Moraa", sex: "female", dateOfBirth: born(72, "02-27") },
+    { givenName: "Victor", familyName: "Kipchumba", sex: "male", dateOfBirth: born(6, "09-04") },
+    { givenName: "Fatuma", familyName: "Halake", sex: "female", dateOfBirth: born(45, "03-29") },
+    { givenName: "Kennedy", familyName: "Otiende", sex: "male", dateOfBirth: born(52, "10-14") },
+    { givenName: "Gladys", familyName: "Chepkemoi", sex: "female", dateOfBirth: born(28, "06-02") },
+    { givenName: "Samson", familyName: "Langat", sex: "male", dateOfBirth: born(9, "01-21") },
+  ],
+  atTheClinic: [
+    { givenName: "Lilian", familyName: "Adhiambo", sex: "female", dateOfBirth: born(27, "04-18") },
+    { givenName: "Joseph", familyName: "Nyaga", sex: "male", dateOfBirth: born(49, "08-08") },
+    { givenName: "Sharon", familyName: "Chepngetich", sex: "female", dateOfBirth: born(33, "11-23") },
+    { givenName: "Felix", familyName: "Wafula", sex: "male", dateOfBirth: born(40, "06-01") },
+  ],
+  toCollect: [
+    { givenName: "Caroline", familyName: "Muthoni", sex: "female", dateOfBirth: born(25, "01-26") },
+    { givenName: "Erick", familyName: "Owino", sex: "male", dateOfBirth: born(36, "03-03") },
+    { givenName: "Diana", familyName: "Jeptoo", sex: "female", dateOfBirth: born(29, "10-17") },
+    { givenName: "Patrick", familyName: "Muriuki", sex: "male", dateOfBirth: born(54, "07-12") },
+  ],
+  toResult: [
+    { givenName: "Irene", familyName: "Kemunto", sex: "female", dateOfBirth: born(38, "02-09") },
+    { givenName: "George", familyName: "Maina", sex: "male", dateOfBirth: born(61, "05-30") },
+    { givenName: "Winnie", familyName: "Awuor", sex: "female", dateOfBirth: born(21, "09-15") },
+    { givenName: "Simon", familyName: "Kirui", sex: "male", dateOfBirth: born(47, "12-20") },
+  ],
+  toVerify: [
+    { givenName: "Janet", familyName: "Nduta", sex: "female", dateOfBirth: born(44, "06-06") },
+    { givenName: "Martin", familyName: "Okoth", sex: "male", dateOfBirth: born(28, "08-19") },
+    { givenName: "Rose", familyName: "Kerubo", sex: "female", dateOfBirth: born(66, "04-04") },
+    { givenName: "Tom", familyName: "Mbugua", sex: "male", dateOfBirth: born(35, "11-11") },
+  ],
+  backWithResults: [
+    { givenName: "Eunice", familyName: "Nafula", sex: "female", dateOfBirth: born(30, "01-31") },
+    { givenName: "Paul", familyName: "Kiprono", sex: "male", dateOfBirth: born(52, "03-22") },
+    { givenName: "Doris", familyName: "Akoth", sex: "female", dateOfBirth: born(24, "07-07") },
+    { givenName: "Michael", familyName: "Gitau", sex: "male", dateOfBirth: born(39, "10-28") },
+  ],
+  toPrepare: [
+    { givenName: "Catherine", familyName: "Njambi", sex: "female", dateOfBirth: born(42, "02-14") },
+    { givenName: "Stephen", familyName: "Omollo", sex: "male", dateOfBirth: born(33, "05-05") },
+    { givenName: "Alice", familyName: "Chelangat", sex: "female", dateOfBirth: born(55, "08-27") },
+    { givenName: "David", familyName: "Kioko", sex: "male", dateOfBirth: born(38, "12-03") },
+  ],
+  toHandOver: [
+    { givenName: "Margaret", familyName: "Wanjala", sex: "female", dateOfBirth: born(63, "06-24") },
+    { givenName: "Charles", familyName: "Onyango", sex: "male", dateOfBirth: born(46, "09-09") },
+    { givenName: "Susan", familyName: "Mumbua", sex: "female", dateOfBirth: born(34, "01-17") },
+    { givenName: "Ian", familyName: "Macharia", sex: "male", dateOfBirth: born(20, "04-25") },
+  ],
+} as const satisfies Record<string, readonly Person[]>;
+
+const COMPLAINTS = ["Fever and headache for two days", "Cough and fever since Monday", "Body weakness and chills", "Fever and vomiting since yesterday"];
+
+/** Each step of a visit, four times over, as the desks before it would have left it. */
+async function testDay(staff: Staff, setup: Setup): Promise<void> {
+  const { mrdt, fbc } = setup.tests;
+  const readings = (i: number) => [
+    { temperature: 37.4, pulse: 80, bp_systolic: 112, bp_diastolic: 72, weight: 56 },
+    { temperature: 37.8, pulse: 86, bp_systolic: 118, bp_diastolic: 75, weight: 62 },
+    { temperature: 38.2, pulse: 92, bp_systolic: 124, bp_diastolic: 78, weight: 68 },
+    { temperature: 38.6, pulse: 98, bp_systolic: 130, bp_diastolic: 81, weight: 74 },
+  ][i];
+  const atTheClinic = async (p: Person, i: number) => {
+    const visit = await arrives(staff, p);
+    await triaged(staff, setup, visit.visit, readings(i), "routine");
+    return visit;
+  };
+  // A malaria test each, and a blood count too for the last, so a result has its usual range beside it.
+  const tested = async (p: Person, i: number) => {
+    const visit = await atTheClinic(p, i);
+    const { order } = await seen(staff, visit.visit, COMPLAINTS[i], { tests: i === 3 ? [mrdt.id, fbc.id] : [mrdt.id] });
+    return { ...visit, order };
+  };
+  const collected = async (p: Person, i: number) => {
+    const visit = await tested(p, i);
+    const specimen = await send("POST", `/orders/${visit.order.id}/specimens`, staff.labTech, { specimenType: "blood" });
+    return { ...visit, specimen };
+  };
+  const resulted = async (p: Person, i: number) => {
+    const { order, specimen } = await collected(p, i);
+    const itemOf = (testId: string) => order.items.find((item: { labTestId: string }) => item.labTestId === testId).id;
+    const results = [await send("POST", `/specimens/${specimen.id}/results`, staff.labTech, { orderItemId: itemOf(mrdt.id), values: [{ analyteId: mrdt.analyte, value: i % 2 === 0 ? "Positive" : "Negative" }] })];
+    if (i === 3)
+      results.push(await send("POST", `/specimens/${specimen.id}/results`, staff.labTech, { orderItemId: itemOf(fbc.id), values: [{ analyteId: fbc.analytes.HB, value: 13.1 }, { analyteId: fbc.analytes.WBC, value: 6.4 }, { analyteId: fbc.analytes.PLT, value: 248 }] }));
+    return results as { id: string }[];
+  };
+  // Paracetamol for the most part: the pharmacy holds far more of it than of artemether/lumefantrine.
+  const prescribed = async (p: Person, i: number, coartem: boolean) => {
+    const visit = await atTheClinic(p, i);
+    const medicine = coartem
+      ? { drugCode: setup.drugs.coartem, doseAmount: "4", frequency: "bd", durationDays: 3 }
+      : { drugCode: setup.drugs.paracetamol, doseAmount: "2", frequency: "tds", durationDays: 3 };
+    const { prescription } = await seen(staff, visit.visit, COMPLAINTS[i], { medicines: [medicine] });
+    return { ...visit, prescription };
+  };
+
+  for (const p of TEST_DAY.returning)
+    await register(staff, p);
+  for (const p of TEST_DAY.atTriage)
+    await arrives(staff, p);
+  for (const [i, p] of TEST_DAY.atTheClinic.entries())
+    await atTheClinic(p, i);
+  for (const [i, p] of TEST_DAY.toCollect.entries())
+    await tested(p, i);
+  for (const [i, p] of TEST_DAY.toResult.entries())
+    await collected(p, i);
+  for (const [i, p] of TEST_DAY.toVerify.entries())
+    await resulted(p, i);
+  // Verified by a second person: the last result sends the patient back to the clinic.
+  for (const [i, p] of TEST_DAY.backWithResults.entries()) {
+    for (const result of await resulted(p, i))
+      await send("POST", `/lab-results/${result.id}/verify`, staff.labSupervisor, {});
+  }
+  for (const [i, p] of TEST_DAY.toPrepare.entries())
+    await prescribed(p, i, i % 2 === 1);
+  // Prepared and paid for: the common hand-over.
+  for (const [i, p] of TEST_DAY.toHandOver.entries()) {
+    const { patientId, visit, prescription } = await prescribed(p, i, false);
+    await send("POST", "/dispenses", staff.pharmacist, { orderId: prescription.id, storeId: setup.pharmacy, lines: [{ orderItemId: prescription.items[0].id, stockItemId: setup.stock.paracetamol }] });
+    await pays(staff, patientId, visit);
+  }
+}
+
 export interface Seeded {
   facilityId: string;
   password: string;
   staff: { desk: StaffKey; name: string; email: string; roles: readonly Role[] }[];
 }
 
-/** Seeds a development database with a made-up hospital at work. Refuses a database seeded already. */
-export async function seedDevelopment(): Promise<Seeded> {
+/**
+ * Seeds a development database with a made-up hospital at work, with four
+ * more patients at each step of a visit for the timed test when `testDay`.
+ * Refuses a database seeded already.
+ */
+export async function seedDevelopment(options: { testDay?: boolean } = {}): Promise<Seeded> {
   await assertSafeToSeed();
   const drugs = await medicines();
   const { facilityId, staff } = await facilityAndStaff();
@@ -494,6 +643,8 @@ export async function seedDevelopment(): Promise<Seeded> {
   await earlyInTheVisit(staff, setup);
   await atTheLab(staff, setup);
   await atThePharmacy(staff, setup);
+  if (options.testDay)
+    await testDay(staff, setup);
   return {
     facilityId,
     password: SEED_PASSWORD,

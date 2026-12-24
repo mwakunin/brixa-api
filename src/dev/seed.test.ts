@@ -6,7 +6,7 @@ import { facilities, user } from "@/db/schema";
 import { loadDrugCatalogue } from "@/lib/drug-catalogue-load";
 import { makeFacility, resetDb, signIn } from "@/test/helpers";
 
-import { remoteConnections, SEED_PASSWORD, SEED_STAFF, seedDevelopment } from "./seed";
+import { remoteConnections, SEED_PASSWORD, SEED_STAFF, seedDevelopment, TEST_DAY } from "./seed";
 
 /** `pnpm db:seed` (`src/dev/seed.ts`): a made-up hospital, every desk with someone at it. */
 
@@ -75,6 +75,55 @@ describe("the development seed", () => {
 
     await expect(seedDevelopment()).rejects.toThrow(/seeded already/);
   }, 60_000);
+
+  // The plain seed's work, and four more at each step (eight at triage): one for the training, three for the people timed.
+  it("for the timed test, puts four more patients at every step of a visit", async () => {
+    const seeded = await seedDevelopment({ testDay: true });
+
+    const { default: app } = await import("@/app");
+    let ip = 0;
+    async function as(email: string) {
+      const { cookie } = await signIn(email, SEED_PASSWORD);
+      return async (route: string) => {
+        ip += 1;
+        const answer = await app.request(route, { headers: { cookie, "x-facility-id": seeded.facilityId, "x-forwarded-for": `10.253.1.${ip}` } });
+        expect(answer.status, route).toBe(200);
+        return answer.json();
+      };
+    }
+    const names = (rows: { patient: { name: string } }[]) => rows.map(r => r.patient.name);
+    const named = (people: readonly { givenName: string; familyName: string }[]) => people.map(p => `${p.givenName} ${p.familyName}`);
+
+    const clerk = await as(SEED_STAFF.clerk.email);
+    for (const p of TEST_DAY.returning)
+      expect((await clerk(`/patients?q=${encodeURIComponent(p.phone)}`)).patients).toHaveLength(1);
+
+    const doctor = await as(SEED_STAFF.doctor.email);
+    const points = (await doctor("/service-points")).servicePoints as { id: string; name: string; waiting: number }[];
+    expect(points.map(p => [p.name, p.waiting])).toEqual([["Triage", 10], ["Dental clinic", 0], ["General OPD", 10]]);
+    const nurse = await as(SEED_STAFF.nurse.email);
+    const triage = await nurse(`/service-points/${points.find(p => p.name === "Triage")!.id}/queue`);
+    expect(names(triage.entries)).toEqual(expect.arrayContaining(named(TEST_DAY.atTriage)));
+    const clinic = await doctor(`/service-points/${points.find(p => p.name === "General OPD")!.id}/queue`);
+    const back = clinic.entries.filter((e: { returnedWithResults: boolean }) => e.returnedWithResults);
+    expect(names(back)).toEqual(expect.arrayContaining(named(TEST_DAY.backWithResults)));
+    expect(names(clinic.entries)).toEqual(expect.arrayContaining(named(TEST_DAY.atTheClinic)));
+    expect(names(back).filter(n => named(TEST_DAY.atTheClinic).includes(n))).toEqual([]);
+
+    const lab = await (await as(SEED_STAFF.labTech.email))("/lab/worklist");
+    expect(names(lab.toCollect)).toEqual(expect.arrayContaining(named(TEST_DAY.toCollect)));
+    expect([lab.toCollect.length, lab.inLab.length, lab.toVerify.length]).toEqual([5, 4, 6]);
+    expect(names(lab.inLab)).toEqual(expect.arrayContaining(named(TEST_DAY.toResult)));
+    expect(names(lab.toVerify)).toEqual(expect.arrayContaining(named(TEST_DAY.toVerify)));
+
+    const pharmacy = await (await as(SEED_STAFF.pharmacist.email))("/pharmacy/worklist");
+    expect(names(pharmacy.waiting)).toEqual(expect.arrayContaining([...named(TEST_DAY.toPrepare), ...named(TEST_DAY.toHandOver)]));
+    expect(names(pharmacy.prepared)).toEqual(expect.arrayContaining(named(TEST_DAY.toHandOver)));
+    expect(pharmacy.prepared).toHaveLength(5);
+    const handOver = new Set(named(TEST_DAY.toHandOver));
+    const paid = pharmacy.prepared.filter((d: { patient: { name: string } }) => handOver.has(d.patient.name));
+    expect(paid.map((d: { unpaid: boolean }) => d.unpaid)).toEqual([false, false, false, false]);
+  }, 180_000);
 
   it("finds the medicines it stocks before writing anything, and stops there if the catalogue lacks one", async () => {
     await loadDrugCatalogue("code,generic_name,strength,form,dose_unit,route,controlled_schedule\nAMX-500-CAP,Amoxicillin,500 mg,Capsule,capsule,oral,\n");
