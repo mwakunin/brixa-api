@@ -391,6 +391,58 @@ async function acceptLocked(
   };
 }
 
+/** Why a facility's first admin was not invited again. */
+export class FirstAdminError extends Error {
+  constructor(readonly code: "not_found" | "admin_joined" | "facility_suspended", message: string) {
+    super(message);
+    this.name = "FirstAdminError";
+  }
+}
+
+/**
+ * Invites a facility's first admin again, for Brixa support: the email was
+ * typed wrong, or the link lapsed. Nobody at the facility can, since nobody
+ * has joined. The open invitation, if any, is withdrawn, so only the newest
+ * link works, and a press repeated leaves one that does.
+ *
+ * Only while nobody has ever joined (no membership, active or ended): from
+ * then on its admins decide who works there, and support has no way in.
+ *
+ * Takes the superadmin plane's own transaction, on the owner connection.
+ */
+export async function inviteFirstAdminAgain(
+  tx: AppDb,
+  input: { facilityId: string; email: string; name: string; invitedBy: string },
+): Promise<typeof invitations.$inferSelect> {
+  // One at a time per facility. Not FOR UPDATE: an acceptance holds its invitation while its membership
+  // checks this row (its foreign key), and this then waits for that invitation, so the two would deadlock.
+  const [facility] = await tx
+    .select({ status: facilities.status })
+    .from(facilities)
+    .where(eq(facilities.id, input.facilityId))
+    .for("no key update")
+    .limit(1);
+  if (!facility)
+    throw new FirstAdminError("not_found", "Not Found");
+  if (facility.status !== "active")
+    throw new FirstAdminError("facility_suspended", "This hospital is suspended, so nobody can join it");
+
+  // Locked before the memberships are read: an acceptance under way ends first, and its membership is then seen.
+  const open = await tx
+    .select({ id: invitations.id, email: invitations.email })
+    .from(invitations)
+    .where(and(eq(invitations.facilityId, input.facilityId), eq(invitations.status, "pending")))
+    .for("update");
+  const [joined] = await tx.select({ id: memberships.id }).from(memberships).where(eq(memberships.facilityId, input.facilityId)).limit(1);
+  if (joined)
+    throw new FirstAdminError("admin_joined", "Someone has already joined this hospital. Its administrator invites everyone else.");
+
+  for (const invitation of open)
+    await revokeInvitation(tx, { facilityId: input.facilityId, invitationId: invitation.id, actorId: input.invitedBy });
+
+  return createInvitation(tx, { ...input, roles: ["facility_admin"] });
+}
+
 /** Closes a pending invitation, so its link stops working. */
 export async function revokeInvitation(
   tx: AppDb,

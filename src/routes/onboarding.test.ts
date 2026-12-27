@@ -479,6 +479,109 @@ describe("the invitation, from email to first sign-in", () => {
   });
 });
 
+describe("inviting a facility's first admin again", () => {
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  async function awaiting() {
+    const superadmin = await signedInUser({ role: "superadmin" });
+    const { res, body } = await onboard(superadmin);
+    const facility = await res.json();
+    await drainOutbox();
+    const again = (admin: { name: string; email: string }, headers: Record<string, string> = superadmin.headers) =>
+      postJson(`/superadmin/facilities/${facility.id}/admin-invitation`, admin, headers);
+    const listed = async () => (await (await app.request("/superadmin/facilities", { headers: superadmin.headers })).json())
+      .facilities
+      .find((one: { id: string }) => one.id === facility.id);
+    return { facility, first: body.admin, again, listed };
+  }
+
+  it("sends a new link to a corrected address, and the first one stops working", async () => {
+    const { facility, first, again, listed } = await awaiting();
+    expect((await listed()).awaitedAdmin).toMatchObject(first);
+    const corrected = { name: "Wanjiru W. Kamau", email: nextEmail() };
+
+    const res = await again(corrected);
+
+    expect(res.status).toBe(201);
+    expect(await res.json()).toMatchObject(corrected);
+    expect((await listed()).awaitedAdmin).toMatchObject(corrected);
+    await drainOutbox();
+    expect((await accept({ token: tokenFor(first.email), password: NEW_PASSWORD })).status).toBe(404);
+    expect((await accept({ token: tokenFor(corrected.email), password: NEW_PASSWORD })).status).toBe(200);
+    expect(await db.select().from(memberships)).toMatchObject([{ facilityId: facility.id, roles: ["facility_admin"] }]);
+    expect((await listed()).awaitedAdmin).toBeNull();
+
+    const actions = (await db.select().from(auditLog).where(eq(auditLog.facilityId, facility.id))).map(a => a.action).sort();
+    expect(actions).toEqual(["facility.created", "invitation.created", "invitation.created", "invitation.revoked", "membership.granted"]);
+  });
+
+  it("sends to the same address again once the link has lapsed", async () => {
+    const { first, again, listed } = await awaiting();
+    await db.update(invitations).set({ expiresAt: new Date(Date.now() - 1000) });
+
+    expect((await again(first)).status).toBe(201);
+
+    expect(Date.parse((await listed()).awaitedAdmin.expiresAt)).toBeGreaterThan(Date.now());
+    await drainOutbox();
+    expect((await accept({ token: tokenFor(first.email), password: NEW_PASSWORD })).status).toBe(200);
+  });
+
+  it("is refused once anybody has joined, even after their access has ended", async () => {
+    const { first, again } = await awaiting();
+    await accept({ token: tokenFor(first.email), password: NEW_PASSWORD });
+
+    for (const isActive of [true, false]) {
+      await db.update(memberships).set({ isActive });
+      const res = await again({ name: "Somebody Else", email: nextEmail() });
+      expect(res.status).toBe(409);
+      expect((await res.json()).code).toBe("admin_joined");
+    }
+    expect(await db.select().from(invitations)).toHaveLength(1);
+  });
+
+  it("waits for an acceptance under way, and is then refused", async () => {
+    const { first, again } = await awaiting();
+    const holder = await pool.connect();
+    let both: Promise<Response[]> | undefined;
+    try {
+      await holder.query("BEGIN");
+      await holder.query("SELECT 1 FROM invitations FOR UPDATE");
+      const holderPid = Number((await holder.query("SELECT pg_backend_pid() AS pid")).rows[0].pid);
+      const accepting = accept({ token: tokenFor(first.email), password: NEW_PASSWORD });
+      expect(await waitForBlockedBackend(holderPid, 5000, 1)).toBe(true);
+      both = Promise.all([accepting, again({ name: "Somebody Else", email: nextEmail() })]);
+      expect(await waitForBlockedBackend(holderPid, 5000, 2)).toBe(true);
+      await holder.query("COMMIT");
+
+      expect((await both).map(res => res.status)).toEqual([200, 409]);
+    }
+    finally {
+      await holder.query("ROLLBACK").catch(() => {});
+      holder.release();
+      await both?.catch(() => {});
+    }
+    expect(await db.select().from(memberships)).toHaveLength(1);
+  });
+
+  it("is for platform staff only, at a facility that exists and is not suspended", async () => {
+    const { facility, first, again } = await awaiting();
+    const elsewhere = await makeFacility();
+    const admin = await signedInUserAt(elsewhere.id, ["facility_admin"]);
+    expect((await again(first, admin.headers)).status).toBe(403);
+    expect((await again(first, {})).status).toBe(401);
+
+    const superadmin = await signedInUser({ role: "superadmin" });
+    expect((await postJson(`/superadmin/facilities/${crypto.randomUUID()}/admin-invitation`, first, superadmin.headers)).status).toBe(404);
+
+    await pool.query("UPDATE facilities SET status = 'suspended' WHERE id = $1", [facility.id]);
+    const res = await again(first);
+    expect(res.status).toBe(409);
+    expect((await res.json()).code).toBe("facility_suspended");
+  });
+});
+
 describe("a facility admin inviting staff", () => {
   beforeEach(async () => {
     await resetDb();

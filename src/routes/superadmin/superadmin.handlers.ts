@@ -1,18 +1,18 @@
-import { asc, eq } from "drizzle-orm";
+import { asc, desc, eq, isNull } from "drizzle-orm";
 import * as HttpStatusCodes from "stoker/http-status-codes";
 
 import type { AppRouteHandler } from "@/lib/types";
 
 import db from "@/db";
-import { facilities, priceLists } from "@/db/schema";
+import { facilities, invitations, memberships, priceLists } from "@/db/schema";
 import { recordAudit } from "@/lib/audit";
 import { isUniqueViolation, pgConstraintName } from "@/lib/db-errors";
-import { createInvitation } from "@/lib/invitations";
+import { createInvitation, FirstAdminError, inviteFirstAdminAgain } from "@/lib/invitations";
 import { ACCESSION_SERIES, CLINICAL_SERIES, FISCAL_SERIES, registerSeries, STOCK_SERIES } from "@/lib/number-series";
 import { nudgingAfterCommit } from "@/lib/outbox-nudge";
 import { exportSignInLog, resetTwoStepSignIn, TwoFactorResetError } from "@/lib/sign-in-support";
 
-import type { CreateFacilityRoute, ExportSignInEventsRoute, ListFacilitiesRoute, ResetTwoFactorRoute, SetSmsSenderRoute } from "./superadmin.routes";
+import type { CreateFacilityRoute, ExportSignInEventsRoute, InviteFirstAdminRoute, ListFacilitiesRoute, ResetTwoFactorRoute, SetSmsSenderRoute } from "./superadmin.routes";
 
 /**
  * The superadmin plane runs on the OWNER connection, by design: creating a
@@ -130,9 +130,44 @@ export const listFacilities: AppRouteHandler<ListFacilitiesRoute> = async (c) =>
     .from(facilities)
     .orderBy(asc(facilities.name), asc(facilities.id));
 
+  // Where nobody has ever joined, the latest invitation is the first admin's: only a member can send any other.
+  const awaited = await db
+    .selectDistinctOn([invitations.facilityId], {
+      facilityId: invitations.facilityId,
+      name: invitations.name,
+      email: invitations.email,
+      expiresAt: invitations.expiresAt,
+    })
+    .from(invitations)
+    .leftJoin(memberships, eq(memberships.facilityId, invitations.facilityId))
+    .where(isNull(memberships.id))
+    .orderBy(invitations.facilityId, desc(invitations.createdAt));
+  const awaitedAt = new Map(awaited.map(({ facilityId, ...admin }) => [facilityId, awaitedAdmin(admin)]));
+
   return c.json({
-    facilities: rows.map(r => ({ ...r, createdAt: r.createdAt.toISOString() })),
+    facilities: rows.map(r => ({ ...r, createdAt: r.createdAt.toISOString(), awaitedAdmin: awaitedAt.get(r.id) ?? null })),
   }, HttpStatusCodes.OK);
+};
+
+function awaitedAdmin(invitation: { name: string; email: string; expiresAt: Date }) {
+  return { name: invitation.name, email: invitation.email, expiresAt: invitation.expiresAt.toISOString() };
+}
+
+/** A facility's first admin invited again, while nobody has joined it (lib/invitations.ts). */
+export const inviteFirstAdmin: AppRouteHandler<InviteFirstAdminRoute> = async (c) => {
+  const { id } = c.req.valid("param");
+  const { name, email } = c.req.valid("json");
+  try {
+    const invitation = await nudgingAfterCommit(() => db.transaction(tx => inviteFirstAdminAgain(tx, { facilityId: id, name, email, invitedBy: c.var.user!.id })));
+    return c.json(awaitedAdmin(invitation), HttpStatusCodes.CREATED);
+  }
+  catch (err) {
+    if (!(err instanceof FirstAdminError))
+      throw err;
+    if (err.code === "not_found")
+      return c.json({ message: err.message }, HttpStatusCodes.NOT_FOUND);
+    return c.json({ message: err.message, code: err.code }, HttpStatusCodes.CONFLICT);
+  }
 };
 
 /** Sets the sender a facility's SMS go out under, audited in its own log. */
