@@ -68,10 +68,10 @@ beforeEach(async () => {
   await created(await post("/goods-received", storekeeper, { storeId: pharmacy, supplier: "MEDS", checkedBy: h.admin.actor.membershipId, lines: [{ stockItemId: paracetamol, batchNumber: "P1", expiresOn: addDays(businessDate(), 300), units: 3000, totalCostCents: 300_000 }] }));
 });
 
-/** An open outpatient visit with a prescription; answers the order and its medicines' ids. */
-async function prescribed(items: Record<string, unknown>[] = [{ drugCode: "PCM-500-TAB", doseAmount: "1", frequency: "tds", durationDays: 5 }]) {
+/** An open visit, an outpatient's unless said, with a prescription; answers the order and its medicines' ids. */
+async function prescribed(items: Record<string, unknown>[] = [{ drugCode: "PCM-500-TAB", doseAmount: "1", frequency: "tds", durationDays: 5 }], kind: "opd" | "emergency" = "opd") {
   const patientId = await h.patient();
-  const visit = await created(await post("/encounters", h.nurse, { patientId, kind: "opd" }));
+  const visit = await created(await post("/encounters", h.nurse, { patientId, kind }));
   const order = await created(await post(`/encounters/${visit.id}/prescriptions`, doctor, { items }));
   // A medicine goes by its catalogue code.
   const given = order.items as { id: string; code: string }[];
@@ -102,7 +102,7 @@ describe("dispensing a prescription", () => {
 
     const dispense = await created(await prepare({ orderId: rx.orderId, lines: [{ orderItemId: rx.medicines[0], stockItemId: paracetamol }] }));
 
-    expect(dispense).toMatchObject({ status: "prepared", unpaid: true, store: { name: "Pharmacy" } });
+    expect(dispense).toMatchObject({ status: "prepared", unpaid: true, payLater: null, store: { name: "Pharmacy" } });
     // 15 tablets at KES 2.50 is KES 37.50, charged as KES 38: whole shillings, once.
     expect(dispense.lines).toEqual([expect.objectContaining({ quantity: 15, completes: true, amountCents: 3800, batches: [expect.objectContaining({ batchNumber: "P1", quantity: 15 })] })]);
     expect(await shelf()).toBe(2985);
@@ -120,6 +120,17 @@ describe("dispensing a prescription", () => {
     expect((await (await call("GET", "/pharmacy/worklist", h.facility.id, pharmacist)).json()).waiting).toEqual([]);
     const actions = (await db.select({ action: auditLog.action }).from(auditLog).where(eq(auditLog.entityId, rx.encounterId))).map(a => a.action);
     expect(actions).toEqual(expect.arrayContaining(["dispense.prepared", "dispense.handed_over"]));
+  });
+
+  it("says an emergency's medicines are paid later while they are owed, never unpaid, and neither once paid", async () => {
+    const rx = await prescribed(undefined, "emergency");
+    const dispense = await created(await prepare({ orderId: rx.orderId, lines: [{ orderItemId: rx.medicines[0], stockItemId: paracetamol }] }));
+    expect(dispense).toMatchObject({ unpaid: false, payLater: "emergency" });
+
+    const bill = await (await post(`/encounters/${rx.encounterId}/bill-now`, h.cashier)).json();
+    await created(await post("/payments", h.cashier, { patientId: rx.patientId, method: "bank", reference: "BANK 0001", amountCents: bill.totalCents, invoiceId: bill.id }));
+    const { prepared } = await (await call("GET", "/pharmacy/worklist", h.facility.id, pharmacist)).json();
+    expect(prepared).toEqual([expect.objectContaining({ id: dispense.id, unpaid: false, payLater: null })]);
   });
 
   it("gives a medicine in parts, never more than is owed", async () => {
