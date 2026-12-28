@@ -46,6 +46,12 @@ const OWNER_ALLOWLIST = new Map([
     + "Better Auth's tables and the log in one transaction",
   ],
   [
+    "lib/superadmins.ts",
+    "a superadmin's email changed, or a superadmin turned off, by a command "
+    + "on the server and no route: each writes Better Auth's tables and the "
+    + "log in one transaction",
+  ],
+  [
     "lib/invitations.ts",
     "accepting arrives from an emailed link with no session and no facility; "
     + "the token's hash is the whole lookup and yields only the facility of "

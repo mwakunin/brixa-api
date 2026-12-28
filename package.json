@@ -21,6 +21,8 @@
     "db:migrate:test": "cross-env NODE_ENV=test drizzle-kit migrate",
     "db:migrate:deploy": "node ./dist/src/db/migrate.js",
     "superadmin:create": "tsx src/cli/create-superadmin.ts",
+    "superadmin:change-email": "tsx src/cli/change-superadmin-email.ts",
+    "superadmin:end": "tsx src/cli/end-superadmin.ts",
     "outbox:drain": "tsx src/cli/drain-outbox.ts",
     "job:run": "tsx src/cli/run-job.ts",
     "icd11:load": "tsx src/cli/load-icd11.ts",

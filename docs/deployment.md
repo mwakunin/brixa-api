@@ -205,6 +205,10 @@ alias dc='docker compose --env-file /etc/brixa/compose.env -f /opt/brixa/compose
 7. **The migrations:** `dc run --rm api node ./dist/src/db/migrate.js`.
 8. **Reference data,** as §3 says, with `dc run --rm -v "$PWD:/data:ro" api` in place of `docker run --rm --env-file .env.production -v "$PWD:/data:ro" <image>`.
 9. **The first superadmin:** `dc run --rm api node ./dist/src/cli/create-superadmin.js --email <email> --name "<name>"`. It prints the password once.
+   - **One for each person,** never shared, at an address on your own domain that will be kept.
+   - **To change a superadmin's email:** `dc run --rm api node ./dist/src/cli/change-superadmin-email.js --email <old> --to <new>`. The password and authenticator stay the same, every device is signed out, and both addresses are told.
+   - **To turn one off,** such as someone who has left: `dc run --rm api node ./dist/src/cli/end-superadmin.js --email <email> --reason "<why>"`. The last one cannot be turned off. No command turns one back on: create another, with a different email.
+   - Both are kept in the sign-in log, which cannot say who ran them, only that it was done on the server.
 10. **Everything else:** `dc up -d`. Caddy gets the certificates on the first request. Check `curl -fsS https://api.<domain>/health`, then sign in to `https://app.<domain>`.
 11. **The timers:**
 

@@ -1107,6 +1107,13 @@
       "when": 1797956454250,
       "tag": "0157_shift_closed_by",
       "breakpoints": true
+    },
+    {
+      "idx": 158,
+      "version": "7",
+      "when": 1798416209756,
+      "tag": "0158_superadmin_events",
+      "breakpoints": true
     }
   ]
 }
