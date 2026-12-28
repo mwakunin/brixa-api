@@ -599,6 +599,16 @@ describe("inviting a facility's first admin again", () => {
     expect((await accept({ token: tokenFor(first.email), password: NEW_PASSWORD })).status).toBe(200);
   });
 
+  // Two invitations sent at once can be saved in the other order from the times they carry.
+  it("lists the invitation that works, even when a withdrawn one is dated later", async () => {
+    const { first, again, listed } = await awaiting();
+    const corrected = { name: "Wanjiru W. Kamau", email: nextEmail() };
+    await again(corrected);
+    await db.update(invitations).set({ createdAt: new Date(Date.now() + 60_000) }).where(eq(invitations.email, first.email));
+
+    expect((await listed()).awaitedAdmin).toMatchObject(corrected);
+  });
+
   it("is refused once anybody has joined, even after their access has ended", async () => {
     const { first, again } = await awaiting();
     await accept({ token: tokenFor(first.email), password: NEW_PASSWORD });
@@ -615,23 +625,23 @@ describe("inviting a facility's first admin again", () => {
   it("waits for an acceptance under way, and is then refused", async () => {
     const { first, again } = await awaiting();
     const holder = await pool.connect();
-    let both: Promise<Response[]> | undefined;
+    const asked: Promise<Response>[] = [];
     try {
       await holder.query("BEGIN");
       await holder.query("SELECT 1 FROM invitations FOR UPDATE");
       const holderPid = Number((await holder.query("SELECT pg_backend_pid() AS pid")).rows[0].pid);
-      const accepting = accept({ token: tokenFor(first.email), password: NEW_PASSWORD });
+      asked.push(Promise.resolve(accept({ token: tokenFor(first.email), password: NEW_PASSWORD })));
       expect(await waitForBlockedBackend(holderPid, 5000, 1)).toBe(true);
-      both = Promise.all([accepting, again({ name: "Somebody Else", email: nextEmail() })]);
+      asked.push(Promise.resolve(again({ name: "Somebody Else", email: nextEmail() })));
       expect(await waitForBlockedBackend(holderPid, 5000, 2)).toBe(true);
       await holder.query("COMMIT");
 
-      expect((await both).map(res => res.status)).toEqual([200, 409]);
+      expect((await Promise.all(asked)).map(res => res.status)).toEqual([200, 409]);
     }
     finally {
       await holder.query("ROLLBACK").catch(() => {});
       holder.release();
-      await both?.catch(() => {});
+      await Promise.allSettled(asked);
     }
     expect(await db.select().from(memberships)).toHaveLength(1);
   });

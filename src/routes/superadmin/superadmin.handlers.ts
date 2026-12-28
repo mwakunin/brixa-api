@@ -1,4 +1,4 @@
-import { asc, desc, eq, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, isNull } from "drizzle-orm";
 import * as HttpStatusCodes from "stoker/http-status-codes";
 
 import type { AppRouteHandler } from "@/lib/types";
@@ -181,7 +181,7 @@ export const listFacilities: AppRouteHandler<ListFacilitiesRoute> = async (c) =>
     .from(facilities)
     .orderBy(asc(facilities.name), asc(facilities.id));
 
-  // Where nobody has ever joined, the latest invitation is the first admin's: only a member can send any other.
+  // Where nobody has ever joined, the one invitation not withdrawn is the first admin's: only a member can send any other.
   const awaited = await db
     .selectDistinctOn([invitations.facilityId], {
       facilityId: invitations.facilityId,
@@ -191,7 +191,7 @@ export const listFacilities: AppRouteHandler<ListFacilitiesRoute> = async (c) =>
     })
     .from(invitations)
     .leftJoin(memberships, eq(memberships.facilityId, invitations.facilityId))
-    .where(isNull(memberships.id))
+    .where(and(isNull(memberships.id), eq(invitations.status, "pending")))
     .orderBy(invitations.facilityId, desc(invitations.createdAt));
   const awaitedAt = new Map(awaited.map(({ facilityId, ...admin }) => [facilityId, awaitedAdmin(admin)]));
 

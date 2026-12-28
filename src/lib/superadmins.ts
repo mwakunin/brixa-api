@@ -1,9 +1,9 @@
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 
 import type { AppDb } from "@/db";
 
 import db from "@/db";
-import { session, user, verification } from "@/db/schema";
+import { account, session, user, verification } from "@/db/schema";
 
 import { isUniqueViolation } from "./db-errors";
 import { sendEmail } from "./email";
@@ -62,7 +62,8 @@ async function tell(name: string, addresses: string[], subject: string, news: st
  * Moves a superadmin to another email, keeping the account, its password and
  * its authenticator. Every session ends, and so does every sign-in waiting
  * for a code and every password reset link, which went to the old mailbox
- * and would still work for an hour. Both addresses are told.
+ * and would still work for an hour. Both addresses are told, and one whose
+ * notice could not be sent is named in what this returns.
  */
 export async function changeSuperadminEmail(input: { email: string; newEmail: string }): Promise<SuperadminChanged> {
   const from = input.email.trim().toLowerCase();
@@ -79,6 +80,8 @@ export async function changeSuperadminEmail(input: { email: string; newEmail: st
     await tx.update(user).set({ email: to, emailVerified: true }).where(eq(user.id, person.id));
     await tx.delete(session).where(eq(session.userId, person.id));
     await tx.delete(verification).where(eq(verification.value, person.id));
+    // A fence for a sign-in already under way: like a password change, this time refuses it a session (lib/auth.ts).
+    await tx.update(account).set({ updatedAt: new Date() }).where(and(eq(account.userId, person.id), eq(account.providerId, "credential")));
     await recordSignInEvent({ event: "email_changed", userId: person.id, note: `${from} to ${to}` }, tx);
     return { name: person.name, superadmins: all.map(one => (one.id === person.id ? to : one.email)) };
   }).catch((err: unknown) => {

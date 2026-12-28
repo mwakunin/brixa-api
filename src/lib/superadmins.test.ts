@@ -1,12 +1,14 @@
 import { desc, eq } from "drizzle-orm";
-import { beforeEach, describe, expect, it } from "vitest";
+import { setTimeout as sleep } from "node:timers/promises";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import app from "@/app";
-import db from "@/db";
-import { session, signInEvents, user } from "@/db/schema";
-import { appOrigin } from "@/lib/auth";
+import db, { pool } from "@/db";
+import { session, signInEvents, user, verification } from "@/db/schema";
+import { developmentCode } from "@/dev/two-factor";
+import { appOrigin, auth } from "@/lib/auth";
 import { sentEmails } from "@/lib/email";
-import { addMembership, makeFacility, nextEmail, nextIp, postJson, resetDb, signedInUser, signIn, TEST_PASSWORD } from "@/test/helpers";
+import { addMembership, cookieFrom, createTestAccount, makeFacility, nextEmail, nextIp, postJson, resetDb, signedInUser, signIn, TEST_PASSWORD, waitForBlockedBackend } from "@/test/helpers";
 
 import { changeSuperadminEmail, endSuperadmin } from "./superadmins";
 
@@ -54,6 +56,56 @@ describe("changing a superadmin's email", () => {
 
     const reset = await postJson("/api/auth/reset-password", { token, newPassword: NEW_PASSWORD }, { "x-forwarded-for": nextIp(), "origin": appOrigin });
     expect(reset.status).toBe(400);
+  });
+
+  // It has found the account by its old address, and is about to send the link there.
+  it("sends no link for a password reset asked for while the email is changing", async () => {
+    const support = await signedInUser({ role: "superadmin" });
+    const holder = await pool.connect();
+    let asking: Promise<Response> | undefined;
+    try {
+      await holder.query("BEGIN");
+      await holder.query("UPDATE \"user\" SET email = $1 WHERE id = $2", [nextEmail(), support.id]);
+      await holder.query("DELETE FROM verification WHERE value = $1", [support.id]);
+      const holderPid = Number((await holder.query("SELECT pg_backend_pid() AS pid")).rows[0].pid);
+      asking = Promise.resolve(postJson("/api/auth/request-password-reset", { email: support.email }, { "x-forwarded-for": nextIp(), "origin": appOrigin }));
+      expect(await waitForBlockedBackend(holderPid, 5000)).toBe(true);
+      await holder.query("COMMIT");
+
+      expect((await asking).status).toBe(200);
+    }
+    finally {
+      await holder.query("ROLLBACK").catch(() => {});
+      holder.release();
+      await asking?.catch(() => {});
+    }
+    expect(sentEmails.filter(mail => mail.to === support.email)).toEqual([]);
+    expect(await db.select().from(verification).where(eq(verification.value, support.id))).toEqual([]);
+  });
+
+  // It has spent its challenge, and is about to make its session.
+  it("refuses a session to a sign-in finishing as the email changes", async () => {
+    const email = nextEmail();
+    const support = await createTestAccount(email, "Brixa Support", "superadmin");
+    const waiting = cookieFrom((await passwordSignIn(email)).headers.get("set-cookie")!);
+    const { internalAdapter } = await auth.$context;
+    const spend = internalAdapter.consumeVerificationValue.bind(internalAdapter);
+    let changed: Awaited<ReturnType<typeof changeSuperadminEmail>> | undefined;
+    const spy = vi.spyOn(internalAdapter, "consumeVerificationValue").mockImplementation(async (identifier) => {
+      const spent = await spend(identifier);
+      if (identifier.startsWith("2fa-") && !identifier.startsWith("2fa-attempts-") && !changed) {
+        await sleep(5);
+        changed = await changeSuperadminEmail({ email, newEmail: nextEmail() });
+      }
+      return spent;
+    });
+
+    const res = await postJson("/api/auth/two-factor/verify-totp", { code: await developmentCode() }, { "cookie": waiting, "origin": appOrigin, "x-forwarded-for": nextIp() });
+    spy.mockRestore();
+
+    expect(changed).toBeDefined();
+    expect(res.ok).toBe(false);
+    expect(await db.select().from(session).where(eq(session.userId, support.id))).toEqual([]);
   });
 
   it("refuses an address in use, the same address, and anyone who is not a superadmin, and changes nothing", async () => {
