@@ -149,7 +149,7 @@ describe("m-Pesa settings", () => {
     expect(await drainOutbox()).toMatchObject({ retried: 1 });
 
     const { settings } = await (await call("GET", "/mpesa/settings", h.facility.id, h.admin)).json();
-    expect(settings).toMatchObject({ urlsRegisteredAt: null, lastRegistrationError: expect.stringContaining("Invalid ShortCode") });
+    expect(settings).toMatchObject({ urlsRegisteredAt: null, lastRegistrationError: expect.stringContaining("Invalid ShortCode"), lastRegistrationAt: expect.any(String) });
   });
 });
 

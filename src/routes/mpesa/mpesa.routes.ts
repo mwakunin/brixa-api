@@ -33,6 +33,8 @@ const SettingsSchema = z.object({
   /** Null until Safaricom accepts the paybill's callback URLs. */
   urlsRegisteredAt: z.string().nullable(),
   lastRegistrationError: z.string().nullable(),
+  /** When Safaricom was last asked and how it went was known; null until then. */
+  lastRegistrationAt: z.string().nullable(),
   /** Contain this facility's secret callback token. */
   callbackUrls: z.object({ confirmation: z.string(), validation: z.string(), stk: z.string() }),
   /** When the callback token was last replaced, if ever. */

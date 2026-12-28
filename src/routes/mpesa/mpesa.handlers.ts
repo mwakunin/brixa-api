@@ -35,6 +35,7 @@ function settingsJson(settings: NonNullable<Awaited<ReturnType<typeof mpesa.sett
   return {
     ...settings,
     urlsRegisteredAt: settings.urlsRegisteredAt?.toISOString() ?? null,
+    lastRegistrationAt: settings.lastRegistrationAt?.toISOString() ?? null,
     callbackTokenRotatedAt: settings.callbackTokenRotatedAt?.toISOString() ?? null,
     previousToken: settings.previousToken && { until: settings.previousToken.until?.toISOString() ?? null },
   };

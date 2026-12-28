@@ -22,12 +22,18 @@ const overlap = (a: string, b: string) => a.startsWith(b) || b.startsWith(a);
 /** Matches the `number_series_prefix_shape` CHECK. */
 const prefixSchema = z.string().trim().regex(/^[A-Z0-9/-]{1,12}$/i, "Letters, digits, / or -, at most 12");
 
-export const CreateFacilitySchema = z.object({
+/** What a facility is, as given at onboarding and corrected after it. */
+const detailsSchema = z.object({
   name: facilityNameSchema,
   /** Kenya Master Health Facility List code. */
   kmhfrCode: z.string().trim().regex(/^[0-9A-Z-]{1,20}$/i, "A KMHFR facility code"),
   kephLevel: z.number().int().min(1).max(6),
-  county: z.string().trim().min(2).max(100).optional(),
+  county: z.string().trim().min(2).max(100),
+});
+
+export const CreateFacilitySchema = z.object({
+  ...detailsSchema.shape,
+  county: detailsSchema.shape.county.optional(),
   /**
    * The facility's own prefixes, and where to continue counting from when it
    * moves from a paper register (SCHEMA.md §6).
@@ -62,6 +68,12 @@ export const CreateFacilitySchema = z.object({
   }),
 });
 
+/** Only the fields to correct; a null county takes it off. */
+const CorrectFacilityBodySchema = z
+  .strictObject({ ...detailsSchema.shape, county: detailsSchema.shape.county.nullable() })
+  .partial()
+  .refine(b => Object.values(b).some(value => value !== undefined), { message: "Give at least one field to correct" });
+
 const FirstAdminBodySchema = z.strictObject({
   name: personNameSchema,
   email: z.email().max(254),
@@ -84,6 +96,7 @@ const FacilitySummarySchema = z.object({
   name: z.string(),
   kmhfrCode: z.string(),
   kephLevel: z.number().int(),
+  county: z.string().nullable(),
   status: z.enum(["active", "suspended"]),
   createdAt: z.string(),
 });
@@ -132,6 +145,34 @@ export const listFacilities = createRoute({
     ),
     [HttpStatusCodes.UNAUTHORIZED]: jsonContent(unauthorizedSchema, "Not signed in"),
     [HttpStatusCodes.FORBIDDEN]: jsonContent(forbiddenSchema, "Not platform staff"),
+  },
+});
+
+export const correctFacility = createRoute({
+  tags,
+  method: "patch",
+  path: "/superadmin/facilities/{id}",
+  summary: "Correct a facility's name, KMHFR code, level or county",
+  description:
+    "For what was typed wrong at onboarding, or has changed since. Only the "
+    + "fields sent are changed. A document already issued keeps what it was "
+    + "issued with; the next one prints the correction. Audited in the "
+    + "facility's log, with the old and new values.",
+  middleware: superadminOnly,
+  request: {
+    params: z.object({ id: z.uuid() }),
+    body: jsonContentRequired(CorrectFacilityBodySchema, "What to correct"),
+  },
+  responses: {
+    [HttpStatusCodes.OK]: jsonContent(FacilitySummarySchema, "Corrected"),
+    [HttpStatusCodes.UNAUTHORIZED]: jsonContent(unauthorizedSchema, "Not signed in"),
+    [HttpStatusCodes.FORBIDDEN]: jsonContent(forbiddenSchema, "Not platform staff"),
+    [HttpStatusCodes.NOT_FOUND]: jsonContent(createMessageObjectSchema("Not Found"), "No such facility"),
+    [HttpStatusCodes.CONFLICT]: jsonContent(
+      createMessageObjectSchema("A facility with that KMHFR code already exists"),
+      "Duplicate KMHFR code",
+    ),
+    [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(CorrectFacilityBodySchema), "Invalid request"),
   },
 });
 
@@ -266,6 +307,7 @@ export const resetTwoFactor = createRoute({
 
 export type CreateFacilityRoute = typeof createFacility;
 export type ListFacilitiesRoute = typeof listFacilities;
+export type CorrectFacilityRoute = typeof correctFacility;
 export type InviteFirstAdminRoute = typeof inviteFirstAdmin;
 export type SetSmsSenderRoute = typeof setSmsSender;
 export type ExportSignInEventsRoute = typeof exportSignInEvents;

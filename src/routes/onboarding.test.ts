@@ -479,6 +479,77 @@ describe("the invitation, from email to first sign-in", () => {
   });
 });
 
+describe("correcting a facility's name, code, level and county", () => {
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  async function onboarded() {
+    const superadmin = await signedInUser({ role: "superadmin" });
+    const facility = await (await onboard(superadmin)).res.json();
+    const correct = (body: Record<string, unknown>, headers: Record<string, string> = superadmin.headers, id: string = facility.id) =>
+      app.request(`/superadmin/facilities/${id}`, {
+        method: "PATCH",
+        headers: { ...headers, "content-type": "application/json", "x-forwarded-for": nextIp() },
+        body: JSON.stringify(body),
+      });
+    const corrections = async () => (await db.select().from(auditLog).where(eq(auditLog.facilityId, facility.id))).filter(entry => entry.action === "facility.updated");
+    return { superadmin, facility, correct, corrections };
+  }
+
+  it("changes only what is sent, and records the old and new values in the facility's log", async () => {
+    const { superadmin, facility, correct, corrections } = await onboarded();
+
+    const res = await correct({ name: " Amani Mission Hospital ", kmhfrCode: "amn-2" });
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ id: facility.id, name: "Amani Mission Hospital", kmhfrCode: "AMN-2", kephLevel: 4, county: "Nakuru" });
+    expect(await corrections()).toMatchObject([{
+      actorId: superadmin.id,
+      summary: "Brixa support corrected the facility's name, KMHFR code",
+      detail: { name: { from: "Amani Hospital", to: "Amani Mission Hospital" }, kmhfrCode: { from: "12345", to: "AMN-2" } },
+    }]);
+    const listed = await (await app.request("/superadmin/facilities", { headers: superadmin.headers })).json();
+    expect(listed.facilities).toMatchObject([{ name: "Amani Mission Hospital", kmhfrCode: "AMN-2", county: "Nakuru" }]);
+  });
+
+  it("takes the county off, and records nothing when nothing changes, as when a press is sent again", async () => {
+    const { correct, corrections } = await onboarded();
+
+    for (let press = 0; press < 2; press++)
+      expect(await (await correct({ kephLevel: 5, county: null })).json()).toMatchObject({ kephLevel: 5, county: null });
+
+    expect(await corrections()).toHaveLength(1);
+  });
+
+  it("refuses a code another facility has, and changes nothing", async () => {
+    const { facility, correct, corrections } = await onboarded();
+    const other = await makeFacility();
+
+    const res = await correct({ name: "Another Name", kmhfrCode: other.kmhfrCode });
+
+    expect(res.status).toBe(409);
+    expect(await db.select().from(facilities).where(eq(facilities.id, facility.id))).toMatchObject([{ name: "Amani Hospital", kmhfrCode: "12345" }]);
+    expect(await corrections()).toEqual([]);
+  });
+
+  it("refuses a body with nothing to correct, a field it does not correct, and a name of more than one line", async () => {
+    const { correct } = await onboarded();
+    for (const body of [{}, { name: "Amani Hospital", status: "suspended" }, { name: "Amani\nHospital" }, { kephLevel: 7 }, { county: "" }])
+      expect((await correct(body)).status, JSON.stringify(body)).toBe(422);
+  });
+
+  it("is for platform staff only, at a facility that exists", async () => {
+    const { facility, correct } = await onboarded();
+    const admin = await signedInUserAt(facility.id, ["facility_admin"]);
+    expect((await correct({ kephLevel: 5 }, admin.headers)).status).toBe(403);
+    expect((await correct({ kephLevel: 5 }, {})).status).toBe(401);
+
+    const superadmin = await signedInUser({ role: "superadmin" });
+    expect((await correct({ kephLevel: 5 }, superadmin.headers, crypto.randomUUID())).status).toBe(404);
+  });
+});
+
 describe("inviting a facility's first admin again", () => {
   beforeEach(async () => {
     await resetDb();
