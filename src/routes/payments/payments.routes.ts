@@ -77,6 +77,10 @@ const PaymentSchema = z.object({
   reversedAt: z.string().nullable(),
   reversalReason: z.string().nullable(),
   reversalRequestId: ReversalRequestIdSchema,
+  /** Its code allowed for one more payment today, and not used yet. */
+  codeAllowed: z.object({ byName: z.string().nullable(), at: z.string() }).nullable(),
+  /** Whether a bank transfer was found on the bank's statement, as last marked; null until looked for. */
+  bankCheck: z.object({ outcome: z.enum(["found", "not_found"]), byName: z.string().nullable(), at: z.string() }).nullable(),
   /** Credit still on the account from this payment: not applied to a bill, nor refunded. */
   unallocatedCents: z.number().int(),
   allocations: z.array(AllocationSchema),
@@ -106,7 +110,9 @@ export const recordPayment = createRoute({
   method: "post",
   path: "/payments",
   summary: "Receive a payment",
-  description: "Issues its receipt. Cash and card need my open shift.",
+  description:
+    "Issues its receipt. Cash and card need my open shift. A bank transfer whose code a standing payment already has "
+    + "is refused (`reference_used`), naming that receipt, unless finance allowed the code once more today.",
   middleware: [cashiersOnly] as const,
   request: { headers: facilityHeaders, body: jsonContentRequired(RecordBodySchema, "The payment") },
   responses: {
@@ -190,6 +196,77 @@ export const reversePayment = createRoute({
   },
 });
 
+export const allowCodeAgain = createRoute({
+  tags,
+  method: "post",
+  path: "/payments/{id}/code-allowances",
+  summary: "Allow a payment's code once more",
+  description: "For one bank transfer that paid for two: one more payment with this code may be taken today, by somebody other than whoever allows it.",
+  middleware: [financeOnly] as const,
+  request: { headers: facilityHeaders, params: IdParamsSchema, body: jsonContentRequired(ReasonSchema, "Why") },
+  responses: {
+    [HttpStatusCodes.CREATED]: jsonContent(PaymentSchema, "Allowed"),
+    [HttpStatusCodes.CONFLICT]: jsonContent(RefusalSchema, "Not possible as asked"),
+    [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(ReasonSchema), "Invalid request"),
+    ...tenantResponses,
+  },
+});
+
+const BankCheckBodySchema = z.strictObject({ outcome: z.enum(["found", "not_found"]) });
+
+export const checkBankPayment = createRoute({
+  tags,
+  method: "post",
+  path: "/payments/{id}/bank-checks",
+  summary: "Mark a bank transfer found on the bank's statement, or not",
+  description: "Not by whoever took it. Marked again, the latest stands. No money changes: one not found is reversed as any other payment is.",
+  middleware: [financeOnly] as const,
+  request: { headers: facilityHeaders, params: IdParamsSchema, body: jsonContentRequired(BankCheckBodySchema, "Found or not") },
+  responses: {
+    [HttpStatusCodes.CREATED]: jsonContent(PaymentSchema, "Marked"),
+    [HttpStatusCodes.CONFLICT]: jsonContent(RefusalSchema, "Not possible as asked"),
+    [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(BankCheckBodySchema), "Invalid request"),
+    ...tenantResponses,
+  },
+});
+
+const BankPaymentSchema = z.object({
+  id: z.uuid(),
+  receiptNumber: z.string(),
+  amountCents: z.number().int(),
+  /** The code typed when it was taken. */
+  reference: z.string(),
+  receivedAt: z.string(),
+  receivedBy: z.uuid().nullable(),
+  receivedByName: z.string().nullable(),
+  patient: PaymentPatientSchema,
+  /** The other standing receipts with the same code: one line on the statement paid for them all. */
+  sameCodeReceipts: z.array(z.string()),
+  /** Who last marked it, and when; null while it waits. */
+  checkedByName: z.string().nullable(),
+  checkedAt: z.string().nullable(),
+  reversalRequestId: ReversalRequestIdSchema,
+});
+
+const BankPaymentsQuerySchema = z.object({ show: z.enum(["waiting", "not_found", "found"]).default("waiting") });
+
+export const listBankPayments = createRoute({
+  tags,
+  method: "get",
+  path: "/bank-payments",
+  summary: "Bank transfers to look for on the bank's statement",
+  description:
+    "Standing ones: `waiting` to be looked for and `not_found`, oldest first; `found`, last marked first. At most "
+    + "100, with how many wait and how many were not found in all. Audited.",
+  middleware: [financeOnly] as const,
+  request: { headers: facilityHeaders, query: BankPaymentsQuerySchema },
+  responses: {
+    [HttpStatusCodes.OK]: jsonContent(z.object({ payments: z.array(BankPaymentSchema), waiting: z.number().int(), notFound: z.number().int() }), "Bank transfers"),
+    [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(BankPaymentsQuerySchema), "Unknown filter"),
+    ...tenantResponses,
+  },
+});
+
 const AllocateBodySchema = z.object({
   invoiceId: z.uuid(),
   /** Defaults to as much as the payment has left and the bill owes. */
@@ -255,6 +332,9 @@ export type RecordPaymentRoute = typeof recordPayment;
 export type SearchPaymentsRoute = typeof searchPayments;
 export type GetPaymentRoute = typeof getPayment;
 export type ReversePaymentRoute = typeof reversePayment;
+export type AllowCodeAgainRoute = typeof allowCodeAgain;
+export type CheckBankPaymentRoute = typeof checkBankPayment;
+export type ListBankPaymentsRoute = typeof listBankPayments;
 export type AllocatePaymentRoute = typeof allocatePayment;
 export type ReverseAllocationRoute = typeof reverseAllocation;
 export type GetAccountRoute = typeof getAccount;

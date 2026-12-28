@@ -1114,6 +1114,13 @@
       "when": 1798416209756,
       "tag": "0158_superadmin_events",
       "breakpoints": true
+    },
+    {
+      "idx": 159,
+      "version": "7",
+      "when": 1798492150816,
+      "tag": "0159_bank_payments",
+      "breakpoints": true
     }
   ]
 }

@@ -418,6 +418,9 @@ export const auditLog = pgTable("audit_log", {
     | "payment.reversal_rejected"
     | "payment.reversal_withdrawn"
     | "payment.reversals_listed"
+    | "payment.reference_allowed"
+    | "payment.bank_checked"
+    | "payment.bank_payments_listed"
     | "stand_in.named"
     | "stand_in.ended"
     | "approval.listed"
@@ -4056,6 +4059,8 @@ export const payments = pgTable("payments", {
   index("payments_encounter_index").on(t.encounterId),
   // The takings, and finding a payment by its day (lib/takings.ts, lib/payments.ts).
   index("payments_received_index").on(t.facilityId, t.receivedAt),
+  // Whether a bank transfer's code was used before (lib/payments.ts).
+  index("payments_reference_index").on(t.facilityId, sql`upper(replace(${t.reference}, ' ', ''))`),
   oneOf("payments_method_known", t.method, ["cash", "card", "bank", "mpesa_c2b", "mpesa_stk"]),
   check("payments_amount_whole_shillings", sql`${t.amountCents} > 0 AND ${t.amountCents} % 100 = 0`),
   check(
@@ -4071,6 +4076,52 @@ export const payments = pgTable("payments", {
       OR (${t.reversedAt} IS NOT NULL AND ${t.reversedBy} IS NOT NULL AND ${t.reversalReason} IS NOT NULL AND length(btrim(${t.reversalReason})) > 0
           AND (${t.receivedBy} IS NULL OR ${t.reversedBy} <> ${t.receivedBy}))`,
   ),
+]);
+
+/**
+ * Finance letting a payment's code be used once more, as for one bank
+ * transfer that paid for two patients: with why, for one more payment, on the
+ * day it is given and by somebody else (lib/bank-payments.ts). Used once,
+ * never edited or removed.
+ */
+export const paymentReferenceAllowances = pgTable("payment_reference_allowances", {
+  id: uuid().primaryKey().defaultRandom(),
+  facilityId: uuid().notNull().references(() => facilities.id),
+  /** The payment that has the code. */
+  paymentId: uuid().notNull(),
+  reason: text().notNull(),
+  allowedBy: uuid().notNull(),
+  allowedAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
+  /** The payment then taken with the same code; null until one is. */
+  usedByPaymentId: uuid(),
+}, t => [
+  foreignKey({ name: "payment_reference_allowances_payment_fk", columns: [t.facilityId, t.paymentId], foreignColumns: [payments.facilityId, payments.id] }),
+  foreignKey({ name: "payment_reference_allowances_used_by_fk", columns: [t.facilityId, t.usedByPaymentId], foreignColumns: [payments.facilityId, payments.id] }),
+  foreignKey({ name: "payment_reference_allowances_allowed_by_fk", columns: [t.facilityId, t.allowedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
+  uniqueIndex("payment_reference_allowances_used_by_key").on(t.usedByPaymentId),
+  index("payment_reference_allowances_payment_index").on(t.paymentId),
+  check("payment_reference_allowances_reason", sql`length(btrim(${t.reason})) > 0`),
+  check("payment_reference_allowances_another", sql`${t.usedByPaymentId} IS NULL OR ${t.usedByPaymentId} <> ${t.paymentId}`),
+]);
+
+/**
+ * A bank transfer looked for on the bank's statement by finance, never by
+ * whoever took it: found, or not (lib/bank-payments.ts). Brixa hears nothing
+ * from the bank, so until then its receipt rests on what was typed. The
+ * latest is what stands; append-only, so one marked in error is marked again.
+ */
+export const bankPaymentChecks = pgTable("bank_payment_checks", {
+  id: uuid().primaryKey().defaultRandom(),
+  facilityId: uuid().notNull().references(() => facilities.id),
+  paymentId: uuid().notNull(),
+  outcome: text().$type<"found" | "not_found">().notNull(),
+  checkedBy: uuid().notNull(),
+  checkedAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
+}, t => [
+  foreignKey({ name: "bank_payment_checks_payment_fk", columns: [t.facilityId, t.paymentId], foreignColumns: [payments.facilityId, payments.id] }),
+  foreignKey({ name: "bank_payment_checks_checked_by_fk", columns: [t.facilityId, t.checkedBy], foreignColumns: [memberships.facilityId, memberships.id] }),
+  index("bank_payment_checks_payment_index").on(t.paymentId, t.checkedAt),
+  oneOf("bank_payment_checks_outcome_known", t.outcome, ["found", "not_found"]),
 ]);
 
 /**
@@ -4418,6 +4469,8 @@ export const TENANT_TABLES = [
   "adjustment_reversals",
   "cashier_shifts",
   "payments",
+  "payment_reference_allowances",
+  "bank_payment_checks",
   "allocations",
   "refunds",
   "payment_reversals",

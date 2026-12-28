@@ -1,10 +1,10 @@
 import type { SQL } from "drizzle-orm";
 
-import { and, asc, desc, eq, exists, getTableColumns, gte, isNull, lt, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, exists, getTableColumns, gte, inArray, isNull, lt, or, sql } from "drizzle-orm";
 
 import type { AppDb } from "@/db";
 
-import { accounts, admissions, allocations, cashierShifts, documents, encounters, invoices, memberships, mpesaTransactions, patientNumbers, patients, paymentReversals, payments, refunds, user } from "@/db/schema";
+import { accounts, admissions, allocations, bankPaymentChecks, cashierShifts, documents, encounters, invoices, memberships, mpesaTransactions, patientNumbers, patients, paymentReferenceAllowances, paymentReversals, payments, refunds, user } from "@/db/schema";
 
 import type { PrintedContent } from "./document-content";
 import type { PatientActor } from "./patients";
@@ -13,7 +13,7 @@ import type { RefundStatus } from "./refunds";
 import { allocate, unallocatedCents } from "./allocations";
 import { recordAudit } from "./audit";
 import { billedFields, ensureAccount, linesOf } from "./billing";
-import { addDays, startOfBusinessDay } from "./dates";
+import { addDays, businessDate, printedDate, startOfBusinessDay } from "./dates";
 import { isUniqueViolation } from "./db-errors";
 import { FIELD_LENGTH } from "./document-content";
 import { issueDocument, voidDocument } from "./documents";
@@ -72,8 +72,13 @@ export class PaymentError extends Error {
     | "not_pending"
     | "own_request"
     | "took_it"
-    | "not_requester") {
-    super({
+    | "not_requester"
+    | "reference_used"
+    | "own_allowance"
+    | "no_code"
+    | "already_allowed"
+    | "not_bank", said?: string) {
+    super(said ?? {
       shift_open: "You already have a shift open",
       shift_required: "Open a shift before taking cash or card",
       shift_not_found: "No such shift",
@@ -98,6 +103,11 @@ export class PaymentError extends Error {
       own_request: "Someone other than the person who asked must decide this",
       took_it: "Someone other than the person who took the payment must decide this",
       not_requester: "Only the person who asked can withdraw it",
+      reference_used: "This code is already on another receipt",
+      own_allowance: "You allowed this code to be used again, so someone else must take the payment",
+      no_code: "Only a bank transfer's code, or an M-Pesa one, can be allowed again",
+      already_allowed: "This code is already allowed for one more payment today",
+      not_bank: "Only a bank transfer is looked for on the bank's statement",
     }[code]);
     this.name = "PaymentError";
   }
@@ -461,6 +471,61 @@ async function printedReceipt(
   };
 }
 
+/** A payment's code as it is compared: in any case, with or without spaces. Indexed so (`payments_reference_index`). */
+export const comparedCode = sql`upper(replace(${payments.reference}, ' ', ''))`;
+
+export function sameCode(reference: string): SQL {
+  return sql`${comparedCode} = ${reference.replaceAll(" ", "").toUpperCase()}`;
+}
+
+/** The payments whose codes come from a transfer or an M-Pesa message, so one code is one sum of money. A card slip's number may come round again. */
+export const CODED_METHODS = ["bank", "mpesa_c2b", "mpesa_stk"] as const satisfies readonly PaymentMethod[];
+
+/** A code finance allowed once more and nobody has used, on the day it was allowed: it lapses with the day. */
+export function allowanceOpen(at: Date): SQL {
+  return and(isNull(paymentReferenceAllowances.usedByPaymentId), gte(paymentReferenceAllowances.allowedAt, startOfBusinessDay(businessDate(at))))!;
+}
+
+/** One act at a time on a code: taking a payment with it, or allowing it once more. */
+export async function lockCode(tx: AppDb, facilityId: string, reference: string): Promise<void> {
+  const code = reference.replaceAll(" ", "").toUpperCase();
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`payment_code:${facilityId}:${code}`}, 0))`);
+}
+
+/**
+ * Refuses a bank transfer whose code a standing payment already has, since
+ * Brixa hears nothing from the bank and one message could pay two bills.
+ * Finance may allow a code once more, for a transfer that paid for two
+ * (lib/bank-payments.ts): the allowance this payment then uses, or null when
+ * the code is new.
+ */
+async function codeAllowance(tx: AppDb, facilityId: string, reference: string, actor: PatientActor | null, at: Date): Promise<string | null> {
+  await lockCode(tx, facilityId, reference);
+  const using = await tx
+    .select({ id: payments.id, amountCents: payments.amountCents, receivedAt: payments.receivedAt, receiptNumber: documents.number })
+    .from(payments)
+    .innerJoin(documents, eq(documents.id, payments.documentId))
+    .where(and(sameCode(reference), inArray(payments.method, [...CODED_METHODS]), isNull(payments.reversedAt)))
+    .orderBy(desc(payments.receivedAt), desc(payments.id));
+  if (using.length === 0)
+    return null;
+  const open = await tx
+    .select({ id: paymentReferenceAllowances.id, allowedBy: paymentReferenceAllowances.allowedBy })
+    .from(paymentReferenceAllowances)
+    .where(and(inArray(paymentReferenceAllowances.paymentId, using.map(one => one.id)), allowanceOpen(at)))
+    .orderBy(asc(paymentReferenceAllowances.allowedAt));
+  const usable = open.find(one => one.allowedBy !== actor?.membershipId);
+  if (usable)
+    return usable.id;
+  if (open.length > 0)
+    throw new PaymentError("own_allowance");
+  const [last] = using;
+  throw new PaymentError(
+    "reference_used",
+    `This code is already on receipt ${last.receiptNumber}, for ${formatKes(last.amountCents)} on ${printedDate(businessDate(last.receivedAt))}. If one transfer paid for both, ask finance to allow the code once more.`,
+  );
+}
+
 /**
  * Records money received from a patient, issues its receipt, and applies it
  * to the bill named. `actor` is null only for M-Pesa the system matched by
@@ -486,6 +551,7 @@ export async function recordPayment(tx: AppDb, facilityId: string, input: Paymen
       throw new PaymentError("shift_required");
     shiftId = shift.id;
   }
+  const allowanceId = input.method === "bank" && input.reference ? await codeAllowance(tx, facilityId, input.reference, actor, at) : null;
 
   const accountId = await ensureAccount(tx, facilityId, { patientId: patient.id });
   const target = await paymentTarget(tx, input, accountId);
@@ -517,6 +583,8 @@ export async function recordPayment(tx: AppDb, facilityId: string, input: Paymen
     receivedBy: actor?.membershipId ?? null,
     mpesaTransactionId: input.mpesaTransactionId ?? null,
   }).returning({ id: payments.id });
+  if (allowanceId)
+    await tx.update(paymentReferenceAllowances).set({ usedByPaymentId: payment.id }).where(eq(paymentReferenceAllowances.id, allowanceId));
 
   await recordAudit(tx, {
     facilityId,
@@ -633,6 +701,10 @@ export interface PaymentDetail extends PaymentRow {
   receivedByName: string | null;
   /** A request to reverse it, waiting for a decision (gap 54). */
   reversalRequestId: string | null;
+  /** Its code allowed for one more payment today, by whom, and not used yet. */
+  codeAllowed: { byName: string | null; at: Date } | null;
+  /** Whether a bank transfer was found on the bank's statement, as last marked; null until looked for. */
+  bankCheck: { outcome: (typeof bankPaymentChecks.$inferSelect)["outcome"]; byName: string | null; at: Date } | null;
   /** What is left as credit; nothing on a reversed payment. */
   unallocatedCents: number;
   allocations: PaymentAllocation[];
@@ -676,7 +748,18 @@ export async function paymentDetail(tx: AppDb, paymentId: string): Promise<Payme
     .leftJoin(documents, eq(documents.id, refunds.documentId))
     .where(eq(refunds.paymentId, paymentId))
     .orderBy(asc(refunds.requestedAt), asc(refunds.id));
-  const starters = await memberNames(tx, refunded.map(r => r.payoutStartedBy));
+  const [allowed] = await tx
+    .select({ by: paymentReferenceAllowances.allowedBy, at: paymentReferenceAllowances.allowedAt })
+    .from(paymentReferenceAllowances)
+    .where(and(eq(paymentReferenceAllowances.paymentId, paymentId), allowanceOpen(new Date())))
+    .limit(1);
+  const [check] = await tx
+    .select({ outcome: bankPaymentChecks.outcome, by: bankPaymentChecks.checkedBy, at: bankPaymentChecks.checkedAt })
+    .from(bankPaymentChecks)
+    .where(eq(bankPaymentChecks.paymentId, paymentId))
+    .orderBy(desc(bankPaymentChecks.checkedAt), desc(bankPaymentChecks.id))
+    .limit(1);
+  const names = await memberNames(tx, [...refunded.map(r => r.payoutStartedBy), allowed?.by ?? null, check?.by ?? null]);
 
   return {
     ...row.payment,
@@ -684,9 +767,11 @@ export async function paymentDetail(tx: AppDb, paymentId: string): Promise<Payme
     patient: row.patient,
     receivedByName: row.receivedByName,
     reversalRequestId: row.reversalRequestId,
+    codeAllowed: allowed ? { byName: nameIn(names, allowed.by), at: allowed.at } : null,
+    bankCheck: check ? { outcome: check.outcome, byName: nameIn(names, check.by), at: check.at } : null,
     unallocatedCents: row.payment.reversedAt ? 0 : await unallocatedCents(tx, row.payment),
     allocations: applied,
-    refunds: refunded.map(({ payoutStartedBy, ...refund }) => ({ ...refund, payoutStartedByName: nameIn(starters, payoutStartedBy) })),
+    refunds: refunded.map(({ payoutStartedBy, ...refund }) => ({ ...refund, payoutStartedByName: nameIn(names, payoutStartedBy) })),
   };
 }
 

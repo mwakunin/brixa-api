@@ -8,12 +8,17 @@ import type { PaymentDetail } from "@/lib/payments";
 import type { TenantBindings, TenantRouteHandler } from "@/lib/types";
 
 import { allocate, AllocationError, reverseAllocation as reverseAllocationOf } from "@/lib/allocations";
+import { recordAudit } from "@/lib/audit";
+import * as bankPayments from "@/lib/bank-payments";
 import * as payments from "@/lib/payments";
 
 import type {
   AllocatePaymentRoute,
+  AllowCodeAgainRoute,
+  CheckBankPaymentRoute,
   GetAccountRoute,
   GetPaymentRoute,
+  ListBankPaymentsRoute,
   RecordPaymentRoute,
   ReverseAllocationRoute,
   ReversePaymentRoute,
@@ -46,6 +51,8 @@ function paymentJson(p: PaymentDetail) {
     reversedAt: iso(p.reversedAt),
     reversalReason: p.reversalReason,
     reversalRequestId: p.reversalRequestId,
+    codeAllowed: p.codeAllowed && { ...p.codeAllowed, at: p.codeAllowed.at.toISOString() },
+    bankCheck: p.bankCheck && { ...p.bankCheck, at: p.bankCheck.at.toISOString() },
     unallocatedCents: p.unallocatedCents,
     allocations: p.allocations.map(a => ({ ...a, allocatedAt: a.allocatedAt.toISOString(), reversedAt: iso(a.reversedAt) })),
     refunds: p.refunds.map(r => ({ ...r, payoutStartedAt: iso(r.payoutStartedAt), paidAt: iso(r.paidAt), reversedAt: iso(r.reversedAt) })),
@@ -120,6 +127,39 @@ export const reversePayment: TenantRouteHandler<ReversePaymentRoute> = async (c)
     await payments.reversePayment(c.var.db, c.var.facility.id, id, reason, actorOf(c));
     return id;
   }) as never;
+};
+
+export const allowCodeAgain: TenantRouteHandler<AllowCodeAgainRoute> = async (c) => {
+  const { id } = c.req.valid("param");
+  const { reason } = c.req.valid("json");
+  return answer(c, HttpStatusCodes.CREATED, async () => {
+    await bankPayments.allowCodeAgain(c.var.db, c.var.facility.id, id, reason, actorOf(c));
+    return id;
+  }) as never;
+};
+
+export const checkBankPayment: TenantRouteHandler<CheckBankPaymentRoute> = async (c) => {
+  const { id } = c.req.valid("param");
+  const { outcome } = c.req.valid("json");
+  return answer(c, HttpStatusCodes.CREATED, async () => {
+    await bankPayments.checkBankPayment(c.var.db, c.var.facility.id, id, outcome, actorOf(c));
+    return id;
+  }) as never;
+};
+
+export const listBankPayments: TenantRouteHandler<ListBankPaymentsRoute> = async (c) => {
+  const { show } = c.req.valid("query");
+  const list = await bankPayments.listBankPayments(c.var.db, show);
+  // Patients' payments: a read worth recording (rule 9).
+  await recordAudit(c.var.db, {
+    facilityId: c.var.facility.id,
+    actorId: c.var.user!.id,
+    action: "payment.bank_payments_listed",
+    entityType: "payment",
+    summary: `Listed bank transfers to look for on the statement (${list.payments.length})`,
+    detail: { show, ids: list.payments.map(p => p.id) },
+  });
+  return c.json({ ...list, payments: list.payments.map(p => ({ ...p, receivedAt: p.receivedAt.toISOString(), checkedAt: iso(p.checkedAt) })) }, HttpStatusCodes.OK);
 };
 
 export const allocatePayment: TenantRouteHandler<AllocatePaymentRoute> = async (c) => {
