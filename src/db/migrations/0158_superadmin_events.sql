@@ -1,0 +1,2 @@
+ALTER TABLE "sign_in_events" DROP CONSTRAINT "sign_in_events_event_known";--> statement-breakpoint
+ALTER TABLE "sign_in_events" ADD CONSTRAINT "sign_in_events_event_known" CHECK ("sign_in_events"."event" IN ('password_failed', 'password_accepted', 'signed_in', 'code_failed', 'locked', 'refused_locked', 'signed_out', 'password_reset', 'password_changed', 'two_factor_enabled', 'two_factor_disabled', 'backup_codes_renewed', 'two_factor_reset', 'log_exported', 'email_changed', 'superadmin_ended'));

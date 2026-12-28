@@ -1,0 +1,27 @@
+# Monthly update pull requests. Security fixes do not wait for these: GitHub
+# opens them as soon as an advisory is published (Settings, Advanced Security).
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: monthly
+      timezone: Africa/Nairobi
+    # A release found faulty or malicious is usually withdrawn within days.
+    cooldown:
+      default-days: 7
+    groups:
+      # Everything small in one pull request; each major version comes on its own.
+      small-updates:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+      timezone: Africa/Nairobi
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]

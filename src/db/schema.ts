@@ -594,6 +594,8 @@ export const signInEvents = pgTable("sign_in_events", {
     | "backup_codes_renewed"
     | "two_factor_reset"
     | "log_exported"
+    | "email_changed"
+    | "superadmin_ended"
   >().notNull(),
   /** Whose sign-in. Null for a password tried on an address with no account, which is never stored. */
   userId: userRef("user_id").references(() => user.id),
@@ -601,7 +603,7 @@ export const signInEvents = pgTable("sign_in_events", {
   actorId: userRef("actor_id").references(() => user.id),
   /** What was tried, for a sign-in, a failure or a lock. */
   factor: text().$type<"password" | "totp" | "backup_code">(),
-  /** Support's stated reason for a reset; the dates an export covered. */
+  /** Support's stated reason for a reset; the dates an export covered; a superadmin's old and new email, or why they were turned off. */
   note: text(),
   /** As the API's trusted proxies report it (middlewares/rate-limit.ts). */
   ipAddress: text(),
@@ -609,7 +611,7 @@ export const signInEvents = pgTable("sign_in_events", {
 }, t => [
   index().on(t.at),
   index().on(t.userId, t.at),
-  oneOf("sign_in_events_event_known", t.event, ["password_failed", "password_accepted", "signed_in", "code_failed", "locked", "refused_locked", "signed_out", "password_reset", "password_changed", "two_factor_enabled", "two_factor_disabled", "backup_codes_renewed", "two_factor_reset", "log_exported"]),
+  oneOf("sign_in_events_event_known", t.event, ["password_failed", "password_accepted", "signed_in", "code_failed", "locked", "refused_locked", "signed_out", "password_reset", "password_changed", "two_factor_enabled", "two_factor_disabled", "backup_codes_renewed", "two_factor_reset", "log_exported", "email_changed", "superadmin_ended"]),
   oneOf("sign_in_events_factor_known", t.factor, ["password", "totp", "backup_code"]),
   // A reset is support's act on someone else, with a reason; an export is support's, of the whole log.
   check("sign_in_events_reset_by_someone_else", sql`${t.event} <> 'two_factor_reset' OR (${t.userId} IS NOT NULL AND ${t.actorId} IS NOT NULL AND ${t.actorId} <> ${t.userId} AND ${t.note} IS NOT NULL)`),

@@ -1,2 +1,7 @@
 allowBuilds:
   esbuild: true
+overrides:
+  # drizzle-kit still brings in this old loader, whose own esbuild has an advisory (GHSA-67mh-4wv8-2f99).
+  "@esbuild-kit/core-utils>esbuild": ^0.25.0
+  # eslint-plugin-format pins an oxfmt that pins this one, with two advisories.
+  oxfmt>tinypool: ^2.1.2

@@ -1,18 +1,38 @@
-import { asc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, isNull } from "drizzle-orm";
 import * as HttpStatusCodes from "stoker/http-status-codes";
 
 import type { AppRouteHandler } from "@/lib/types";
 
 import db from "@/db";
-import { facilities, priceLists } from "@/db/schema";
+import { facilities, invitations, memberships, priceLists } from "@/db/schema";
 import { recordAudit } from "@/lib/audit";
 import { isUniqueViolation, pgConstraintName } from "@/lib/db-errors";
-import { createInvitation } from "@/lib/invitations";
+import { createInvitation, FirstAdminError, inviteFirstAdminAgain } from "@/lib/invitations";
 import { ACCESSION_SERIES, CLINICAL_SERIES, FISCAL_SERIES, registerSeries, STOCK_SERIES } from "@/lib/number-series";
 import { nudgingAfterCommit } from "@/lib/outbox-nudge";
 import { exportSignInLog, resetTwoStepSignIn, TwoFactorResetError } from "@/lib/sign-in-support";
 
-import type { CreateFacilityRoute, ExportSignInEventsRoute, ListFacilitiesRoute, ResetTwoFactorRoute, SetSmsSenderRoute } from "./superadmin.routes";
+import type { CorrectFacilityRoute, CreateFacilityRoute, ExportSignInEventsRoute, InviteFirstAdminRoute, ListFacilitiesRoute, ResetTwoFactorRoute, SetSmsSenderRoute } from "./superadmin.routes";
+
+/** A facility as this plane answers with it. */
+function facilitySummary(facility: Pick<typeof facilities.$inferSelect, "id" | "name" | "kmhfrCode" | "kephLevel" | "county" | "status" | "createdAt">) {
+  return {
+    id: facility.id,
+    name: facility.name,
+    kmhfrCode: facility.kmhfrCode,
+    kephLevel: facility.kephLevel,
+    county: facility.county,
+    status: facility.status,
+    createdAt: facility.createdAt.toISOString(),
+  };
+}
+
+/** Whether a write failed because another facility has the KMHFR code. */
+function codeTaken(err: unknown): boolean {
+  return isUniqueViolation(err) && pgConstraintName(err) === "facilities_kmhfrCode_unique";
+}
+
+const CODE_TAKEN = { message: "A facility with that KMHFR code already exists" };
 
 /**
  * The superadmin plane runs on the OWNER connection, by design: creating a
@@ -95,24 +115,54 @@ export const createFacility: AppRouteHandler<CreateFacilityRoute> = async (c) =>
       return { facility, invitationId: invitation.id };
     }));
 
-    const { facility } = created;
-    return c.json({
-      id: facility.id,
-      name: facility.name,
-      kmhfrCode: facility.kmhfrCode,
-      kephLevel: facility.kephLevel,
-      status: facility.status,
-      createdAt: facility.createdAt.toISOString(),
-      adminInvitationId: created.invitationId,
-    }, HttpStatusCodes.CREATED);
+    return c.json({ ...facilitySummary(created.facility), adminInvitationId: created.invitationId }, HttpStatusCodes.CREATED);
   }
   catch (err) {
-    if (isUniqueViolation(err) && pgConstraintName(err) === "facilities_kmhfrCode_unique") {
-      return c.json(
-        { message: "A facility with that KMHFR code already exists" },
-        HttpStatusCodes.CONFLICT,
-      );
-    }
+    if (codeTaken(err))
+      return c.json(CODE_TAKEN, HttpStatusCodes.CONFLICT);
+    throw err;
+  }
+};
+
+const NAMED = { name: "name", kmhfrCode: "KMHFR code", kephLevel: "level", county: "county" } as const;
+
+/**
+ * Corrects what a facility is, audited in its own log. Documents already
+ * issued froze their own copy (rule 7), so only later ones print the change.
+ */
+export const correctFacility: AppRouteHandler<CorrectFacilityRoute> = async (c) => {
+  const { id } = c.req.valid("param");
+  const body = c.req.valid("json");
+  const wanted = { ...body, ...(body.kmhfrCode === undefined ? {} : { kmhfrCode: body.kmhfrCode.toUpperCase() }) };
+
+  try {
+    const corrected = await db.transaction(async (tx) => {
+      // Locked, so a change in flight commits first and the audit names what it left.
+      const [current] = await tx.select().from(facilities).where(eq(facilities.id, id)).for("update");
+      if (!current)
+        return null;
+      const changed = (Object.keys(NAMED) as (keyof typeof NAMED)[]).filter(key => wanted[key] !== undefined && wanted[key] !== current[key]);
+      if (changed.length === 0)
+        return current;
+      const [facility] = await tx.update(facilities).set(Object.fromEntries(changed.map(key => [key, wanted[key]]))).where(eq(facilities.id, id)).returning();
+      await recordAudit(tx, {
+        facilityId: id,
+        actorId: c.var.user!.id,
+        action: "facility.updated",
+        entityType: "facility",
+        entityId: id,
+        summary: `Brixa support corrected the facility's ${changed.map(key => NAMED[key]).join(", ")}`,
+        detail: Object.fromEntries(changed.map(key => [key, { from: current[key], to: wanted[key] }])),
+      });
+      return facility;
+    });
+    if (!corrected)
+      return c.json({ message: "Not Found" }, HttpStatusCodes.NOT_FOUND);
+    return c.json(facilitySummary(corrected), HttpStatusCodes.OK);
+  }
+  catch (err) {
+    if (codeTaken(err))
+      return c.json(CODE_TAKEN, HttpStatusCodes.CONFLICT);
     throw err;
   }
 };
@@ -124,15 +174,51 @@ export const listFacilities: AppRouteHandler<ListFacilitiesRoute> = async (c) =>
       name: facilities.name,
       kmhfrCode: facilities.kmhfrCode,
       kephLevel: facilities.kephLevel,
+      county: facilities.county,
       status: facilities.status,
       createdAt: facilities.createdAt,
     })
     .from(facilities)
     .orderBy(asc(facilities.name), asc(facilities.id));
 
+  // Where nobody has ever joined, the one invitation not withdrawn is the first admin's: only a member can send any other.
+  const awaited = await db
+    .selectDistinctOn([invitations.facilityId], {
+      facilityId: invitations.facilityId,
+      name: invitations.name,
+      email: invitations.email,
+      expiresAt: invitations.expiresAt,
+    })
+    .from(invitations)
+    .leftJoin(memberships, eq(memberships.facilityId, invitations.facilityId))
+    .where(and(isNull(memberships.id), eq(invitations.status, "pending")))
+    .orderBy(invitations.facilityId, desc(invitations.createdAt));
+  const awaitedAt = new Map(awaited.map(({ facilityId, ...admin }) => [facilityId, awaitedAdmin(admin)]));
+
   return c.json({
-    facilities: rows.map(r => ({ ...r, createdAt: r.createdAt.toISOString() })),
+    facilities: rows.map(r => ({ ...facilitySummary(r), awaitedAdmin: awaitedAt.get(r.id) ?? null })),
   }, HttpStatusCodes.OK);
+};
+
+function awaitedAdmin(invitation: { name: string; email: string; expiresAt: Date }) {
+  return { name: invitation.name, email: invitation.email, expiresAt: invitation.expiresAt.toISOString() };
+}
+
+/** A facility's first admin invited again, while nobody has joined it (lib/invitations.ts). */
+export const inviteFirstAdmin: AppRouteHandler<InviteFirstAdminRoute> = async (c) => {
+  const { id } = c.req.valid("param");
+  const { name, email } = c.req.valid("json");
+  try {
+    const invitation = await nudgingAfterCommit(() => db.transaction(tx => inviteFirstAdminAgain(tx, { facilityId: id, name, email, invitedBy: c.var.user!.id })));
+    return c.json(awaitedAdmin(invitation), HttpStatusCodes.CREATED);
+  }
+  catch (err) {
+    if (!(err instanceof FirstAdminError))
+      throw err;
+    if (err.code === "not_found")
+      return c.json({ message: err.message }, HttpStatusCodes.NOT_FOUND);
+    return c.json({ message: err.message, code: err.code }, HttpStatusCodes.CONFLICT);
+  }
 };
 
 /** Sets the sender a facility's SMS go out under, audited in its own log. */

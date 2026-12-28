@@ -402,6 +402,8 @@ export interface ShownDispense {
   cancelled: (Step & { reason: string }) | null;
   /** An outpatient's medicines not yet paid for: a warning at the hand-over, never a block. */
   unpaid: boolean;
+  /** Not yet paid for either, at a visit never held up over money: which kind, so it is not taken for paid. Null otherwise. */
+  payLater: "emergency" | "admission" | null;
   lines: ShownDispenseLine[];
 }
 
@@ -506,6 +508,7 @@ async function dispensesShown(tx: AppDb, given: string[]): Promise<ShownDispense
     const d = r.dispense;
     const own = lines.get(d.id) ?? [];
     const cancelled = step(d.cancelledBy, d.cancelledAt);
+    const owing = d.status !== "cancelled" && own.some(l => l.chargeId && l.amountCents > 0 && !paid.has(l.chargeId));
     return [d.id, {
       id: d.id,
       status: d.status,
@@ -518,7 +521,8 @@ async function dispensesShown(tx: AppDb, given: string[]): Promise<ShownDispense
       handedOver: step(d.handedOverBy, d.handedOverAt),
       cancelled: cancelled && { ...cancelled, reason: d.cancellationReason! },
       // An emergency or an admission is never held up over money, as at the lab.
-      unpaid: r.kind === "opd" && d.status !== "cancelled" && own.some(l => l.chargeId && l.amountCents > 0 && !paid.has(l.chargeId)),
+      unpaid: owing && r.kind === "opd",
+      payLater: !owing || r.kind === "opd" ? null : r.kind === "emergency" ? "emergency" : "admission",
       lines: own.map(({ chargeId: _, ...l }) => l),
     } satisfies ShownDispense];
   }));

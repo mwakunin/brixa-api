@@ -138,10 +138,11 @@ function backupCode(): string {
 }
 
 /**
- * Whether this person's credential changed after `since`: a new password, or
- * Brixa support resetting their two-step sign-in, which writes the same time
- * (superadmin.handlers.ts). A sign-in begun before then rests on what was
- * there before, and gets no session.
+ * Whether this person's credential changed after `since`: a new password,
+ * Brixa support resetting their two-step sign-in (sign-in-support.ts), or a
+ * superadmin's email changed (superadmins.ts), which both write the same
+ * time. A sign-in begun before then rests on what was there before, and gets
+ * no session.
  */
 async function passwordChangedSince(userId: string, since: Date): Promise<boolean> {
   const [credential] = await authDb
@@ -149,6 +150,20 @@ async function passwordChangedSince(userId: string, since: Date): Promise<boolea
     .from(authSchema.account)
     .where(and(eq(authSchema.account.userId, userId), eq(authSchema.account.providerId, "credential")));
   return credential !== undefined && credential.changedAt > since;
+}
+
+/**
+ * Whether this is still the person's address. Reads it under a share lock, so
+ * a change of email under way (superadmins.ts) finishes first. One that starts
+ * after this finds the reset link already saved, and deletes it.
+ */
+async function isStillTheirEmail(userId: string, email: string): Promise<boolean> {
+  const [person] = await authDb
+    .select({ email: authSchema.user.email })
+    .from(authSchema.user)
+    .where(eq(authSchema.user.id, userId))
+    .for("share");
+  return person?.email === email;
 }
 
 /**
@@ -298,6 +313,11 @@ export const auth = betterAuth({
      */
     resetPasswordTokenExpiresIn: 60 * 60,
     async sendResetPassword({ user: recipient, token }) {
+      // Better Auth found the account by an address that may have changed since: the link would go to the old mailbox.
+      if (!await isStillTheirEmail(recipient.id, recipient.email)) {
+        await authDb.delete(authSchema.verification).where(eq(authSchema.verification.identifier, `reset-password:${token}`));
+        return;
+      }
       const link = new URL("/reset-password", env.APP_URL);
       link.searchParams.set("token", token);
       /*

@@ -187,6 +187,8 @@ export interface MpesaSettingsView {
   urlsRegisteredAt: Date | null;
   /** The last registration attempt's error, if it failed. */
   lastRegistrationError: string | null;
+  /** When that last attempt ended, however it ended: tells an old error from one since registration was asked again. */
+  lastRegistrationAt: Date | null;
   callbackUrls: CallbackUrls;
   /** When the callback token was last replaced, if ever. */
   callbackTokenRotatedAt: Date | null;
@@ -209,6 +211,7 @@ export async function settingsView(tx: AppDb): Promise<MpesaSettingsView | null>
     shortcode: settings.shortcode,
     urlsRegisteredAt: settings.urlsRegisteredAt,
     lastRegistrationError: last?.error ?? null,
+    lastRegistrationAt: last?.at ?? null,
     callbackUrls: callbackUrls(settings.callbackToken),
     callbackTokenRotatedAt: settings.callbackTokenRotatedAt,
     previousToken: settings.previousCallbackToken && (!settings.previousTokenUntil || settings.previousTokenUntil > new Date())

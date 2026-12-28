@@ -47,6 +47,8 @@ const DispenseSchema = z.object({
   cancelled: StepSchema.extend({ reason: z.string() }).nullable(),
   /** An outpatient's medicines not yet paid for: a warning, never a block. */
   unpaid: z.boolean(),
+  /** Not yet paid for, at an emergency or an admission, which is never held up over money; null once paid, and for an outpatient. */
+  payLater: z.enum(["emergency", "admission"]).nullable(),
   lines: z.array(z.object({
     /** What a patient's return names (`/dispense-lines/{id}/returns`). */
     id: z.uuid(),
