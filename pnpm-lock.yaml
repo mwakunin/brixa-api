@@ -177,13 +177,13 @@ importers:
         version: 8.4.0(supports-color@7.2.0)
       '@hono/node-server':
         specifier: ^2.1.1
-        version: 2.1.6(hono@4.13.16)
+        version: 2.1.6(hono@4.13.26)
       '@hono/zod-openapi':
         specifier: ^1.6.2
-        version: 1.6.3(hono@4.13.16)(zod@4.6.7)
+        version: 1.6.3(hono@4.13.26)(zod@4.6.7)
       '@scalar/hono-api-reference':
         specifier: ^0.9.13
-        version: 0.9.48(hono@4.13.16)
+        version: 0.9.48(hono@4.13.26)
       better-auth:
         specifier: ^1.7.25
         version: 1.7.25(drizzle-kit@0.31.11)(drizzle-orm@0.45.4(@types/pg@8.23.1)(kysely@0.29.8)(pg@8.23.1))(pg@8.23.1)(vitest@3.2.7(@types/debug@4.1.13)(@types/node@24.19.2)(supports-color@7.2.0)(tsx@4.23.15)(yaml@2.9.1))
@@ -206,11 +206,11 @@ importers:
         specifier: 11.3.1
         version: 11.3.1(supports-color@7.2.0)
       hono:
-        specifier: ^4.13.5
-        version: 4.13.16
+        specifier: ^4.13.26
+        version: 4.13.26
       hono-pino:
         specifier: ^0.10.3
-        version: 0.10.3(hono@4.13.16)(pino@9.14.0)
+        version: 0.10.3(hono@4.13.26)(pino@9.14.0)
       ioredis:
         specifier: ^6.0.0
         version: 6.0.0(supports-color@7.2.0)
@@ -237,7 +237,7 @@ importers:
         version: 6.37.0
       stoker:
         specifier: 2.0.1
-        version: 2.0.1(@hono/zod-openapi@1.6.3(hono@4.13.16)(zod@4.6.7))(hono@4.13.16)(openapi3-ts@4.6.2)
+        version: 2.0.1(@hono/zod-openapi@1.6.3(hono@4.13.26)(zod@4.6.7))(hono@4.13.26)(openapi3-ts@4.6.2)
       zod:
         specifier: ^4.4.3
         version: 4.6.7
@@ -2649,8 +2649,8 @@ packages:
       hono: '>=4.0.0'
       pino: '>=7.1.0'
 
-  hono@4.13.16:
-    resolution: {integrity: sha512-AOLOEhvrV+iH92xXCnFr/5+3KjPKcI3xP63XJtX5spAnkznPdHijlIsUTpi7/9EhWqrTCekw5c5zh1K+YsVw7A==}
+  hono@4.13.26:
+    resolution: {integrity: sha512-VHFrQfA69ha3J0bpxZ0P0GgoKVv6vMH6kmhYC5jmWfRrDt3z5GspR7UrCSyDAc63reI9VvsfdWvPUXjzNU3xYQ==}
     engines: {node: '>=16.9.0'}
 
   html-entities@2.6.0:
@@ -4514,21 +4514,21 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@hono/node-server@2.1.6(hono@4.13.16)':
+  '@hono/node-server@2.1.6(hono@4.13.26)':
     dependencies:
-      hono: 4.13.16
+      hono: 4.13.26
 
-  '@hono/zod-openapi@1.6.3(hono@4.13.16)(zod@4.6.7)':
+  '@hono/zod-openapi@1.6.3(hono@4.13.26)(zod@4.6.7)':
     dependencies:
       '@asteasolutions/zod-to-openapi': 9.1.0(zod@4.6.7)
-      '@hono/zod-validator': 0.9.1(hono@4.13.16)(zod@4.6.7)
-      hono: 4.13.16
+      '@hono/zod-validator': 0.9.1(hono@4.13.26)(zod@4.6.7)
+      hono: 4.13.26
       openapi3-ts: 4.6.2
       zod: 4.6.7
 
-  '@hono/zod-validator@0.9.1(hono@4.13.16)(zod@4.6.7)':
+  '@hono/zod-validator@0.9.1(hono@4.13.26)(zod@4.6.7)':
     dependencies:
-      hono: 4.13.16
+      hono: 4.13.26
       zod: 4.6.7
 
   '@humanfs/core@0.19.2':
@@ -4747,10 +4747,10 @@ snapshots:
 
   '@scalar/helpers@0.2.18': {}
 
-  '@scalar/hono-api-reference@0.9.48(hono@4.13.16)':
+  '@scalar/hono-api-reference@0.9.48(hono@4.13.26)':
     dependencies:
       '@scalar/core': 0.3.45
-      hono: 4.13.16
+      hono: 4.13.26
 
   '@scalar/types@0.6.10':
     dependencies:
@@ -5993,13 +5993,13 @@ snapshots:
 
   help-me@5.0.0: {}
 
-  hono-pino@0.10.3(hono@4.13.16)(pino@9.14.0):
+  hono-pino@0.10.3(hono@4.13.26)(pino@9.14.0):
     dependencies:
       defu: 6.1.7
-      hono: 4.13.16
+      hono: 4.13.26
       pino: 9.14.0
 
-  hono@4.13.16: {}
+  hono@4.13.26: {}
 
   html-entities@2.6.0: {}
 
@@ -7005,11 +7005,11 @@ snapshots:
 
   std-env@3.10.0: {}
 
-  stoker@2.0.1(@hono/zod-openapi@1.6.3(hono@4.13.16)(zod@4.6.7))(hono@4.13.16)(openapi3-ts@4.6.2):
+  stoker@2.0.1(@hono/zod-openapi@1.6.3(hono@4.13.26)(zod@4.6.7))(hono@4.13.26)(openapi3-ts@4.6.2):
     dependencies:
-      hono: 4.13.16
+      hono: 4.13.26
     optionalDependencies:
-      '@hono/zod-openapi': 1.6.3(hono@4.13.16)(zod@4.6.7)
+      '@hono/zod-openapi': 1.6.3(hono@4.13.26)(zod@4.6.7)
       openapi3-ts: 4.6.2
 
   stream-events@1.0.5:

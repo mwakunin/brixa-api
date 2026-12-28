@@ -43,7 +43,7 @@
     "drizzle-orm": "^0.45.2",
     "drizzle-zod": "^0.8.3",
     "google-auth-library": "11.3.1",
-    "hono": "^4.13.5",
+    "hono": "^4.13.26",
     "hono-pino": "^0.10.3",
     "ioredis": "^6.0.0",
     "pdfmake": "^0.3.13",
