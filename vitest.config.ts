@@ -8,6 +8,8 @@ export default defineConfig({
     },
   },
   test: {
+    // The built copies in dist/ are not tests: Vitest no longer leaves them out by itself.
+    include: ["src/**/*.test.ts"],
     // Every test file shares one Postgres database and truncates between
     // tests, so files running in parallel would clobber each other.
     fileParallelism: false,
