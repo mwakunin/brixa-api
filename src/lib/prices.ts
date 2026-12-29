@@ -2,7 +2,7 @@ import { and, asc, eq, gt, gte, inArray, isNull, lt, lte, or, sql } from "drizzl
 
 import type { AppDb } from "@/db";
 
-import { billableItems, priceChangeLines, priceChanges, priceListItems, priceLists } from "@/db/schema";
+import { billableItems, priceChangeLines, priceChanges, priceListItems, priceLists, stockItems } from "@/db/schema";
 
 import type { PatientActor } from "./patients";
 import type { Rejection } from "./rejections";
@@ -164,6 +164,9 @@ export interface ListedBillableItem {
   /** The next cash price approved from a later day, and that day; null when none waits (gap 58). */
   nextCashPriceCents: number | null;
   nextCashPriceFrom: string | null;
+  /** What a stocked item's price is for one of (a tablet, a mL), and how many a pack holds; null for what is not stocked. */
+  baseUnit: string | null;
+  packSize: number | null;
 }
 
 /** The catalogue, each item with its cash price today (null when it has none) and the next one approved, if any. */
@@ -197,6 +200,8 @@ export async function listBillableItems(tx: AppDb, today = businessDate()): Prom
       cashPriceCents: priceListItems.unitPriceCents,
       nextCashPriceCents: next.unitPriceCents,
       nextCashPriceFrom: next.validFrom,
+      baseUnit: stockItems.baseUnit,
+      packSize: stockItems.packSize,
     })
     .from(billableItems)
     .leftJoin(priceListItems, and(
@@ -206,6 +211,8 @@ export async function listBillableItems(tx: AppDb, today = businessDate()): Prom
       or(isNull(priceListItems.validTo), gt(priceListItems.validTo, today)),
     ))
     .leftJoin(next, eq(next.billableItemId, billableItems.id))
+    // At most one stock item each (`stock_items_billable_item_key`), so no item is listed twice.
+    .leftJoin(stockItems, eq(stockItems.billableItemId, billableItems.id))
     .orderBy(asc(billableItems.code));
 }
 
@@ -363,6 +370,9 @@ export interface PriceChangeLine {
   code: string;
   name: string;
   unitPriceCents: number;
+  /** What the price is for one of, and how many a pack holds, so an approver sees a pack's price typed for a tablet's; null for what is not stocked. */
+  baseUnit: string | null;
+  packSize: number | null;
 }
 
 export interface ListedPriceChange extends PriceChangeRow {
@@ -396,9 +406,12 @@ export async function listPriceChanges(
       code: billableItems.code,
       name: billableItems.name,
       unitPriceCents: priceChangeLines.unitPriceCents,
+      baseUnit: stockItems.baseUnit,
+      packSize: stockItems.packSize,
     })
     .from(priceChangeLines)
     .innerJoin(billableItems, eq(billableItems.id, priceChangeLines.billableItemId))
+    .leftJoin(stockItems, eq(stockItems.billableItemId, billableItems.id))
     .where(inArray(priceChangeLines.priceChangeId, changes.map(c => c.id)))
     .orderBy(asc(billableItems.code));
 

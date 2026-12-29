@@ -105,6 +105,20 @@ describe("the catalogue and its prices", () => {
     expect(await priceOn(day(5))).toBe(70_000);
   });
 
+  it("says what a stocked item's price is for one of, on the price list and on a request; a service has no unit", async () => {
+    const gloves = (await (await call("POST", "/billable-items", facility.id, admin, { code: "GLV", name: "Gloves", category: "consumable" })).json()).id;
+    expect((await call("POST", "/stock-items", facility.id, admin, { billableItemId: gloves, baseUnit: "pair", packSize: 50 })).status).toBe(201);
+
+    const { items } = await (await call("GET", "/billable-items", facility.id, admin)).json();
+    expect(items.map((i: { code: string; baseUnit: string | null; packSize: number | null }) => [i.code, i.baseUnit, i.packSize]))
+      .toEqual([["CONS-GEN", null, null], ["GLV", "pair", 50]]);
+
+    const asked = await (await request([{ billableItemId: itemId, unitPriceCents: 50_000 }, { billableItemId: gloves, unitPriceCents: 1_500 }])).json();
+    const { changes } = await (await call("GET", "/price-changes", facility.id, finance)).json();
+    for (const change of [asked, changes[0]])
+      expect(change.lines).toMatchObject([{ code: "CONS-GEN", baseUnit: null, packSize: null }, { code: "GLV", baseUnit: "pair", packSize: 50 }]);
+  });
+
   it("lists each item's next price approved beside today's, and its day (gap 58)", async () => {
     const listed = async () => {
       const { items } = await (await call("GET", "/billable-items", facility.id, admin)).json();
