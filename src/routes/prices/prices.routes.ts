@@ -22,6 +22,16 @@ const changeReaders = requireRoleOrStandIn(...PRICE_KEEPERS);
 const RefusalSchema = z.object({ message: z.string(), code: z.string() });
 const CATEGORIES = ["consultation", "bed_day", "lab", "imaging", "procedure", "drug", "consumable", "service", "other"] as const;
 
+/**
+ * What a stocked item's price is for one of (`tablet`, `mL`), and how many
+ * a pack holds; both null for what is not stocked, whose price is for the
+ * whole service.
+ */
+const unitSchema = {
+  baseUnit: z.string().nullable(),
+  packSize: z.number().int().nullable(),
+};
+
 const ItemSchema = z.object({
   id: z.uuid(),
   code: z.string(),
@@ -38,6 +48,7 @@ const ItemSchema = z.object({
    */
   nextCashPriceCents: z.number().int().nullable(),
   nextCashPriceFrom: z.string().nullable(),
+  ...unitSchema,
 });
 
 const PrintedNameSchema = z.string().trim().min(2).max(120).regex(ONE_LINE, "One line");
@@ -85,7 +96,7 @@ const ChangeSchema = z.object({
   decidedAt: z.string().nullable(),
   /** Why a second person rejected it, shown to the asker; null unless rejected. */
   ...rejectionSchema,
-  lines: z.array(z.object({ billableItemId: z.uuid(), code: z.string(), name: z.string(), unitPriceCents: z.number().int() })),
+  lines: z.array(z.object({ billableItemId: z.uuid(), code: z.string(), name: z.string(), unitPriceCents: z.number().int(), ...unitSchema })),
 });
 
 const IdParamsSchema = z.object({ id: z.uuid() });
