@@ -75,8 +75,8 @@ export async function checkBankPayment(tx: AppDb, facilityId: string, paymentId:
   if (payment.receivedBy === actor.membershipId)
     throw new PaymentError("took_it");
 
-  // Under the payment's lock, by the app's clock, so the last one marked is the latest.
-  await tx.insert(bankPaymentChecks).values({ facilityId, paymentId, outcome, checkedBy: actor.membershipId, checkedAt: new Date() });
+  // Under the payment's lock, by the database's clock, which every server shares, so the last one marked is the latest.
+  await tx.insert(bankPaymentChecks).values({ facilityId, paymentId, outcome, checkedBy: actor.membershipId, checkedAt: sql`clock_timestamp()` });
   await recordAudit(tx, {
     facilityId,
     actorId: actor.userId,

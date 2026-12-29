@@ -701,7 +701,7 @@ export interface PaymentDetail extends PaymentRow {
   receivedByName: string | null;
   /** A request to reverse it, waiting for a decision (gap 54). */
   reversalRequestId: string | null;
-  /** Its code allowed for one more payment today, by whom, and not used yet. */
+  /** Its code allowed for one more payment today, by whom, and not used yet; none on a reversed payment. */
   codeAllowed: { byName: string | null; at: Date } | null;
   /** Whether a bank transfer was found on the bank's statement, as last marked; null until looked for. */
   bankCheck: { outcome: (typeof bankPaymentChecks.$inferSelect)["outcome"]; byName: string | null; at: Date } | null;
@@ -767,7 +767,7 @@ export async function paymentDetail(tx: AppDb, paymentId: string): Promise<Payme
     patient: row.patient,
     receivedByName: row.receivedByName,
     reversalRequestId: row.reversalRequestId,
-    codeAllowed: allowed ? { byName: nameIn(names, allowed.by), at: allowed.at } : null,
+    codeAllowed: allowed && !row.payment.reversedAt ? { byName: nameIn(names, allowed.by), at: allowed.at } : null,
     bankCheck: check ? { outcome: check.outcome, byName: nameIn(names, check.by), at: check.at } : null,
     unallocatedCents: row.payment.reversedAt ? 0 : await unallocatedCents(tx, row.payment),
     allocations: applied,

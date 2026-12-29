@@ -1,5 +1,5 @@
 import { and, eq } from "drizzle-orm";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AppDb } from "@/db";
 import type { Hospital, Person } from "@/test/hospital";
@@ -111,6 +111,7 @@ describe("a bank transfer's code", () => {
     const first = await taken();
     await allow(first.id);
     await reverse(first.id);
+    expect(await (await call("GET", `/payments/${first.id}`, h.facility.id, h.finance)).json()).toMatchObject({ codeAllowed: null });
     const instead = await taken();
     expect((await allow(instead.id)).status).toBe(201);
     expect(await refusal(await allow(instead.id, h.admin))).toEqual([409, "already_allowed"]);
@@ -174,6 +175,19 @@ describe("the bank's statement", () => {
     expect(await db.select().from(bankPaymentChecks).where(eq(bankPaymentChecks.paymentId, second.id))).toHaveLength(2);
     expect(await db.select().from(auditLog).where(and(eq(auditLog.action, "payment.bank_checked"), eq(auditLog.entityId, second.id)))).toHaveLength(2);
     expect((await db.select().from(auditLog).where(eq(auditLog.action, "payment.bank_payments_listed"))).length).toBeGreaterThan(0);
+  });
+
+  it("stands as last marked, though the server that marked it has a slow clock", async () => {
+    const payment = await taken();
+    await mark(payment.id, "found");
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() - 60_000 });
+    try {
+      expect((await mark(payment.id, "not_found")).status).toBe(201);
+    }
+    finally {
+      vi.useRealTimers();
+    }
+    expect(await listed("not_found")).toMatchObject({ notFound: 1, payments: [{ id: payment.id }] });
   });
 
   it("is not for whoever took the payment, nor for one reversed or paid another way", async () => {
