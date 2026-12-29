@@ -15,6 +15,8 @@ import { icdCodes } from "@/db/schema";
  *     tab-separated.
  *   - A field may be "quoted", with "" for a quote inside. A coding note may
  *     hold bare line feeds unquoted; no field holds a tab or a CRLF.
+ *   - The class kind is `category` or, since the file was issued again on
+ *     2026-12-22, `Category`.
  *   - Titles carry "- " depth markers, which are layout, not WHO's title.
  *   - The last header column names the version: `Version:2026 Jan 17 - ...`.
  *   - Records run in chapter order, 01–26, V, then X (extension codes), so a
@@ -107,7 +109,7 @@ export function parseMmsTabulation(text: string): { release: string; rows: IcdRo
     if (f.length < header.length - 1)
       throw new IcdFileError(`record ${n + 2} has ${f.length} fields`);
     reachedLastChapter ||= f[at.ChapterNo] === LAST_CHAPTER;
-    if (f[at.ClassKind] !== "category" || !DIAGNOSIS_CHAPTERS.test(f[at.ChapterNo]))
+    if (f[at.ClassKind].toLowerCase() !== "category" || !DIAGNOSIS_CHAPTERS.test(f[at.ChapterNo]))
       continue;
 
     const isLeaf = flag(f[at.isLeaf]);

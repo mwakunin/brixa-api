@@ -56,6 +56,14 @@ describe("loading an ICD-11 release", () => {
     expect(rows.find(r => r.code === "1C1G")).toMatchObject({ title: "Lyme borreliosis", isLeaf: false });
   });
 
+  it("reads the class kinds however WHO capitalises them", async () => {
+    // As in the 2026-01 file WHO issued again on 2026-12-22.
+    const reissued = (await sample()).replace(/\t(chapter|block|category)\t/g, (_, kind: string) => `\t${kind[0].toUpperCase()}${kind.slice(1)}\t`);
+    expect(reissued).toContain("\tCategory\t");
+
+    expect(await loadIcd11(reissued)).toEqual({ release: "2026-01", loaded: 12, retired: 0 });
+  });
+
   it("retires a code a later release no longer has, and refuses to go back to an older release", async () => {
     await loadIcd11(await sample());
 
