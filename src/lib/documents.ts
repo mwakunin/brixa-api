@@ -61,7 +61,7 @@ export class DocumentVoidError extends Error {
 
 /**
  * Issues a document: takes its number, mints its verification code and
- * freezes what it says, with the facility's name as it is now.
+ * freezes what it says, with the facility's name, address, phone and pictures as they are now.
  *
  * The content is validated here because a malformed one is a programming
  * error in the issuing module, and it must fail before a number is spent.
@@ -80,7 +80,15 @@ export async function issueDocument(
   const printed = printedContentSchema.parse(input.content);
 
   const [issuer] = await tx
-    .select({ name: facilities.name, kmhfrCode: facilities.kmhfrCode, county: facilities.county, address: facilities.address })
+    .select({
+      name: facilities.name,
+      kmhfrCode: facilities.kmhfrCode,
+      county: facilities.county,
+      address: facilities.address,
+      phone: facilities.phone,
+      logoId: facilities.logoId,
+      letterheadId: facilities.letterheadId,
+    })
     .from(facilities)
     .where(eq(facilities.id, input.facilityId))
     .limit(1);

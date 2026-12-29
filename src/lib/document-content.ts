@@ -89,6 +89,10 @@ const issuerSchema = z.object({
   county: z.string().nullable(),
   /** Absent from documents issued before facilities had one (2026-11-20), since stored content is not parsed again. */
   address: z.string().nullable().optional(),
+  /** The phone and the pictures it was issued with (`facility_images`). Absent before facilities had pictures (2026-12-29). */
+  phone: z.string().nullable().optional(),
+  logoId: z.uuid().nullable().optional(),
+  letterheadId: z.uuid().nullable().optional(),
 });
 
 /** What is stored: the supplied content plus the issuer. */

@@ -1121,6 +1121,13 @@
       "when": 1798492150816,
       "tag": "0159_bank_payments",
       "breakpoints": true
+    },
+    {
+      "idx": 160,
+      "version": "7",
+      "when": 1798564000416,
+      "tag": "0160_facility_images",
+      "breakpoints": true
     }
   ]
 }

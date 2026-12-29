@@ -3,6 +3,7 @@ import type { Column, Content, TDocumentDefinitions } from "pdfmake/interfaces";
 import type { documents } from "@/db/schema";
 
 import type { DocumentContent } from "./document-content";
+import type { PrintedPictures } from "./facility-images";
 
 import { printedDateTime } from "./dates";
 import { verificationUrl } from "./verification";
@@ -12,15 +13,20 @@ import { verificationUrl } from "./verification";
  * document's title, number and date, its own content, and a footer on every
  * page with the QR code that verifies it.
  *
- * Built from the stored document alone (rule 7). Nothing here reads the
- * facility or the module that issued it, so a reprint years later says what
- * the original said.
+ * Built from the stored document alone (rule 7), with the pictures it names
+ * (`picturesOf`), which never change. Nothing here reads the facility or the
+ * module that issued it, so a reprint years later says what the original
+ * said.
  */
 
 type IssuedDocument = typeof documents.$inferSelect;
 
 const QR_SIZE = 64;
 const MARGIN = 40;
+/** The A4 page's width between the margins, and the most of its height a letterhead may take. */
+const PRINT_WIDTH = 515;
+const LETTERHEAD_HEIGHT = 140;
+const LOGO_SIZE = 64;
 /** A blank line's width: two fit across an A4 page between the margins. */
 const BLANK_WIDTH = 220;
 
@@ -134,9 +140,43 @@ function footerFor(url: string) {
   });
 }
 
-export function documentDefinition(doc: IssuedDocument): TDocumentDefinitions {
+/**
+ * The head of the page: the letterhead across it, or the logo beside the
+ * facility's name, address and phone, or those alone. Its name and KMHFR
+ * code are always printed as text: a picture is the facility's own word.
+ */
+function headBlock(issuer: DocumentContent["issuer"], pictures: PrintedPictures): Content[] {
+  const codeLine = [`KMHFR ${issuer.kmhfrCode}`, issuer.county].filter(Boolean).join(" · ");
+  if (pictures.letterhead) {
+    return [
+      { image: pictures.letterhead, fit: [PRINT_WIDTH, LETTERHEAD_HEIGHT], alignment: "center", margin: [0, 0, 0, 6] },
+      { text: `${issuer.name} · ${codeLine}`, style: "muted", alignment: "center", margin: [0, 0, 0, 16] },
+    ];
+  }
+
+  const reached = [issuer.address, issuer.phone && `Tel. ${localPhone(issuer.phone)}`].filter(Boolean).join(" · ");
+  const named = [
+    { text: issuer.name, style: "issuer" },
+    ...(reached ? [{ text: reached, style: "muted" }] : []),
+  ];
+  if (!pictures.logo)
+    return [...named, { text: codeLine, style: "muted", margin: [0, 0, 0, 16] }];
+  return [{
+    columns: [
+      { width: LOGO_SIZE, image: pictures.logo, fit: [LOGO_SIZE, LOGO_SIZE] },
+      { width: "*", stack: [...named, { text: codeLine, style: "muted" }], margin: [12, 8, 0, 0] },
+    ],
+    margin: [0, 0, 0, 16],
+  }];
+}
+
+/** A Kenyan number as it is dialled here, 0712 345 678; another country's as it is kept. */
+function localPhone(e164: string): string {
+  return e164.replace(/^\+254(\d{3})(\d{3})(\d{3})$/, "0$1 $2 $3");
+}
+
+export function documentDefinition(doc: IssuedDocument, pictures: PrintedPictures = {}): TDocumentDefinitions {
   const { content } = doc;
-  const issuerLine = [`KMHFR ${content.issuer.kmhfrCode}`, content.issuer.county].filter(Boolean).join(" · ");
 
   return {
     info: { title: `${content.title} ${doc.number}` },
@@ -146,9 +186,7 @@ export function documentDefinition(doc: IssuedDocument): TDocumentDefinitions {
     styles,
     watermark: doc.voidedAt ? { text: "VOID", opacity: 0.12, bold: true } : undefined,
     content: [
-      { text: content.issuer.name, style: "issuer" },
-      ...(content.issuer.address ? [{ text: content.issuer.address, style: "muted" }] : []),
-      { text: issuerLine, style: "muted", margin: [0, 0, 0, 16] },
+      ...headBlock(content.issuer, pictures),
       {
         columns: [
           { width: "*", text: content.title, style: "title" },
@@ -165,4 +203,31 @@ export function documentDefinition(doc: IssuedDocument): TDocumentDefinitions {
     ],
     footer: footerFor(verificationUrl(doc.verificationCode)),
   };
+}
+
+/** A made-up receipt, for the facility admin to see how its pictures print. It is no document: nothing is numbered, and its QR verifies nothing. */
+export function sampleDefinition(facilityId: string, issuer: DocumentContent["issuer"], pictures: PrintedPictures): TDocumentDefinitions {
+  const definition = documentDefinition({
+    id: facilityId,
+    facilityId,
+    kind: "receipt",
+    number: "SAMPLE",
+    verificationCode: "sample",
+    issuedAt: new Date(),
+    issuedBy: null,
+    voidedAt: null,
+    voidReason: null,
+    content: {
+      title: "Receipt",
+      fields: [{ label: "Received from", value: "Sample Patient" }, { label: "Patient no.", value: "OP0000" }, { label: "Paid by", value: "Cash" }],
+      table: {
+        columns: [{ label: "Item", align: "left" }, { label: "Amount", align: "right" }],
+        rows: [["Consultation", "KES 500.00"], ["Malaria rapid test", "KES 300.00"]],
+      },
+      totals: [{ label: "Total paid", value: "KES 800.00" }],
+      notes: ["This is a sample. It is not a receipt."],
+      issuer,
+    },
+  }, pictures);
+  return { ...definition, watermark: { text: "SAMPLE", opacity: 0.12, bold: true } };
 }

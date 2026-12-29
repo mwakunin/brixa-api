@@ -8,6 +8,7 @@ import { documents } from "@/db/schema";
 import { recordAudit } from "@/lib/audit";
 import { documentDefinition } from "@/lib/document-pdf";
 import { mayRead } from "@/lib/documents";
+import { picturesOf } from "@/lib/facility-images";
 import { renderPdf } from "@/lib/pdf";
 import { recordRefusal } from "@/lib/refusal-audit";
 import { documentSight } from "@/lib/sensitivity";
@@ -60,7 +61,7 @@ export const getDocumentPdf: TenantRouteHandler<GetDocumentPdfRoute> = async (c)
     detail: { membershipId: c.var.membership.id, ...(seen.grantId ? { breakGlassId: seen.grantId } : {}) },
   });
 
-  const pdf = await renderPdf(documentDefinition(document));
+  const pdf = await renderPdf(documentDefinition(document, await picturesOf(c.var.db, document.facilityId, document.content.issuer)));
 
   return c.body(new Uint8Array(pdf), HttpStatusCodes.OK, {
     "content-type": "application/pdf",
