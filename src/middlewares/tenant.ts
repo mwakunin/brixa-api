@@ -95,14 +95,17 @@ function refusal(c: Context, access: Awaited<ReturnType<typeof loadAccess>>) {
  * payment taken midway could count in one table and not the next, and the
  * totals that must agree would not. REPEATABLE READ gives every statement of
  * the request the database as it stood at its first. A report only reads,
- * and its one write, the audit entry, is an insert, which never meets the
- * serialization failure an update to a row changed meanwhile can.
+ * and its one write, the audit entry, is an insert: it meets a serialization
+ * failure only when the facility's or the person's own row had a unique column
+ * changed meanwhile (support correcting a KMHFR code), and then nothing is
+ * kept and the next read succeeds. The bank payments' list, read beside how
+ * many wait, is the same.
  */
 const ONE_SNAPSHOT = { isolationLevel: "repeatable read" } as const;
 
-/** The reports' reads, each answered from one snapshot. */
+/** The reports' reads, and the bank payments', each answered from one snapshot. */
 function readsOneSnapshot(c: Pick<Context, "req">): boolean {
-  return c.req.method === "GET" && c.req.path.startsWith("/reports/");
+  return c.req.method === "GET" && (c.req.path.startsWith("/reports/") || c.req.path === "/bank-payments");
 }
 
 /**
