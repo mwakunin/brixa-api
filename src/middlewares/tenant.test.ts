@@ -69,6 +69,7 @@ async function countAroundAnotherWrite(c: Context<TenantBindings>) {
 
 probe.get("/probe/count-around-a-write", countAroundAnotherWrite);
 probe.get("/reports/count-around-a-write", countAroundAnotherWrite);
+probe.get("/bank-payments", countAroundAnotherWrite);
 
 const probeApp = createTestApp(probe as unknown as AppOpenAPI);
 
@@ -263,11 +264,11 @@ describe("withFacility", () => {
       expect(await res.json()).toEqual({ before: 0, after: 1 });
     });
 
-    it("answers a report's read from one snapshot, so a write committed midway counts nowhere", async () => {
+    it.each(["/reports/count-around-a-write", "/bank-payments"])("answers %s from one snapshot, so a write committed midway counts nowhere", async (path) => {
       const alpha = await makeFacility();
       const person = await signedInUserAt(alpha.id, ["facility_admin"]);
 
-      const res = await probeApp.request("/reports/count-around-a-write", { headers: facilityHeaders(alpha.id, person) });
+      const res = await probeApp.request(path, { headers: facilityHeaders(alpha.id, person) });
 
       expect(await res.json()).toEqual({ before: 0, after: 0 });
       const rows = await db.select().from(auditLog).where(eq(auditLog.facilityId, alpha.id));

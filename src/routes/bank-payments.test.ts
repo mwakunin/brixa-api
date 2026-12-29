@@ -107,6 +107,17 @@ describe("a bank transfer's code", () => {
     await taken();
   });
 
+  it("allowed once more on a payment since reversed, is allowed again on the one that took its place", async () => {
+    const first = await taken();
+    await allow(first.id);
+    await reverse(first.id);
+    const instead = await taken();
+    expect((await allow(instead.id)).status).toBe(201);
+    expect(await refusal(await allow(instead.id, h.admin))).toEqual([409, "already_allowed"]);
+    await taken();
+    expect(await refusal(await pay())).toEqual([409, "reference_used"]);
+  });
+
   it("is allowed again only for a standing payment that has one", async () => {
     await call("POST", "/cashier-shifts", h.facility.id, h.cashier, { openingFloatCents: 0 });
     const cash = await taken({ method: "cash", reference: undefined });
@@ -127,7 +138,7 @@ describe("a bank transfer's code", () => {
       await record(t, one);
       const pid = await backendPid(t);
       second = tx(u => record(u, two)).catch((err: unknown) => err);
-      await waitForBlockedBackend(pid);
+      expect(await waitForBlockedBackend(pid)).toBe(true);
     });
     expect(await second).toMatchObject({ code: "reference_used" });
     expect(await db.select().from(payments)).toHaveLength(1);

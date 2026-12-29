@@ -45,12 +45,13 @@ export async function allowCodeAgain(tx: AppDb, facilityId: string, paymentId: s
   const payment = await lockPayment(tx, paymentId);
   if (!(CODED_METHODS as readonly PaymentRow["method"][]).includes(payment.method) || payment.reference === null)
     throw new PaymentError("no_code");
-  // By the code, not this payment: two payments with it would otherwise each let another through.
+  // By the code, not this payment: two payments with it would otherwise each let another through. One left on a
+  // payment since reversed lets nothing through (`codeAllowance`), so it does not count.
   const [open] = await tx
     .select({ id: paymentReferenceAllowances.id })
     .from(paymentReferenceAllowances)
     .innerJoin(payments, eq(payments.id, paymentReferenceAllowances.paymentId))
-    .where(and(sameCode(payment.reference), allowanceOpen(at)))
+    .where(and(sameCode(payment.reference), isNull(payments.reversedAt), allowanceOpen(at)))
     .limit(1);
   if (open)
     throw new PaymentError("already_allowed");
