@@ -28,6 +28,7 @@ The decisions behind these controls are in `SPEC.md` §2 ("Two-step sign-in for 
 | Each challenge for a code takes at most five tries | The two-factor plugin | Better Auth's own tests |
 | Password guesses are limited per account from one address (10 in 15 minutes), per account from anywhere (100 in 15 minutes) and per address (10 a minute) | `src/lib/create-app.ts`, `src/middlewares/rate-limit.ts` | `src/middlewares/rate-limit.test.ts` |
 | Code checks are limited per address (30 a minute), apart from the sign-in budget | The same | "checks codes under their own address limit…" |
+| Signing out has its own limit per address (100 a minute), so a busy minute of sign-ins never keeps someone signed in on a shared computer | The same | `src/middlewares/rate-limit.test.ts` ("lets people sign out once the address's sign-ins are used up…") |
 
 ## Sessions
 

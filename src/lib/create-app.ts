@@ -117,6 +117,8 @@ export default function createApp(): AppOpenAPI {
   // right password, so the address limit only stops a flood, and lets a
   // hospital's shift change through one shared connection. A code, too,
   // notes the password behind it, checked again when its session is made.
+  // Signing out has its own limit too, so a busy minute of sign-ins never
+  // keeps someone from leaving a shared computer.
   // The GETs only stop a flood: a staff app checks its session constantly.
   // After its limit, and before Better Auth sees it, each request has a
   // session made by the password alone, for someone who has an
@@ -130,6 +132,7 @@ export default function createApp(): AppOpenAPI {
   app.post("/api/auth/request-password-reset", rateLimits.auth(), endPasswordOnlySessions, answerNoSoonerThan(RESET_REQUEST_ANSWER_MS), c => auth.handler(c.req.raw));
   app.on("POST", ["/api/auth/two-factor/verify-totp", "/api/auth/two-factor/verify-backup-code"], markCodeCheck);
   app.post("/api/auth/two-factor/*", rateLimits.twoFactor(), endPasswordOnlySessions, oneTwoFactorChangeAtATime, c => auth.handler(c.req.raw));
+  app.post("/api/auth/sign-out", rateLimits.signOut(), endPasswordOnlySessions, c => auth.handler(c.req.raw));
   app.post("/api/auth/*", rateLimits.auth(), endPasswordOnlySessions, c => auth.handler(c.req.raw));
   app.get("/api/auth/*", rateLimits.authRead(), endPasswordOnlySessions, c => auth.handler(c.req.raw));
 

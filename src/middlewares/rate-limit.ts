@@ -205,6 +205,13 @@ export const rateLimits = {
   twoFactor: () => rateLimit({ points: 30, duration: 60, keyPrefix: "two-factor", key: byAddress }),
 
   /**
+   * Signing out, per address. Only a flood stops here: a hospital's desks
+   * share one address, and a sign-out refused because others were signing in
+   * would leave a shared computer signed in.
+   */
+  signOut: () => rateLimit({ points: 100, duration: 60, keyPrefix: "sign-out", key: byAddress }),
+
+  /**
    * Exports of the sign-in log (CLAUDE.md §7: export endpoints have their
    * own limit), per member of Brixa support: a quarterly review takes a
    * handful, and a script copying the log out stops here. The log is global,
