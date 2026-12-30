@@ -464,8 +464,13 @@ export const auth = betterAuth({
            * was not.
            */
           const verified = isCodeCheck(ctx?.path) || ctx?.context.session?.session.twoFactorVerified === true;
-          // Better Auth gives a sign-in sent with `rememberMe: false` a day, whatever `expiresIn` says.
-          const expiresAt = new Date(Math.min(session.expiresAt.getTime(), Date.now() + SIGN_IN_SECONDS * 1000));
+          // The sign-in's time counts from its password, not from the code, and
+          // a session made from another (a password change, an authenticator
+          // set up) ends when that one would have. Better Auth's own time
+          // starts afresh at each, and is a day for `rememberMe: false`.
+          const replaced = ctx?.context.session?.session.expiresAt.getTime();
+          const ends = replaced ?? (began?.getTime() ?? Date.now()) + SIGN_IN_SECONDS * 1000;
+          const expiresAt = new Date(Math.min(session.expiresAt.getTime(), ends));
           return { data: { ...session, expiresAt, twoFactorVerified: verified } };
         },
       },

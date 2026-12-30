@@ -55,6 +55,10 @@ describe("accounts", () => {
   });
 
   describe("a sign-in", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
     const HOUR = 3_600_000;
     const mine = (headers: { cookie: string }) => app.request("/me/facilities", { headers });
     const signedInFor = async (userId: string) => {
@@ -86,6 +90,49 @@ describe("accounts", () => {
 
       expect(code.status).toBe(200);
       expect(await signedInFor(id)).toBeCloseTo(12, 1);
+    });
+
+    it("counts from the password, however long the code took", async () => {
+      const email = nextEmail();
+      const { id } = await createTestAccount(email);
+      const password = await postJson("/api/auth/sign-in/email", { email, password: TEST_PASSWORD });
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 6 * 60_000 });
+      const code = await postJson("/api/auth/two-factor/verify-totp", { code: await developmentCode() }, { cookie: cookieFrom(password.headers.get("set-cookie")!), origin: appOrigin });
+
+      expect(code.status).toBe(200);
+      expect(await signedInFor(id)).toBeCloseTo(11.9, 2);
+    });
+
+    it("lasts no longer for changing the password, which makes a new session", async () => {
+      const email = nextEmail();
+      const { id } = await createTestAccount(email);
+      const headers = { ...await signIn(email), origin: appOrigin };
+      await db.update(session).set({ expiresAt: new Date(Date.now() + HOUR) }).where(eq(session.userId, id));
+      const [before] = await db.select().from(session).where(eq(session.userId, id));
+
+      const changed = await postJson("/api/auth/change-password", { currentPassword: TEST_PASSWORD, newPassword: "a-brand-new-password", revokeOtherSessions: true }, headers);
+
+      expect(changed.status).toBe(200);
+      const [after] = await db.select().from(session).where(eq(session.userId, id));
+      expect(after.id).not.toBe(before.id);
+      expect(await signedInFor(id)).toBeCloseTo(1, 1);
+    });
+
+    it("starts its time again when they sign in again, over one near its end", async () => {
+      const email = nextEmail();
+      const { id } = await createTestAccount(email);
+      const old = await signIn(email);
+      await db.update(session).set({ expiresAt: new Date(Date.now() + HOUR) }).where(eq(session.userId, id));
+      const [before] = await db.select().from(session).where(eq(session.userId, id));
+
+      // The browser still holds the old session's cookie, until the password step takes it away.
+      const password = await postJson("/api/auth/sign-in/email", { email, password: TEST_PASSWORD }, { ...old, origin: appOrigin });
+      const code = await postJson("/api/auth/two-factor/verify-totp", { code: await developmentCode() }, { cookie: cookieFrom(password.headers.get("set-cookie")!), origin: appOrigin });
+
+      expect(code.status).toBe(200);
+      const made = (await db.select().from(session).where(eq(session.userId, id))).filter(s => s.id !== before.id);
+      expect(made).toHaveLength(1);
+      expect((made[0].expiresAt.getTime() - Date.now()) / HOUR).toBeCloseTo(12, 1);
     });
 
     it("has a cookie that ends with it", async () => {
