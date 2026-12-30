@@ -512,6 +512,9 @@ describe("marks and neutral names", () => {
     expect(charge.printedName).toBe("Laboratory test");
     const lines = await db.select().from(invoiceLines).where(eq(invoiceLines.facilityId, c.facility.id));
     expect(lines.map(l => l.description)).toEqual(["Laboratory test"]);
+    // The cashier sees what the bill prints, not the test.
+    const { charges: listed } = await (await call("GET", `/encounters/${encounterId}/charges`, c.facility.id, c.cashier)).json();
+    expect(listed.map((l: { name: string }) => l.name)).toEqual(["Laboratory test"]);
     expect((await audits(c, "billable_item.updated")).map(a => a.detail)).toEqual([
       { printedName: { from: null, to: "Laboratory test" } },
       { printedName: { from: "Laboratory test", to: null } },

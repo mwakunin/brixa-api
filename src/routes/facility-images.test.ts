@@ -29,10 +29,12 @@ async function hospital() {
 }
 
 function send(facilityId: string, person: TestUser, method: string, path: string, body?: unknown) {
+  const sent = body === undefined ? undefined : JSON.stringify(body);
   return app.request(path, {
     method,
-    headers: { ...facilityHeaders(facilityId, person), ...(body === undefined ? {} : { "content-type": "application/json" }) },
-    body: body === undefined ? undefined : JSON.stringify(body),
+    // The length, as a browser says it: a file's limit is judged by it (middlewares/body-size.ts).
+    headers: { ...facilityHeaders(facilityId, person), ...(sent === undefined ? {} : { "content-type": "application/json", "content-length": String(Buffer.byteLength(sent)) }) },
+    body: sent,
   });
 }
 

@@ -3,6 +3,7 @@ import * as HttpStatusCodes from "stoker/http-status-codes";
 import { jsonContent, jsonContentRequired } from "stoker/openapi/helpers";
 import { createErrorSchema } from "stoker/openapi/schemas";
 
+import { DOCUMENT_READERS } from "@/lib/documents";
 import { QUANTITY_PATTERN } from "@/lib/money";
 import { ONE_LINE } from "@/lib/validation";
 import { requireMembershipRole } from "@/middlewares/auth";
@@ -10,14 +11,16 @@ import { facilityHeaders, tenantResponses } from "@/routes/facility/facility.rou
 
 /**
  * Charges on an encounter. Modules capture their own (bed-days today); a
- * person posts one by hand only for a gap, with a reason (rule 16). Every
- * member may see an encounter's charges, and each look is audited.
+ * person posts one by hand only for a gap, with a reason (rule 16). A charge
+ * says what was done for a patient, so whoever may read the bill reads them,
+ * and nobody else, under the name the bill prints; each look is audited.
  */
 const tags = ["Charges"];
 
 /** Who posts and cancels charges by hand. */
 export const CHARGE_KEEPERS = ["billing_clerk", "finance_manager", "facility_admin"] as const;
 const keepersOnly = requireMembershipRole(...CHARGE_KEEPERS);
+const readersOnly = requireMembershipRole(...DOCUMENT_READERS.invoice);
 
 const RefusalSchema = z.object({ message: z.string(), code: z.string() });
 const IdParamsSchema = z.object({ id: z.uuid() });
@@ -25,6 +28,7 @@ const IdParamsSchema = z.object({ id: z.uuid() });
 const ChargeSchema = z.object({
   id: z.uuid(),
   code: z.string(),
+  /** As the bill prints it: the item's neutral name, if it had one when the charge was captured. */
   name: z.string(),
   category: z.string(),
   quantity: z.string(),
@@ -75,7 +79,8 @@ export const listCharges = createRoute({
   method: "get",
   path: "/encounters/{id}/charges",
   summary: "An encounter's charges",
-  description: "Cancelled ones included, marked. `totalCents` counts only those still standing.",
+  description: "For the roles that read the bill, each under the name the bill prints. Cancelled ones included, marked. `totalCents` counts only those still standing.",
+  middleware: [readersOnly] as const,
   request: { headers: facilityHeaders, params: IdParamsSchema },
   responses: {
     [HttpStatusCodes.OK]: jsonContent(z.object({ charges: z.array(ChargeSchema), totalCents: z.number().int() }), "Charges"),

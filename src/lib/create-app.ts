@@ -9,7 +9,8 @@ import { notFound, serveEmojiFavicon } from "stoker/middlewares";
 import { defaultHook } from "stoker/openapi";
 
 import { answerNoSoonerThan } from "@/middlewares/answer-time";
-import { endPasswordOnlySessions, withSession } from "@/middlewares/auth";
+import { endPasswordOnlySessions, staffAuthRoutesOnly, withSession } from "@/middlewares/auth";
+import { limitBodySize } from "@/middlewares/body-size";
 import { pinoLogger } from "@/middlewares/pino-logger";
 import { jsonBodiesOnly, rateLimits } from "@/middlewares/rate-limit";
 import { signInLock } from "@/middlewares/sign-in-lock";
@@ -90,12 +91,15 @@ export default function createApp(): AppOpenAPI {
     .use(requestId())
     .use(serveEmojiFavicon("🏥"))
     .use(pinoLogger())
+    // After CORS, so the staff app can read the refusal, and before anything reads a body.
+    .use(limitBodySize)
     // Where each request came from, for the sign-in log (lib/sign-in-log.ts).
     .use(rememberCaller);
 
-  // Better Auth owns everything under /api/auth. Mounted before withSession so
-  // the handler manages its own cookies. The POSTs (sign-in, password flows)
-  // are tightly limited by address: they are the brute-force and enumeration
+  // Better Auth owns everything under /api/auth, of which only the routes
+  // staff sign in with are open (middlewares/auth.ts). Mounted before
+  // withSession so the handler manages its own cookies. The POSTs
+  // (sign-in, password flows) are tightly limited by address: they are the brute-force and enumeration
   // targets. Sign-in also counts per account named: tightly from each
   // address, so an attacker's guesses cannot lock the owner out, and loosely
   // from anywhere, so a guess spread across many addresses is still capped.
@@ -113,6 +117,8 @@ export default function createApp(): AppOpenAPI {
   // right password, so the address limit only stops a flood, and lets a
   // hospital's shift change through one shared connection. A code, too,
   // notes the password behind it, checked again when its session is made.
+  // Signing out has its own limit too, so a busy minute of sign-ins never
+  // keeps someone from leaving a shared computer.
   // The GETs only stop a flood: a staff app checks its session constantly.
   // After its limit, and before Better Auth sees it, each request has a
   // session made by the password alone, for someone who has an
@@ -120,11 +126,13 @@ export default function createApp(): AppOpenAPI {
   // a request the limiter refuses never has its session looked up. Changes
   // to one person's two-step sign-in run one at a time (lib/auth.ts).
   // Their bodies are JSON or nothing: the account keys read JSON alone (middlewares/rate-limit.ts).
+  app.use("/api/auth/*", staffAuthRoutesOnly);
   app.post("/api/auth/*", jsonBodiesOnly);
   app.post("/api/auth/sign-in/email", rateLimits.signInAccountFromAddress(), rateLimits.signInAccount(), signInLock(), markSignInStart);
   app.post("/api/auth/request-password-reset", rateLimits.auth(), endPasswordOnlySessions, answerNoSoonerThan(RESET_REQUEST_ANSWER_MS), c => auth.handler(c.req.raw));
   app.on("POST", ["/api/auth/two-factor/verify-totp", "/api/auth/two-factor/verify-backup-code"], markCodeCheck);
   app.post("/api/auth/two-factor/*", rateLimits.twoFactor(), endPasswordOnlySessions, oneTwoFactorChangeAtATime, c => auth.handler(c.req.raw));
+  app.post("/api/auth/sign-out", rateLimits.signOut(), endPasswordOnlySessions, c => auth.handler(c.req.raw));
   app.post("/api/auth/*", rateLimits.auth(), endPasswordOnlySessions, c => auth.handler(c.req.raw));
   app.get("/api/auth/*", rateLimits.authRead(), endPasswordOnlySessions, c => auth.handler(c.req.raw));
 

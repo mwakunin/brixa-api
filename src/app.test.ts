@@ -59,6 +59,25 @@ describe("on a server of its own (JOBS_DRIVER=local)", () => {
   });
 });
 
+describe("in production", () => {
+  afterEach(() => {
+    vi.doUnmock("@/env");
+    vi.resetModules();
+  });
+
+  it("does not serve the API's description, nor the page that shows it", async () => {
+    const { default: env } = await import("@/env");
+    vi.resetModules();
+    vi.doMock("@/env", () => ({ default: { ...env, NODE_ENV: "production" } }));
+    const { default: live } = await import("@/app");
+
+    expect((await live.request("/health")).status).toBe(200);
+    // As any address the API does not know: the tenant routers ask who is calling.
+    for (const path of ["/doc", "/reference"])
+      expect((await live.request(path)).status, path).toBe(401);
+  });
+});
+
 describe("every response", () => {
   function expectHardened(res: Response) {
     // Encryption in transit (docs/certification/encryption.md).

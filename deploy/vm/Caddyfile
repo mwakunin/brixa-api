@@ -33,11 +33,20 @@
 
 app.{$DOMAIN} {
 	encode zstd gzip
+	# The app is only read: the browser sends everything to the API.
+	request_body {
+		max_size 64KiB
+	}
 	reverse_proxy 127.0.0.1:3000
 }
 
 api.{$DOMAIN} {
 	encode zstd gzip
+	# The most any route takes, for a sheet or a letterhead. The API holds the
+	# others to less (src/middlewares/body-size.ts): change the two together.
+	request_body {
+		max_size 10MiB
+	}
 	# One proxy in front of the API: TRUST_PROXY_HOPS=1 in api.env.
 	reverse_proxy 127.0.0.1:9999
 }

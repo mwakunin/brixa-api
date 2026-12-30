@@ -11,6 +11,8 @@ pnpm db:migrate          # the dev database, to the latest migration
 pnpm dev                 # http://localhost:9999; every endpoint at /reference
 ```
 
+`/reference`, and `/doc` behind it, are served in development only: production answers neither (`src/app.ts`).
+
 The staff app (`brixa-web`) runs beside it on http://localhost:3000. That is the API's default `APP_URL`, so sign-in works without changing anything.
 
 With no mail provider configured, which is the default here, the API does not send email. Instead, it prints each message to its log, starting `[dev email]`. It also keeps a copy as a JSON file in `.dev-mail/` (`DEV_MAIL_DIR`, gitignored), newest last. Either way, the link in an invitation or a password reset can still be followed: by hand, or by brixa-web's `pnpm flows`, which reads the folder. Leave `RESEND_API_KEY` and `RESEND_FROM_EMAIL` unset to keep it that way: with both set, development sends real email through Resend.

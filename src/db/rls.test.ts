@@ -513,6 +513,12 @@ describe("row-level security", () => {
       expect(appendOnly.length).toBeGreaterThan(5);
       expect(tables).toEqual(expect.arrayContaining(appendOnly.map(r => r.table)));
 
+      // Each has a trigger of its own: CASCADE also empties the tables that refer to it, and one of theirs refusing would hide its absence.
+      const { rows: refusing } = await pool.query<{ table: string }>(`
+        SELECT DISTINCT c.relname AS table FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+        WHERE NOT t.tgisinternal AND t.tgenabled = 'O' AND (t.tgtype & 32) <> 0`);
+      expect(refusing.map(r => r.table)).toEqual(expect.arrayContaining(tables));
+
       for (const table of tables) {
         const truncate = await errorFrom(() => pool.query(`TRUNCATE TABLE ${table} CASCADE`));
         expect(pgErrorCode(truncate), table).toBe(RESTRICT_VIOLATION);

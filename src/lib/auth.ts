@@ -19,6 +19,13 @@ import { errorLine, summarizeError } from "./error-summary";
 import { logger } from "./logger";
 import { markEnrolled, noteSignInEvent, signInLog } from "./sign-in-log";
 
+/**
+ * How long a sign-in lasts: 12 hours, about one shift (decided 2026-12-30).
+ * The computers at a desk are shared, so one somebody forgot to sign out of
+ * must not stay open for days, as Better Auth's own week would leave it.
+ */
+export const SIGN_IN_SECONDS = 12 * 60 * 60;
+
 /** The staff app's origin: scheme, host and port, whatever path APP_URL carries. */
 export const appOrigin = new URL(env.APP_URL).origin;
 
@@ -457,7 +464,14 @@ export const auth = betterAuth({
            * was not.
            */
           const verified = isCodeCheck(ctx?.path) || ctx?.context.session?.session.twoFactorVerified === true;
-          return { data: { ...session, twoFactorVerified: verified } };
+          // The sign-in's time counts from its password, not from the code, and
+          // a session made from another (a password change, an authenticator
+          // set up) ends when that one would have. Better Auth's own time
+          // starts afresh at each, and is a day for `rememberMe: false`.
+          const replaced = ctx?.context.session?.session.expiresAt.getTime();
+          const ends = replaced ?? (began?.getTime() ?? Date.now()) + SIGN_IN_SECONDS * 1000;
+          const expiresAt = new Date(Math.min(session.expiresAt.getTime(), ends));
+          return { data: { ...session, expiresAt, twoFactorVerified: verified } };
         },
       },
     },
@@ -504,6 +518,9 @@ export const auth = betterAuth({
   ],
 
   session: {
+    expiresIn: SIGN_IN_SECONDS,
+    // It ends that long after the sign-in, not after the last use: on a shared computer the next person's work would keep it going.
+    disableSessionRefresh: true,
     additionalFields: {
       // Set by databaseHooks.session: whether a code was given for this session.
       twoFactorVerified: { type: "boolean", required: false, defaultValue: false, input: false },

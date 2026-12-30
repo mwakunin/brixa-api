@@ -383,6 +383,21 @@ describe("before an authenticator is set up", () => {
     expect((await get("/me/facilities", {})).status).toBe(401);
   });
 
+  it("ends the session setting one up makes when the password's own would have ended", async () => {
+    const email = nextEmail();
+    const { headers, code } = await halfSetUp(email);
+    const [person] = await db.select().from(user).where(eq(user.email, email));
+    const ends = new Date(Date.now() + 3_600_000);
+    const [before] = await db.update(session).set({ expiresAt: ends }).where(eq(session.userId, person.id)).returning();
+
+    expect((await postJson("/api/auth/two-factor/verify-totp", { code }, headers)).status).toBe(200);
+
+    const made = await db.select().from(session).where(eq(session.userId, person.id));
+    expect(made).toHaveLength(1);
+    expect(made[0].id).not.toBe(before.id);
+    expect(made[0].expiresAt).toEqual(ends);
+  });
+
   it("refuses the platform's own staff the same way", async () => {
     const email = nextEmail();
     await createTestAccount(email, "Platform Person", "superadmin", { twoFactor: false });

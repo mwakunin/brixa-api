@@ -2,9 +2,10 @@ import { Redis } from "ioredis";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 
 import realApp from "@/app";
+import { appOrigin } from "@/lib/auth";
 import { createRouter, createTestApp } from "@/lib/create-app";
 import { redis } from "@/lib/redis";
-import { createTestAccount, nextEmail, nextIp, resetDb, TEST_PASSWORD } from "@/test/helpers";
+import { createTestAccount, nextEmail, nextIp, resetDb, signIn, TEST_PASSWORD } from "@/test/helpers";
 
 import { rateLimit, rateLimits } from "./rate-limit";
 
@@ -110,6 +111,14 @@ describe("rate limiting", () => {
       });
     }
 
+    function signOutFrom(ip: string, headers: Record<string, string> = {}) {
+      return realApp.request("/api/auth/sign-out", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-forwarded-for": ip, "origin": appOrigin, ...headers },
+        body: "{}",
+      });
+    }
+
     // Right passwords, since five wrong ones in a row lock the account from that address first (middlewares/sign-in-lock.ts).
     it("limits one address's attempts on one account for fifteen minutes, right ones included", async () => {
       const ip = nextIp();
@@ -163,6 +172,39 @@ describe("rate limiting", () => {
 
       expect(statuses.slice(0, 10).every(s => s === 401)).toBe(true);
       expect(statuses[10]).toBe(429);
+    });
+
+    it("lets people sign out once the address's sign-ins are used up, and signing out uses none of them", async () => {
+      const ip = nextIp();
+      const email = nextEmail();
+      await createTestAccount(email);
+      const { cookie } = await signIn(email);
+      const session = async () => (await realApp.request("/api/auth/get-session", { headers: { cookie } })).json();
+
+      // Eleven, one more than the sign-ins allowed in the same minute.
+      const signOuts: number[] = [];
+      for (let i = 0; i < 11; i += 1)
+        signOuts.push((await signOutFrom(ip)).status);
+      const signIns: number[] = [];
+      for (let i = 0; i < 11; i += 1)
+        signIns.push((await signInFrom(ip, nextEmail())).status);
+
+      expect(signOuts.every(s => s === 200)).toBe(true);
+      expect(signIns.slice(0, 10).every(s => s === 401)).toBe(true);
+      expect(signIns[10]).toBe(429);
+      expect(await session()).toMatchObject({ user: { email } });
+      expect((await signOutFrom(ip, { cookie })).status).toBe(200);
+      expect(await session()).toBeNull();
+    });
+
+    it("still stops a flood of sign-outs from one address", async () => {
+      const ip = nextIp();
+      const allowed: Response[] = [];
+      for (let batch = 0; batch < 10; batch += 1)
+        allowed.push(...await Promise.all(Array.from({ length: 10 }, () => signOutFrom(ip))));
+
+      expect(allowed.every(r => r.status === 200)).toBe(true);
+      expect((await signOutFrom(ip)).status).toBe(429);
     });
   });
 });
