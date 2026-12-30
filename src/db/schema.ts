@@ -1,11 +1,13 @@
 import type { HasDefault, NotNull, SQL } from "drizzle-orm";
-import type { CheckBuilder, PgTimestampBuilderInitial } from "drizzle-orm/pg-core";
+import type { AnyPgColumn, CheckBuilder, PgTableExtraConfigValue, PgTimestampBuilderInitial } from "drizzle-orm/pg-core";
+import type { Buffer } from "node:buffer";
 
 import { sql } from "drizzle-orm";
 import {
   bigint,
   boolean,
   check,
+  customType,
   date,
   foreignKey,
   index,
@@ -41,6 +43,9 @@ export { account, session, twoFactor, user, verification };
 // ---------------------------------------------------------------------------
 // Shared column builders
 // ---------------------------------------------------------------------------
+
+/** A file's bytes, for the few small ones kept in the database. */
+const bytea = customType<{ data: Buffer }>({ dataType: () => "bytea" });
 
 /** Instants are timestamptz (CLAUDE.md rule 14). */
 export function createdAt(): HasDefault<NotNull<PgTimestampBuilderInitial<"created_at">>> {
@@ -225,8 +230,25 @@ export const facilities = pgTable("facilities", {
    * Chosen at onboarding, unlike the facility's OP and IP prefixes.
    */
   paperNumberPrefix: text().default("PO").notNull(),
+  /** The pictures in use, uploaded by the facility admin (`facility_images`); null when there is none. */
+  logoId: uuid(),
+  letterheadId: uuid(),
   createdAt: createdAt(),
-}, t => [
+  // The type is named because the two tables refer to each other.
+}, (t): PgTableExtraConfigValue[] => [
+  // This facility's own pictures (§4, layer 4). Their table comes after, since it names a membership.
+  /* eslint-disable ts/no-use-before-define */
+  foreignKey({
+    name: "facilities_logo_fk",
+    columns: [t.id, t.logoId],
+    foreignColumns: [facilityImages.facilityId, facilityImages.id] as [AnyPgColumn, AnyPgColumn],
+  }),
+  foreignKey({
+    name: "facilities_letterhead_fk",
+    columns: [t.id, t.letterheadId],
+    foreignColumns: [facilityImages.facilityId, facilityImages.id] as [AnyPgColumn, AnyPgColumn],
+  }),
+  /* eslint-enable ts/no-use-before-define */
   // `suspended` is what stops a facility's requests; a status this table does
   // not recognise is a facility that is neither serving nor stopped.
   oneOf("facilities_status_known", t.status, ["active", "suspended"]),
@@ -318,6 +340,32 @@ export const memberships = pgTable("memberships", {
   allOf("memberships_sensitive_categories_known", t.sensitiveCategories, ["hiv", "mental_health", "gbv", "reproductive_health"]),
   oneOf("memberships_licence_profession_known", t.licenceProfession, ["medical_practitioner", "clinical_officer", "nurse", "laboratory", "pharmacy"]),
   ...licenceChecks("memberships", t),
+]);
+
+/**
+ * A facility's logos and letterheads, as drawn afresh from what its admin
+ * uploaded (`lib/facility-images.ts`). Never changed or removed: a document
+ * names the one it was issued with, and is printed with it again (rule 7).
+ */
+export const facilityImages = pgTable("facility_images", {
+  id: uuid().primaryKey().defaultRandom(),
+  facilityId: uuid().notNull().references((): AnyPgColumn => facilities.id),
+  kind: text().$type<"logo" | "letterhead">().notNull(),
+  /** A logo's PNG, a letterhead's JPEG. */
+  bytes: bytea().notNull(),
+  width: integer().notNull(),
+  height: integer().notNull(),
+  uploadedBy: uuid().notNull(),
+  uploadedAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
+}, t => [
+  unique("facility_images_facility_id_id_key").on(t.facilityId, t.id),
+  foreignKey({
+    name: "facility_images_uploaded_by_fk",
+    columns: [t.facilityId, t.uploadedBy],
+    foreignColumns: [memberships.facilityId, memberships.id] as [AnyPgColumn, AnyPgColumn],
+  }),
+  oneOf("facility_images_kind_known", t.kind, ["logo", "letterhead"]),
+  check("facility_images_size", sql`octet_length(${t.bytes}) BETWEEN 1 AND 5242880 AND ${t.width} > 0 AND ${t.height} > 0`),
 ]);
 
 /**
@@ -4415,6 +4463,7 @@ export type PaymentReversalReason = (typeof paymentReversals.$inferSelect)["reas
  * primary key and listed separately in the RLS tests.
  */
 export const TENANT_TABLES = [
+  "facility_images",
   "idempotent_requests",
   "memberships",
   "audit_log",

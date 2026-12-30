@@ -10,5 +10,8 @@ router.use(withFacility);
 
 router.openapi(routes.getFacility, handlers.getFacility);
 router.openapi(routes.updateFacility, handlers.updateFacility);
+router.openapi(routes.setFacilityImage, handlers.setFacilityImage);
+router.openapi(routes.sampleFacilityImage, handlers.sampleFacilityImage);
+router.openapi(routes.getFacilityImage, handlers.getFacilityImage);
 
 export default router;

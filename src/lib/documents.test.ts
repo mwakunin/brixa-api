@@ -89,7 +89,7 @@ describe("issuing a document", () => {
     await db.update(facilities).set({ name: "Amani Hospital (renamed)" }).where(eq(facilities.id, facility.id));
 
     const [stored] = await db.select().from(documents).where(eq(documents.id, issued.id));
-    expect(stored.content.issuer).toEqual({ name: "Amani Hospital", kmhfrCode: facility.kmhfrCode, county: null, address: null });
+    expect(stored.content.issuer).toEqual({ name: "Amani Hospital", kmhfrCode: facility.kmhfrCode, county: null, address: null, phone: null, logoId: null, letterheadId: null });
   });
 
   it("freezes the facility's address with it", async () => {

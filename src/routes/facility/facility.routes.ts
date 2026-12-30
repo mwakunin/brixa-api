@@ -4,6 +4,7 @@ import { jsonContent, jsonContentRequired } from "stoker/openapi/helpers";
 import { createErrorSchema } from "stoker/openapi/schemas";
 
 import { badRequestSchema, forbiddenSchema, notFoundSchema, unauthorizedSchema } from "@/lib/constants";
+import { FACILITY_IMAGE_KINDS, FACILITY_IMAGE_MAX_BYTES } from "@/lib/facility-images";
 import { normalizePhone } from "@/lib/phone";
 import { ONE_LINE } from "@/lib/validation";
 import { requireMembershipRole } from "@/middlewares/auth";
@@ -82,6 +83,8 @@ const FacilitySchema = MyFacilitySchema.extend({
   smsSenderId: z.string().nullable(),
   /** The prefix of the pre-printed numbers given on paper while the system is down: PO0001 onwards. */
   paperNumberPrefix: z.string(),
+  /** Its letterhead, printed across the top of every document it issues; null when it has none. */
+  letterheadId: z.uuid().nullable(),
 });
 
 const UpdateBodySchema = z.strictObject({
@@ -123,5 +126,70 @@ export const updateFacility = createRoute({
   },
 });
 
+/** A file as JSON carries it. The most characters are the most bytes, a little over; the bytes themselves are counted after. */
+const FileSchema = z.base64().min(1).max(Math.ceil(FACILITY_IMAGE_MAX_BYTES / 3) * 4 + 4).openapi({ description: "A PNG or JPEG picture, in base64, at most 5 MB" });
+const ImageParamsSchema = z.object({ kind: z.enum(FACILITY_IMAGE_KINDS) });
+const ImageBodySchema = z.strictObject({ file: FileSchema.nullable() });
+const SampleBodySchema = z.strictObject({ file: FileSchema });
+const ImageRefusedSchema = z.object({ message: z.string(), code: z.enum(["not_a_picture", "too_large", "too_small", "not_a_letterhead"]) });
+const pdfOf = (description: string) => ({ content: { "application/pdf": { schema: z.string().openapi({ format: "binary" }) } }, description });
+
+export const setFacilityImage = createRoute({
+  tags,
+  method: "put",
+  path: "/facility/images/{kind}",
+  summary: "Set the facility's logo or letterhead",
+  description:
+    "The logo shows beside the facility's name in the staff app, and at the head of what it prints when it has no letterhead. "
+    + "The letterhead, a wide strip, runs across the top of every document issued from now on; one issued before prints as it did. "
+    + "The picture is drawn afresh: nothing else in the file is kept. Null takes it off. Facility admin only; audited.",
+  middleware: [requireMembershipRole("facility_admin")] as const,
+  request: { headers: facilityHeaders, params: ImageParamsSchema, body: jsonContentRequired(ImageBodySchema, "The picture, or null") },
+  responses: {
+    [HttpStatusCodes.OK]: jsonContent(FacilitySchema, "Set"),
+    [HttpStatusCodes.CONFLICT]: jsonContent(z.union([ImageRefusedSchema, KeyReusedSchema]), "Not a picture that can be used, or an Idempotency-Key already used for another request"),
+    [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(ImageBodySchema), "Not base64, or too long"),
+    ...tenantResponses,
+  },
+});
+
+export const sampleFacilityImage = createRoute({
+  tags,
+  method: "post",
+  path: "/facility/images/{kind}/sample",
+  summary: "See how a logo or letterhead would print",
+  description: "A made-up receipt with this picture at its head, marked SAMPLE. Nothing is kept, so an Idempotency-Key is ignored.",
+  middleware: [requireMembershipRole("facility_admin")] as const,
+  request: { headers: facilityHeaders, params: ImageParamsSchema, body: jsonContentRequired(SampleBodySchema, "The picture") },
+  responses: {
+    [HttpStatusCodes.OK]: pdfOf("The sample, as a PDF"),
+    [HttpStatusCodes.CONFLICT]: jsonContent(z.union([ImageRefusedSchema, KeyReusedSchema]), "Not a picture that can be used, or an Idempotency-Key already used for another request"),
+    [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(SampleBodySchema), "Not base64, or too long"),
+    ...tenantResponses,
+  },
+});
+
+const ImageIdParamsSchema = z.object({ id: z.uuid() });
+
+export const getFacilityImage = createRoute({
+  tags,
+  method: "get",
+  path: "/facility/images/{id}",
+  summary: "A logo or letterhead of the facility",
+  description: "The picture itself. Open to every member; it holds nothing of a patient's, and never changes under its id.",
+  request: { headers: facilityHeaders, params: ImageIdParamsSchema },
+  responses: {
+    [HttpStatusCodes.OK]: {
+      content: { "image/png": { schema: z.string().openapi({ format: "binary" }) }, "image/jpeg": { schema: z.string().openapi({ format: "binary" }) } },
+      description: "The picture",
+    },
+    [HttpStatusCodes.UNPROCESSABLE_ENTITY]: jsonContent(createErrorSchema(ImageIdParamsSchema), "Not an id"),
+    ...tenantResponses,
+  },
+});
+
+export type SetFacilityImageRoute = typeof setFacilityImage;
+export type SampleFacilityImageRoute = typeof sampleFacilityImage;
+export type GetFacilityImageRoute = typeof getFacilityImage;
 export type GetFacilityRoute = typeof getFacility;
 export type UpdateFacilityRoute = typeof updateFacility;

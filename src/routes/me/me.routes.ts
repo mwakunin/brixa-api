@@ -15,6 +15,8 @@ export const MyFacilitySchema = z.object({
   id: z.uuid(),
   name: z.string(),
   status: z.enum(["active", "suspended"]),
+  /** Its logo, to show beside its name (`GET /facility/images/{id}`); null when it has none. */
+  logoId: z.uuid().nullable(),
   /** The membership itself: how the API names this person in what it returns, such as who is serving a queue entry. */
   membershipId: z.uuid(),
   roles: z.array(MembershipRoleSchema),
@@ -32,7 +34,8 @@ export const listMyFacilities = createRoute({
     + "per facility, with the roles held there. A user with one membership goes "
     + "straight in; a user with several picks one and sends its id in the "
     + "X-Facility-Id header on every tenant request. Suspended facilities are "
-    + "listed so the user can see why they are locked out.",
+    + "listed so the user can see why they are locked out; a suspended one's "
+    + "logo, like the rest of it, cannot be read.",
   middleware: [requireAuth] as const,
   responses: {
     [HttpStatusCodes.OK]: jsonContent(

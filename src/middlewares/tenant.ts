@@ -200,11 +200,19 @@ const WRITES = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 const KEY_SHAPE = /^[\w.:-]{8,200}$/;
 
 /**
+ * A POST only because it carries a file: the sample of a logo or letterhead
+ * (`POST /facility/images/{kind}/sample`) writes nothing and answers a PDF.
+ * Its key is ignored, as a read's is: an answer is kept as text, which would
+ * spoil the PDF, and the sample is not to be kept.
+ */
+const KEEPS_NOTHING = /^\/facility\/images\/[^/]+\/sample$/;
+
+/**
  * Claims a write's Idempotency-Key in the request's transaction, before the
  * handler runs. Answers with the first answer when the key was used before
  * for the same write, refuses it for a different one, and gives the claim's
- * id when this is the first time. A write without a key, or a read, has no
- * claim (null), and runs as it always did.
+ * id when this is the first time. A write without a key, a read, or a
+ * sample (`KEEPS_NOTHING`) has no claim (null), and runs as it always did.
  *
  * Two requests with one key at once: the second's insert waits on the
  * first's unique entry, then finds its answer, or claims the key if the
@@ -213,7 +221,7 @@ const KEY_SHAPE = /^[\w.:-]{8,200}$/;
  */
 async function claimKey(c: Context<TenantBindings>, tx: AppDb, facilityId: string, userId: string): Promise<string | Response | null> {
   const key = c.req.header(IDEMPOTENCY_HEADER);
-  if (key === undefined || !WRITES.has(c.req.method))
+  if (key === undefined || !WRITES.has(c.req.method) || KEEPS_NOTHING.test(c.req.path))
     return null;
   if (!KEY_SHAPE.test(key)) {
     return c.json({
