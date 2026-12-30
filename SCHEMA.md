@@ -270,7 +270,8 @@ Every printed, numbered document goes through one table, `documents`. The module
      - `content.issuer` names the ones in use at issue (`logoId`, `letterheadId`), and the row is never changed or removed (trigger), so a reprint carries the picture the original did. `facilities.logo_id` and `letterhead_id` name the ones in use now; each change is audited (`facility.updated`).
      - What is stored is drawn afresh from the file (`src/lib/facility-images.ts`), so nothing else in it is kept: a logo as a PNG of at most 400 pixels, a letterhead as a JPEG 1,600 wide. Refused, saying why: not a picture, too large, too small, or a whole page sent as a letterhead.
      - The bytes are in the database, not in file storage: they are small, printing a receipt then depends on nothing else, and the database's backup and RLS cover them. File storage (rule 11) stays the place for patients' files.
-     - `GET /facility/images/{id}` gives a picture to any member, and `GET /me/facilities` names the logo, for the staff app to show beside the facility's name.
+     - `GET /facility/images/{id}` gives a picture to any member, and `GET /me/facilities` names the logo, for the staff app to show beside the facility's name. A suspended facility's cannot be read, like the rest of it. A browser asks for a picture again each time (`no-cache`), so it shows it to nobody whose membership has ended.
+     - The sample ignores an `Idempotency-Key`: it writes nothing, and its PDF is not kept.
    - **Blank lines** (`blanks`, added 2026-12-08, gap 49): lines to sign or write on by hand, each over its label, two to a row and kept on one page, such as the patient's signature on a refund. A document issued before has none.
 4. It records the issuing membership in `issued_by` (rule 25) and writes `document.issued` to the audit log.
 

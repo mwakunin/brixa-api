@@ -8,7 +8,7 @@ import type { TestUser } from "@/test/helpers";
 
 import app from "@/app";
 import db from "@/db";
-import { auditLog, facilityImages } from "@/db/schema";
+import { auditLog, facilityImages, idempotentRequests } from "@/db/schema";
 import { runAsFacility } from "@/db/tenant-transaction";
 import { documentDefinition } from "@/lib/document-pdf";
 import { issueDocument } from "@/lib/documents";
@@ -56,6 +56,8 @@ describe("a facility's logo and letterhead", () => {
     expect(mine.facilities[0].logoId).toBe(logoId);
     const shown = await send(facility.id, nurse, "GET", `/facility/images/${logoId}`);
     expect(shown.headers.get("content-type")).toBe("image/png");
+    // Checked with the API each time: a membership may have ended since.
+    expect(shown.headers.get("cache-control")).toBe("private, no-cache");
     // Made smaller, its shape and its clear background kept.
     expect(await sharp(Buffer.from(await shown.arrayBuffer())).metadata()).toMatchObject({ format: "png", width: 400, height: 200, hasAlpha: true });
 
@@ -108,6 +110,25 @@ describe("a facility's logo and letterhead", () => {
     expect(sample.status).toBe(200);
     expect(sample.headers.get("content-type")).toBe("application/pdf");
     expect(await db.select().from(facilityImages)).toEqual([]);
+  });
+
+  it("gives a whole sample each time one is asked for under the same key, and keeps none", async () => {
+    const { facility, admin } = await hospital();
+    const body = JSON.stringify({ file: await picture(300, 300) });
+    const ask = () => app.request("/facility/images/logo/sample", {
+      method: "POST",
+      headers: { ...facilityHeaders(facility.id, admin), "content-type": "application/json", "idempotency-key": "sample-of-the-logo" },
+      body,
+    });
+
+    for (const sample of [await ask(), await ask()]) {
+      expect([sample.status, sample.headers.get("idempotent-replayed")]).toEqual([200, null]);
+      const pdf = Buffer.from(await sample.arrayBuffer());
+      expect(pdf.subarray(0, 5).toString("latin1")).toBe("%PDF-");
+      // Never kept as text on the way: a PDF holds bytes that text cannot, which reading it as text changes.
+      expect(Buffer.from(pdf.toString("utf8")).equals(pdf)).toBe(false);
+    }
+    expect(await db.select().from(idempotentRequests)).toEqual([]);
   });
 
   it("refuses what is not a picture it can use, and says why", async () => {

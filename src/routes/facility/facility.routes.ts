@@ -158,7 +158,7 @@ export const sampleFacilityImage = createRoute({
   method: "post",
   path: "/facility/images/{kind}/sample",
   summary: "See how a logo or letterhead would print",
-  description: "A made-up receipt with this picture at its head, marked SAMPLE. Nothing is kept.",
+  description: "A made-up receipt with this picture at its head, marked SAMPLE. Nothing is kept, so an Idempotency-Key is ignored.",
   middleware: [requireMembershipRole("facility_admin")] as const,
   request: { headers: facilityHeaders, params: ImageParamsSchema, body: jsonContentRequired(SampleBodySchema, "The picture") },
   responses: {

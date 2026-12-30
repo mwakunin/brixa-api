@@ -119,7 +119,7 @@ export const getFacilityImage: TenantRouteHandler<GetFacilityImageRoute> = async
     return c.json({ message: HttpStatusPhrases.NOT_FOUND }, HttpStatusCodes.NOT_FOUND);
   return c.body(new Uint8Array(image.bytes), HttpStatusCodes.OK, {
     "content-type": FACILITY_IMAGE_TYPES[image.kind],
-    // Kept by this browser alone, and never out of date: a new picture has a new id.
-    "cache-control": "private, max-age=86400, immutable",
+    // Asked for again each time, so a browser shows it to nobody whose membership has ended, or who signs in after.
+    "cache-control": "private, no-cache",
   });
 };
