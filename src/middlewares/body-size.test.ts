@@ -62,9 +62,11 @@ describe("a request too large for its route", () => {
     const header = "name,sex,age,seen_on,phone,op_number,residence\n";
     const res = await call("POST", "/patients/import/preview", h.facility.id, h.admin, { csv: header + "x".repeat(3_000_000 - header.length) });
 
-    // Read and judged as a sheet: its rows are wrong, not its size.
-    expect(res.status).not.toBe(413);
-    expect(res.status).not.toBe(422);
+    // Read and judged as a sheet: its one row is wrong, not its size.
+    expect(res.status).toBe(200);
+    const { rows } = await res.json() as { rows: { problems: string[] }[] };
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.problems).not.toEqual([]);
   });
 });
 
