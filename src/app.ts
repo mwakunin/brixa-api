@@ -57,7 +57,14 @@ import webhooks from "@/routes/webhooks/webhooks.index";
 
 const app = createApp();
 
-configureOpenAPI(app);
+/**
+ * The API's description (`/doc`) and the page that shows it (`/reference`)
+ * are for development, where the staff app's types are generated from them.
+ * In production nothing reads them, and writing the description takes seconds
+ * of a small server's one processor, for anyone who asks.
+ */
+if (env.NODE_ENV !== "production")
+  configureOpenAPI(app);
 
 /**
  * Routes outside any facility: no tenant transaction, no `c.var.db`.

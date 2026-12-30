@@ -10,7 +10,7 @@ import { accrueAllBedDays } from "@/jobs/bed-days";
 import { accrueBedDays } from "@/lib/charges";
 import { addDays } from "@/lib/dates";
 import { admitPatient, dischargePatient, transferPatient } from "@/lib/encounters";
-import { resetDb } from "@/test/helpers";
+import { resetDb, signedInUserAt } from "@/test/helpers";
 import { at, call, hospital, TODAY } from "@/test/hospital";
 
 describe("charges posted by hand", () => {
@@ -53,6 +53,17 @@ describe("charges posted by hand", () => {
     expect([res.status, (await res.json()).code]).toEqual([409, code]);
   });
 
+  // They say what was done for the patient, so the bill's readers are theirs.
+  it("are read by the roles that read the bill, and nobody else", async () => {
+    await post({ billableItemId: h.items.consultation, quantity: "1" });
+    const read = async (as: Person) => (await call("GET", `/encounters/${encounterId}/charges`, h.facility.id, as)).status;
+
+    for (const reader of [h.cashier, h.clerk, h.finance, h.admin, h.auditor, await signedInUserAt(h.facility.id, ["claims_officer"])])
+      expect(await read(reader)).toBe(200);
+    for (const role of ["storekeeper", "records_clerk", "nurse", "lab_tech", "pharmacist", "doctor"] as const)
+      expect(await read(await signedInUserAt(h.facility.id, [role])), role).toBe(403);
+  });
+
   it("are not posted by a nurse", async () => {
     expect((await post({ billableItemId: h.items.consultation, quantity: "1" }, h.nurse)).status).toBe(403);
   });
@@ -64,7 +75,7 @@ describe("charges posted by hand", () => {
     expect((await call("POST", `/charges/${charge.id}/cancel`, h.facility.id, h.clerk, { reason: "Posted twice" })).status).toBe(200);
     expect((await call("POST", `/charges/${charge.id}/cancel`, h.facility.id, h.clerk, { reason: "Again" })).status).toBe(409);
 
-    const list = await (await call("GET", `/encounters/${encounterId}/charges`, h.facility.id, h.nurse)).json();
+    const list = await (await call("GET", `/encounters/${encounterId}/charges`, h.facility.id, h.clerk)).json();
     expect(list.totalCents).toBe(500);
     expect(list.charges.map((c: { cancellationReason: string | null }) => c.cancellationReason)).toEqual(["Posted twice", null]);
   });

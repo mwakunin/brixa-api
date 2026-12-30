@@ -125,7 +125,7 @@ describe("invoices", () => {
   it("name the live bill each charge is on, so it is credited, or else cancelled", async () => {
     const billed = await charge("consultation");
     const { id } = await (await draft("final")).json();
-    const bill = async () => (await (await call("GET", `/encounters/${encounterId}/charges`, h.facility.id, h.nurse)).json())
+    const bill = async () => (await (await call("GET", `/encounters/${encounterId}/charges`, h.facility.id, h.clerk)).json())
       .charges
       .map((c: { id: string; invoiceId: string | null; invoiceNumber: string | null }) => [c.id, c.invoiceId, c.invoiceNumber]);
 

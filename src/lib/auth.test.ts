@@ -3,12 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import app from "@/app";
 import db, { authDb } from "@/db";
-import { signInEvents, user } from "@/db/schema";
+import { session, signInEvents, user } from "@/db/schema";
+import { developmentCode } from "@/dev/two-factor";
 import { AccountExistsError, createAccount, discardAccount } from "@/lib/accounts";
 import { appOrigin, auth, logForBetterAuth, RESET_REQUEST_ANSWER_MS } from "@/lib/auth";
 import { sentEmails } from "@/lib/email";
 import { logger } from "@/lib/logger";
-import { createTestAccount, nextEmail, nextIp, postJson, resetDb, signIn, TEST_PASSWORD } from "@/test/helpers";
+import { cookieFrom, createTestAccount, nextEmail, nextIp, postJson, resetDb, signIn, TEST_PASSWORD } from "@/test/helpers";
 
 /**
  * Accounts are invite-only (lib/auth.ts): a hospital's staff are known to it,
@@ -26,9 +27,75 @@ describe("accounts", () => {
       name: "Stranger",
     });
 
-    expect(res.status).toBe(400);
-    expect((await res.json()).code).toBe("EMAIL_PASSWORD_SIGN_UP_DISABLED");
+    expect(res.status).toBe(404);
     expect(await db.select().from(user)).toEqual([]);
+  });
+
+  // Better Auth lets anyone signed in change their own name, which prints on receipts and records.
+  it("serves none of Better Auth's other routes, so nobody can take another's name", async () => {
+    const email = nextEmail();
+    const { id } = await createTestAccount(email, "Achieng Odhiambo");
+    const headers = { ...await signIn(email), origin: appOrigin };
+
+    for (const [path, body] of [
+      ["update-user", { name: "Dr. Somebody Else" }],
+      ["update-user/", { name: "Dr. Somebody Else" }],
+      ["update%2Duser", { name: "Dr. Somebody Else" }],
+      ["change-email", { newEmail: nextEmail() }],
+      ["delete-user", { password: TEST_PASSWORD }],
+      ["revoke-sessions", {}],
+      ["two-factor/send-otp", {}],
+    ] as const) {
+      expect((await postJson(`/api/auth/${path}`, body, headers)).status, path).toBe(404);
+    }
+    expect((await app.request("/api/auth/list-sessions", { headers: { ...headers, "x-forwarded-for": nextIp() } })).status).toBe(404);
+
+    const [kept] = await db.select().from(user).where(eq(user.id, id));
+    expect(kept).toMatchObject({ name: "Achieng Odhiambo", email });
+  });
+
+  describe("a sign-in", () => {
+    const HOUR = 3_600_000;
+    const mine = (headers: { cookie: string }) => app.request("/me/facilities", { headers });
+    const signedInFor = async (userId: string) => {
+      const rows = await db.select().from(session).where(eq(session.userId, userId));
+      expect(rows).toHaveLength(1);
+      return (rows[0].expiresAt.getTime() - Date.now()) / HOUR;
+    };
+
+    it("lasts 12 hours from its start, however much it is used", async () => {
+      const email = nextEmail();
+      const { id } = await createTestAccount(email);
+      const headers = await signIn(email);
+      expect(await signedInFor(id)).toBeCloseTo(12, 1);
+
+      // An hour from its end, in use: Better Auth would otherwise start its time again.
+      await db.update(session).set({ createdAt: new Date(Date.now() - 11 * HOUR), updatedAt: new Date(Date.now() - 11 * HOUR), expiresAt: new Date(Date.now() + HOUR) }).where(eq(session.userId, id));
+      expect((await mine(headers)).status).toBe(200);
+      expect(await signedInFor(id)).toBeCloseTo(1, 1);
+
+      await db.update(session).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(session.userId, id));
+      expect((await mine(headers)).status).toBe(401);
+    });
+
+    it("lasts no longer when asked not to be remembered, which Better Auth gives a day", async () => {
+      const email = nextEmail();
+      const { id } = await createTestAccount(email);
+      const password = await postJson("/api/auth/sign-in/email", { email, password: TEST_PASSWORD, rememberMe: false });
+      const code = await postJson("/api/auth/two-factor/verify-totp", { code: await developmentCode() }, { cookie: cookieFrom(password.headers.get("set-cookie")!), origin: appOrigin });
+
+      expect(code.status).toBe(200);
+      expect(await signedInFor(id)).toBeCloseTo(12, 1);
+    });
+
+    it("has a cookie that ends with it", async () => {
+      const email = nextEmail();
+      await createTestAccount(email);
+      const password = await postJson("/api/auth/sign-in/email", { email, password: TEST_PASSWORD });
+      const code = await postJson("/api/auth/two-factor/verify-totp", { code: await developmentCode() }, { cookie: cookieFrom(password.headers.get("set-cookie")!), origin: appOrigin });
+
+      expect(code.headers.get("set-cookie")).toMatch(/session_token=[^;]+; Max-Age=43200;/);
+    });
   });
 
   it("signs in an account created on the server", async () => {

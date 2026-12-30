@@ -1,3 +1,5 @@
+import { Buffer } from "node:buffer";
+
 import type { facilities } from "@/db/schema";
 import type { PatientActor } from "@/lib/patients";
 
@@ -14,10 +16,17 @@ import { addMembership, facilityHeaders, makeOnboardedFacility, nextIp, signedIn
 export type Person = Awaited<ReturnType<typeof signedInUser>>;
 
 export async function call(method: string, path: string, facilityId: string, person: Person, body?: unknown): Promise<Response> {
+  const sent = body === undefined ? undefined : JSON.stringify(body);
   return app.request(path, {
     method,
-    headers: { ...facilityHeaders(facilityId, person), "content-type": "application/json", "x-forwarded-for": nextIp() },
-    body: body === undefined ? undefined : JSON.stringify(body),
+    headers: {
+      ...facilityHeaders(facilityId, person),
+      "content-type": "application/json",
+      "x-forwarded-for": nextIp(),
+      // As a browser says it, so a file gets its own limit (middlewares/body-size.ts).
+      ...(sent === undefined ? {} : { "content-length": String(Buffer.byteLength(sent)) }),
+    },
+    body: sent,
   });
 }
 

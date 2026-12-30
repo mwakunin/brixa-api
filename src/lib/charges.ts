@@ -468,7 +468,7 @@ export async function listCharges(tx: AppDb, encounterId: string): Promise<Liste
     .select({
       id: charges.id,
       code: billableItems.code,
-      name: billableItems.name,
+      name: charges.printedName,
       category: billableItems.category,
       quantity: charges.quantity,
       unitPriceCents: charges.unitPriceCents,

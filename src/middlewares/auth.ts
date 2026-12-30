@@ -22,6 +22,35 @@ function passwordOnly(session: Session): boolean {
   return session.user.twoFactorEnabled === true && session.session.twoFactorVerified !== true;
 }
 
+/**
+ * The routes of Better Auth staff sign in with, and all that is served of it
+ * (create-app.ts). It brings many more, open to anyone signed in unless each
+ * is turned off: `/update-user` let any member of staff take another's name,
+ * which prints on receipts and records. So a route is closed until it is
+ * named here, and one a later version adds stays closed.
+ */
+const STAFF_AUTH_ROUTES: ReadonlySet<string> = new Set([
+  "GET /api/auth/get-session",
+  "POST /api/auth/sign-in/email",
+  "POST /api/auth/sign-out",
+  "POST /api/auth/change-password",
+  "POST /api/auth/request-password-reset",
+  "POST /api/auth/reset-password",
+  "POST /api/auth/two-factor/enable",
+  "POST /api/auth/two-factor/disable",
+  "POST /api/auth/two-factor/get-totp-uri",
+  "POST /api/auth/two-factor/generate-backup-codes",
+  "POST /api/auth/two-factor/verify-totp",
+  "POST /api/auth/two-factor/verify-backup-code",
+]);
+
+/** Answers any other route of Better Auth's as one that does not exist. */
+export const staffAuthRoutesOnly = createMiddleware<AppBindings>(async (c, next) => {
+  if (!STAFF_AUTH_ROUTES.has(`${c.req.method} ${c.req.path}`))
+    return c.notFound();
+  await next();
+});
+
 async function endSession(session: Session): Promise<void> {
   await (await auth.$context).internalAdapter.deleteSession(session.session.token);
 }
