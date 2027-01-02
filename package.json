@@ -34,7 +34,7 @@
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1176.0",
     "@aws-sdk/s3-request-presigner": "^3.1176.0",
-    "@google-cloud/storage": "^8.4.0",
+    "@google-cloud/storage": "^9.1.0",
     "@hono/node-server": "^2.1.1",
     "@hono/zod-openapi": "^1.6.2",
     "@scalar/hono-api-reference": "^0.9.13",
